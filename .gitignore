@@ -1,0 +1,55 @@
+# Build
+build/
+*.obj
+*.exe
+*.pdb
+*.ilk
+*.lib
+*.dll
+*.exp
+
+# Visual Studio
+.vs/
+*.sln
+*.suo
+*.user
+*.userosscache
+*.vcxproj*
+Debug/
+Release/
+x64/
+x86/
+
+# WinUI 3
+launcher-ui/**/bin/
+launcher-ui/**/obj/
+installer/**/bin/
+installer/**/obj/
+updater/**/bin/
+updater/**/obj/
+
+# Android
+android-system/aosp/
+android-system/output/
+android-agent/**/build/
+android-agent/**/.gradle/
+*.apk
+*.img
+*.iso
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# Logs
+*.log
+
+# OS
+Thumbs.db
+.DS_Store
+
+# vcpkg
+vcpkg_installed/

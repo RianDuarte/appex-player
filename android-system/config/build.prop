@@ -1,0 +1,105 @@
+# APPEXPlayer - Android System Properties
+# Optimized for gaming performance
+
+# Device identification
+ro.product.brand=appex
+ro.product.manufacturer=APPEX
+ro.product.model=APPEXPlayer-1
+ro.product.name=appex_android
+ro.product.device=appex
+ro.build.product=appex
+ro.product.board=appex_virt
+
+# Android version
+ro.build.version.sdk=30
+ro.build.version.release=11
+ro.build.version.codename=REL
+ro.build.version.security_patch=2021-09-05
+ro.build.version.base_os=
+
+# Performance tuning
+ro.sys.fw.bg_apps_limit=32
+ro.vendor.perf.scroll_opt=true
+ro.sys.fw.use_trim_settings=true
+ro.config.hw_quickpoweron=true
+
+# Graphics
+ro.opengles.version=196609
+ro.hwui.texture_cache_size=72
+ro.hwui.layer_cache_size=48
+ro.hwui.path_cache_size=32
+ro.hwui.shape_cache_size=4
+ro.hwui.drop_shadow_cache_size=6
+ro.hwui.gradient_cache_size=1
+ro.hwui.r_buffer_cache_size=8
+ro.hwui.text_small_cache_width=1024
+ro.hwui.text_small_cache_height=1024
+ro.hwui.text_large_cache_width=2048
+ro.hwui.text_large_cache_height=2048
+ro.sf.lcd_density=320
+
+# Performance mode
+persist.sys.composition.type=gpu
+debug.sf.hw=1
+debug.egl.hw=1
+debug.composition.type=gpu
+persist.sys.ui.hw=true
+
+# Memory management
+dalvik.vm.heapsize=512m
+dalvik.vm.heapgrowthlimit=256m
+dalvik.vm.heapstartsize=8m
+dalvik.vm.heaptargetutilization=0.75
+dalvik.vm.heapminfree=512k
+dalvik.vm.heapmaxfree=8m
+
+# I/O
+ro.vold.umsdirtyratio=20
+ro.sys.umsdirtyratio=20
+
+# Network
+net.tcp.buffersize.default=4096,87380,256960,4096,16384,256960
+net.tcp.buffersize.wifi=4096,87380,256960,4096,16384,256960
+net.tcp.buffersize.umts=4096,87380,256960,4096,16384,256960
+net.tcp.buffersize.gprs=4096,87380,256960,4096,16384,256960
+net.tcp.buffersize.edge=4096,87380,256960,4096,16384,256960
+
+# Disable unnecessary services
+ro.config.notification_service=false
+ro.config.wallpaper_service=false
+ro.config.print_service=false
+
+# APPEX specific
+ro.appex.version=1.0.0
+ro.appex.build.type=release
+ro.appex.target.game=freefire
+
+# Disable boot animations for faster boot
+debug.sf.nobootanimation=1
+
+# Enable doze mode
+ro.doze.enable=true
+
+# SurfaceFlinger optimization
+ro.sf.hwrotation=0
+debug.sf.enable_hwc=0
+debug.sf.latch_unsignaled=1
+ro.surface_flinger.use_context_priority=true
+ro.surface_flinger.max_frame_buffer_acquired_buffers=3
+ro.surface_flinger.vsync_event_phase_offset_ns=0
+ro.surface_flinger.vsync_sf_event_phase_offset_ns=0
+
+# Disable SELinux for performance (permissive)
+ro.build.selinux=1
+persist.sys.selinux.enforce=0
+
+# Disable debugging
+ro.debuggable=0
+ro.secure=0
+
+# Media
+media.stagefright.enable-player=true
+media.stagefright.enable-meta=true
+media.stagefright.enable-scan=true
+media.stagefright.enable-http=true
+media.stagefright.enable-rtsp=false

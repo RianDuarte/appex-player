@@ -1,0 +1,10 @@
+{
+    "name": "appexplayer",
+    "version": "0.1.0",
+    "dependencies": [
+        "spdlog",
+        "nlohmann-json",
+        "protobuf",
+        "glfw3"
+    ]
+}

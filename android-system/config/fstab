@@ -1,0 +1,15 @@
+# APPEXPlayer - Filesystem Table
+# Android fstab for virtio block devices
+
+# Device                    Mount Point       Type    Flags
+/dev/block/vda              /system           ext4    ro,barrier=1,noatime
+/dev/block/vdb              /data             ext4    noatime,nosuid,nodev,errors=panic
+/dev/block/vdc              /vendor           ext4    ro,barrier=1,noatime
+
+# Virtual devices
+none                        /dev/cpuctl       cgroup  cpu
+none                        /dev/cpuset       cgroup  cpuset
+none                        /dev/memcg        cgroup  memory
+
+# Debugfs
+none                        /sys/kernel/debug debugfs defaults

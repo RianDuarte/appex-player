@@ -1,0 +1,75 @@
+# APPEXPlayer - Custom init.rc
+# Optimized boot sequence for Android 11 on virtual device
+
+on early-init
+    # Set up early mount points
+    mount tmpfs tmpfs /mnt
+    mkdir /mnt 0775 root system
+
+    # Start with performance governor
+    write /sys/devices/system/cpu/cpu0/cpufreq/scaling_governor "performance"
+
+    # Disable unnecessary kernel features
+    write /proc/sys/kernel/randomize_va_space 0
+
+on init
+    # APPEX specific early setup
+    export APPEX_HOME /data/appex
+    mkdir /data/appex 0775 system system
+
+    # Mount virtio block devices
+    mount_all /vendor/etc/fstab.appex
+
+    # Set CPU affinity for gaming
+    write /dev/cpuset/foreground/cpus 0-3
+    write /dev/cpuset/background/cpus 0-1
+    write /dev/cpuset/system-background/cpus 0-1
+
+    # Memory optimization
+    write /proc/sys/vm/swappiness 0
+    write /proc/sys/vm/dirty_ratio 90
+    write /proc/sys/vm/dirty_background_ratio 60
+    write /proc/sys/vm/vfs_cache_pressure 50
+
+on boot
+    # Start core Android services
+    class_start core
+
+    # Start HAL services
+    class_start hal
+
+    # Start APPEX agent (will be implemented in Phase 5)
+    # class_start appex
+
+on property:sys.boot_completed=1
+    # Boot completed - final optimizations
+    write /proc/sys/vm/swappiness 10
+    write /proc/sys/vm/dirty_ratio 80
+
+    # CPU governor to performance
+    write /sys/devices/system/cpu/cpu0/cpufreq/scaling_governor "performance"
+    write /sys/devices/system/cpu/cpu1/cpufreq/scaling_governor "performance"
+    write /sys/devices/system/cpu/cpu2/cpufreq/scaling_governor "performance"
+    write /sys/devices/system/cpu/cpu3/cpufreq/scaling_governor "performance"
+
+# APPEX Agent service (future)
+# service appex-agent /system/bin/appex-agent
+#     class appex
+#     user root
+#     group root
+#     oneshot
+#     disabled
+#
+# on property:sys.boot_completed=1
+#     start appex-agent
+
+# Serial console for debugging
+service console /system/bin/sh
+    class core
+    console
+    user root
+    group root
+    disabled
+
+on property:ro.debuggable=1
+    start console
