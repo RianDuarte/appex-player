@@ -1,0 +1,45 @@
+; APPEXPlayer - Native Hypervisor Driver Installation File
+; appexhyper.inf — Installs appexhyper.sys as a kernel-mode driver
+
+[Version]
+Signature   = "$WINDOWS NT$"
+Class       = "Driver"
+ClassGuid   = {8ECC055D-047F-11D1-A537-0000F8753ED1}
+Provider    = %APPEX%
+DriverVer   = 06/17/2024,0.1.0.0
+CatalogFile = appexhyper.cat
+
+[DestinationDirs]
+DefaultDestDir = 12
+
+[DefaultInstall]
+OptionDesc = %APPEXHyperDesc%
+CopyFiles  = APPEXHyper.Files
+
+[DefaultInstall.Services]
+AddService = APPEXHyper, 0x00000002, APPEXHyper.Service
+
+[DefaultUninstall]
+DelFiles   = APPEXHyper.Files
+DelService = APPEXHyper, 0x200
+
+[APPEXHyper.Files]
+appexhyper.sys
+
+[APPEXHyper.Service]
+DisplayName    = %APPEXHyperDesc%
+ServiceType    = 1                  ; SERVICE_KERNEL_DRIVER
+StartType      = 3                  ; SERVICE_DEMAND_START
+ErrorControl   = 1                  ; SERVICE_ERROR_NORMAL
+ImagePath      = %12%\appexhyper.sys
+
+[SourceDisksNames]
+1 = %DiskName%,,,
+
+[SourceDisksFiles]
+appexhyper.sys = 1,,
+
+[Strings]
+APPEX            = "APPEX Player"
+APPEXHyperDesc   = "APPEXPlayer Native Hypervisor Driver"
+DiskName         = "APPEXPlayer Installation Disk"
