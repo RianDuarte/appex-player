@@ -26,10 +26,13 @@ NTSTATUS AppexDetectCpuCapabilities(OUT PAPPEX_CPU_CAPABILITIES Caps);
 #define CR4_VMXE                (1ULL << 13)
 #define APPEX_MAX_PROCESSORS    64
 
-// VMCS field encodings (minimal set for Fase 4.2 safe incremental)
+// VMCS field encodings
 #define VMCS_VM_INSTRUCTION_ERROR   0x00004400
 #define VMCS_PIN_BASED_CTLS         0x00004000
 #define VMCS_CPU_BASED_CTLS         0x00004002
+#define VMCS_CPU_BASED_CTLS2        0x00004004
+#define VMCS_EXIT_CTLS              0x0000400C
+#define VMCS_ENTRY_CTLS             0x00004012
 #define VMCS_GUEST_VMCS_LINK_PTR    0x00002800
 
 typedef struct _APPEX_VMX_PROC_STATE {
@@ -70,6 +73,11 @@ static NTSTATUS AppexVmcsWriteField(APPEX_DEVICE_EXTENSION* DevExt,
                                      PAPPEX_VMCS_FIELD_RW Access);
 static NTSTATUS AppexVmcsReadField(APPEX_DEVICE_EXTENSION* DevExt,
                                     PAPPEX_VMCS_FIELD_RW Access);
+static UINT64   AppexAdjustVmxControls(UINT64 Desired, UINT64 MsrValue);
+static NTSTATUS AppexVmcsSetupControls(APPEX_DEVICE_EXTENSION* DevExt,
+                                        PAPPEX_VMCS_CONTROLS Controls);
+static NTSTATUS AppexGetVmcsControls(APPEX_DEVICE_EXTENSION* DevExt,
+                                      PAPPEX_VMCS_CONTROLS Controls);
 static VOID     AppexCleanupAllVmx(APPEX_DEVICE_EXTENSION* DevExt);
 
 NTSTATUS DriverEntry(PDRIVER_OBJECT DriverObject, PUNICODE_STRING RegistryPath)
@@ -478,6 +486,177 @@ static NTSTATUS AppexGetVmxState(APPEX_DEVICE_EXTENSION* DevExt,
     }
 
     KeReleaseSpinLock(&DevExt->VmxLock, oldIrql);
+
+    return STATUS_SUCCESS;
+}
+
+// ============================================================
+// AppexAdjustVmxControls — Sanitize desired control value against
+// the allowed masks from an IA32_VMX_xxx_CTLS MSR.
+//
+// MSR format (Intel SDM):
+//   Bits [31:0]  = allowed 1-setting  (1 = can set this bit to 1)
+//   Bits [63:32] = allowed 0-setting  (1 = can set this bit to 0)
+//
+// Adjusted result:
+//   bits that must be 1 (NOT in allowed 0) are forced to 1
+//   bits that must be 0 (NOT in allowed 1) are forced to 0
+//
+// Formula: adjusted = (desired | mustBe1) & allowed1
+//   mustBe1  = ~allowed0  (bits that MUST be 1)
+//   allowed1 =  allowed1  (bits that CAN be 1)
+// ============================================================
+static UINT64 AppexAdjustVmxControls(UINT64 Desired, UINT64 MsrValue)
+{
+    UINT64 allowed1 = MsrValue & 0xFFFFFFFFULL;     // can be 1
+    UINT64 allowed0 = (MsrValue >> 32) & 0xFFFFFFFFULL; // can be 0
+    UINT64 mustBe1 = (~allowed0) & 0xFFFFFFFFULL;      // MUST be 1
+
+    return (Desired | mustBe1) & allowed1;
+}
+
+// ============================================================
+// AppexVmcsSetupControls — Write all VMCS control fields and
+// read back to verify. Uses AppexAdjustVmxControls to sanitize.
+//
+// Fields written (in order):
+//   PinBasedCtls, CpuBasedCtls, CpuBasedCtls2 (if supported),
+//   ExitCtls, EntryCtls, LinkPointer
+//
+// Each field is: VMWRITE → VMREAD → compare. On mismatch or
+// VMX error, Status and VmInstructionError are set and the
+// function continues to the next field (best-effort).
+// ============================================================
+static NTSTATUS AppexVmcsSetupControls(APPEX_DEVICE_EXTENSION* DevExt,
+                                        PAPPEX_VMCS_CONTROLS Controls)
+{
+    UNREFERENCED_PARAMETER(DevExt);
+
+    Controls->Status = STATUS_SUCCESS;
+    Controls->VmInstructionError = 0;
+
+    // Helper macro: write field, read back, compare, update status
+    // Uses __vmx_vmwrite / __vmx_vmread intrinsics.
+#define VMCS_SET_VERIFY(FIELD_ENC, SRC_FIELD) \
+    do { \
+        UINT64 _written = Controls->SRC_FIELD; \
+        UINT64 _readback = 0; \
+        unsigned char _st; \
+        _st = __vmx_vmwrite(FIELD_ENC, _written); \
+        if (_st != 0) { \
+            UINT64 _err = 0; \
+            __vmx_vmread(VMCS_VM_INSTRUCTION_ERROR, &_err); \
+            Controls->VmInstructionError = (UINT32)_err; \
+            Controls->Status = STATUS_UNSUCCESSFUL; \
+            DbgPrint("APPEX: VMWRITE " #SRC_FIELD " failed, instr_err=%u\n", (UINT32)_err); \
+        } else { \
+            _st = __vmx_vmread(FIELD_ENC, &_readback); \
+            if (_st != 0) { \
+                UINT64 _err = 0; \
+                __vmx_vmread(VMCS_VM_INSTRUCTION_ERROR, &_err); \
+                Controls->VmInstructionError = (UINT32)_err; \
+                Controls->Status = STATUS_UNSUCCESSFUL; \
+                DbgPrint("APPEX: VMREAD " #SRC_FIELD " failed, instr_err=%u\n", (UINT32)_err); \
+            } else if (_readback != _written) { \
+                Controls->Status = STATUS_UNSUCCESSFUL; \
+                DbgPrint("APPEX: " #SRC_FIELD " mismatch: wrote 0x%llX, read 0x%llX\n", \
+                         _written, _readback); \
+            } \
+            Controls->SRC_FIELD = _readback; \
+        } \
+    } while(0)
+
+    // Pin-based controls
+    {
+        UINT64 adjusted = AppexAdjustVmxControls(
+            Controls->PinBasedCtls, __readmsr(IA32_VMX_PINBASED_CTLS));
+        Controls->PinBasedCtls = adjusted;
+        VMCS_SET_VERIFY(VMCS_PIN_BASED_CTLS, PinBasedCtls);
+    }
+
+    // Primary proc-based controls
+    {
+        UINT64 adjusted = AppexAdjustVmxControls(
+            Controls->CpuBasedCtls, __readmsr(IA32_VMX_PROCBASED_CTLS));
+        Controls->CpuBasedCtls = adjusted;
+        VMCS_SET_VERIFY(VMCS_CPU_BASED_CTLS, CpuBasedCtls);
+    }
+
+    // Secondary proc-based controls (only if primary has activate-secondary bit)
+    {
+        UINT64 primary = Controls->CpuBasedCtls;
+        if (primary & (1ULL << 31)) {  // CPU_BASED_ACTIVATE_SECONDARY_CONTROLS
+            UINT64 adjusted = AppexAdjustVmxControls(
+                Controls->CpuBasedCtls2, __readmsr(IA32_VMX_PROCBASED_CTLS2));
+            Controls->CpuBasedCtls2 = adjusted;
+            VMCS_SET_VERIFY(VMCS_CPU_BASED_CTLS2, CpuBasedCtls2);
+        } else {
+            Controls->CpuBasedCtls2 = 0;
+        }
+    }
+
+    // VM-exit controls
+    {
+        UINT64 adjusted = AppexAdjustVmxControls(
+            Controls->ExitCtls, __readmsr(IA32_VMX_EXIT_CTLS));
+        Controls->ExitCtls = adjusted;
+        VMCS_SET_VERIFY(VMCS_EXIT_CTLS, ExitCtls);
+    }
+
+    // VM-entry controls
+    {
+        UINT64 adjusted = AppexAdjustVmxControls(
+            Controls->EntryCtls, __readmsr(IA32_VMX_ENTRY_CTLS));
+        Controls->EntryCtls = adjusted;
+        VMCS_SET_VERIFY(VMCS_ENTRY_CTLS, EntryCtls);
+    }
+
+    // VMCS link pointer (must be 0xFFFFFFFFFFFFFFFF for no-shadow)
+    {
+        Controls->LinkPointer = 0xFFFFFFFFFFFFFFFFULL;
+        VMCS_SET_VERIFY(VMCS_GUEST_VMCS_LINK_PTR, LinkPointer);
+    }
+
+#undef VMCS_SET_VERIFY
+
+    DbgPrint("APPEX: VMCS_SETUP_CONTROLS Status=0x%08lX, InstrErr=%u\n",
+             Controls->Status, Controls->VmInstructionError);
+    return STATUS_SUCCESS;
+}
+
+// ============================================================
+// AppexGetVmcsControls — Read all VMCS control fields and
+// return their current values.
+// ============================================================
+static NTSTATUS AppexGetVmcsControls(APPEX_DEVICE_EXTENSION* DevExt,
+                                      PAPPEX_VMCS_CONTROLS Controls)
+{
+    UNREFERENCED_PARAMETER(DevExt);
+
+    RtlZeroMemory(Controls, sizeof(APPEX_VMCS_CONTROLS));
+    Controls->Status = STATUS_SUCCESS;
+
+#define VMCS_GET(FIELD_ENC, DST_FIELD) \
+    do { \
+        UINT64 _val = 0; \
+        unsigned char _st = __vmx_vmread(FIELD_ENC, &_val); \
+        if (_st != 0) { \
+            UINT64 _err = 0; \
+            __vmx_vmread(VMCS_VM_INSTRUCTION_ERROR, &_err); \
+            Controls->VmInstructionError = (UINT32)_err; \
+            Controls->Status = STATUS_UNSUCCESSFUL; \
+        } \
+        Controls->DST_FIELD = _val; \
+    } while(0)
+
+    VMCS_GET(VMCS_PIN_BASED_CTLS, PinBasedCtls);
+    VMCS_GET(VMCS_CPU_BASED_CTLS, CpuBasedCtls);
+    VMCS_GET(VMCS_CPU_BASED_CTLS2, CpuBasedCtls2);
+    VMCS_GET(VMCS_EXIT_CTLS, ExitCtls);
+    VMCS_GET(VMCS_ENTRY_CTLS, EntryCtls);
+    VMCS_GET(VMCS_GUEST_VMCS_LINK_PTR, LinkPointer);
+
+#undef VMCS_GET
 
     return STATUS_SUCCESS;
 }
@@ -1197,6 +1376,36 @@ NTSTATUS AppexDeviceControl(PDEVICE_OBJECT DeviceObject, PIRP Irp)
             status = AppexVmcsReadField(devExt,
                 (PAPPEX_VMCS_FIELD_RW)outputBuffer);
             bytesReturned = sizeof(APPEX_VMCS_FIELD_RW);
+            break;
+        }
+
+        case IOCTL_APPEX_VMCS_SETUP_CONTROLS:
+        {
+            if (inputLength < sizeof(APPEX_VMCS_CONTROLS)) {
+                status = STATUS_BUFFER_TOO_SMALL;
+                break;
+            }
+            if (outputLength < sizeof(APPEX_VMCS_CONTROLS)) {
+                status = STATUS_BUFFER_TOO_SMALL;
+                break;
+            }
+            RtlCopyMemory(outputBuffer, inputBuffer, sizeof(APPEX_VMCS_CONTROLS));
+            status = AppexVmcsSetupControls(devExt,
+                (PAPPEX_VMCS_CONTROLS)outputBuffer);
+            bytesReturned = sizeof(APPEX_VMCS_CONTROLS);
+            break;
+        }
+
+        case IOCTL_APPEX_GET_VMCS_CONTROLS:
+        {
+            if (outputLength < sizeof(APPEX_VMCS_CONTROLS)) {
+                status = STATUS_BUFFER_TOO_SMALL;
+                break;
+            }
+            RtlZeroMemory(outputBuffer, sizeof(APPEX_VMCS_CONTROLS));
+            status = AppexGetVmcsControls(devExt,
+                (PAPPEX_VMCS_CONTROLS)outputBuffer);
+            bytesReturned = sizeof(APPEX_VMCS_CONTROLS);
             break;
         }
 
