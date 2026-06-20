@@ -99,6 +99,8 @@ typedef struct _APPEX_CPU_CAPABILITIES {
     BOOLEAN SmepSupported;
     BOOLEAN SmapSupported;
     BOOLEAN UmipSupported;
+    BOOLEAN FeatureControlLocked;
+    BOOLEAN FeatureControlVmxEnabled;
     UINT32  Stepping;
     UINT32  Model;
     UINT32  Family;
@@ -106,7 +108,7 @@ typedef struct _APPEX_CPU_CAPABILITIES {
     UINT32  ExtendedFamily;
     UINT32  ExtendedModel;
     CHAR    VendorString[13];
-    CHAR    BrandString[48];
+    CHAR    BrandString[49];
     UINT32  MaxLeaf;
     UINT32  MaxExtendedLeaf;
     BOOLEAN RunningUnderHypervisor;

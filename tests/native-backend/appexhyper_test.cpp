@@ -6,7 +6,13 @@
 //   2. IOCTL_APPEX_PING
 //   3. IOCTL_APPEX_GET_VERSION
 //   4. IOCTL_APPEX_GET_CAPABILITIES
-//   5. Close handle
+//   5. IOCTL_APPEX_GET_VMX_STATE / VMXON / VMXOFF cycle
+//   6. Double VMXON test
+//   7. Second VMXON/OFF cycle
+//   8. VMXOFF without VMXON
+//  9. VMCS LOAD / UNLOAD cycle
+// 10. VMCS safe single-field write/read (VMCS_LINK_PTR = 0xFFFFFFFFFFFFFFFF)
+// 11. Close handle
 //
 // Build (MSVC): cl /EHsc appexhyper_test.cpp
 // Build (MinGW): g++ -o appexhyper_test.exe appexhyper_test.cpp -std=c++20 -O2 -m64 -lntdll
@@ -22,11 +28,29 @@
 #ifndef NTSTATUS
 typedef LONG NTSTATUS;
 #endif
+#ifndef STATUS_SUCCESS
+#define STATUS_SUCCESS ((NTSTATUS)0L)
+#endif
+#ifndef STATUS_DEVICE_NOT_READY
+#define STATUS_DEVICE_NOT_READY ((NTSTATUS)0xC00000A3L)
+#endif
 
 // IOCTL definitions
 #define IOCTL_APPEX_PING             CTL_CODE(FILE_DEVICE_UNKNOWN, 0x800, METHOD_BUFFERED, FILE_ANY_ACCESS)
 #define IOCTL_APPEX_GET_VERSION      CTL_CODE(FILE_DEVICE_UNKNOWN, 0x801, METHOD_BUFFERED, FILE_ANY_ACCESS)
 #define IOCTL_APPEX_GET_CAPABILITIES CTL_CODE(FILE_DEVICE_UNKNOWN, 0x802, METHOD_BUFFERED, FILE_ANY_ACCESS)
+#define IOCTL_APPEX_VMXON            CTL_CODE(FILE_DEVICE_UNKNOWN, 0x810, METHOD_BUFFERED, FILE_ANY_ACCESS)
+#define IOCTL_APPEX_VMXOFF           CTL_CODE(FILE_DEVICE_UNKNOWN, 0x811, METHOD_BUFFERED, FILE_ANY_ACCESS)
+#define IOCTL_APPEX_GET_VMX_STATE    CTL_CODE(FILE_DEVICE_UNKNOWN, 0x812, METHOD_BUFFERED, FILE_ANY_ACCESS)
+#define IOCTL_APPEX_VMCS_LOAD        CTL_CODE(FILE_DEVICE_UNKNOWN, 0x813, METHOD_BUFFERED, FILE_ANY_ACCESS)
+#define IOCTL_APPEX_VMCS_UNLOAD      CTL_CODE(FILE_DEVICE_UNKNOWN, 0x814, METHOD_BUFFERED, FILE_ANY_ACCESS)
+#define IOCTL_APPEX_GET_VMCS_STATE   CTL_CODE(FILE_DEVICE_UNKNOWN, 0x815, METHOD_BUFFERED, FILE_ANY_ACCESS)
+// Fase 4.2 safe incremental
+#define IOCTL_APPEX_VMCS_WRITE_FIELD  CTL_CODE(FILE_DEVICE_UNKNOWN, 0x818, METHOD_BUFFERED, FILE_ANY_ACCESS)
+#define IOCTL_APPEX_VMCS_READ_FIELD   CTL_CODE(FILE_DEVICE_UNKNOWN, 0x819, METHOD_BUFFERED, FILE_ANY_ACCESS)
+
+// VMCS field encoding for VMCS_GUEST_VMCS_LINK_PTR
+#define VMCS_LINK_POINTER             0x2800ULL
 
 
 typedef struct _APPEX_DRIVER_VERSION {
@@ -54,6 +78,8 @@ typedef struct _APPEX_CPU_CAPABILITIES {
     BOOLEAN SmepSupported;
     BOOLEAN SmapSupported;
     BOOLEAN UmipSupported;
+    BOOLEAN FeatureControlLocked;
+    BOOLEAN FeatureControlVmxEnabled;
     UINT32  Stepping;
     UINT32  Model;
     UINT32  Family;
@@ -61,7 +87,7 @@ typedef struct _APPEX_CPU_CAPABILITIES {
     UINT32  ExtendedFamily;
     UINT32  ExtendedModel;
     CHAR    VendorString[13];
-    CHAR    BrandString[48];
+    CHAR    BrandString[49];
     UINT32  MaxLeaf;
     UINT32  MaxExtendedLeaf;
     BOOLEAN RunningUnderHypervisor;
@@ -81,6 +107,27 @@ typedef struct _APPEX_PING_OUTPUT {
     uintptr_t ThreadId;
 } APPEX_PING_OUTPUT;
 
+typedef struct _APPEX_VMX_STATUS {
+    BOOLEAN VmxOn;
+    UINT32  ProcessorNumber;
+    UINT64  VmxonRegionPa;
+    NTSTATUS LastError;
+} APPEX_VMX_STATUS;
+
+typedef struct _APPEX_VMCS_STATUS {
+    BOOLEAN VmcsLoaded;
+    UINT32  ProcessorNumber;
+    UINT64  VmcsRegionPa;
+    NTSTATUS LastError;
+} APPEX_VMCS_STATUS;
+
+typedef struct _APPEX_VMCS_FIELD_RW {
+    UINT64  Field;
+    UINT64  Value;
+    UINT64  Readback;
+    LONG    Status;  // NTSTATUS
+    UINT32  VmInstructionError;
+} APPEX_VMCS_FIELD_RW;
 
 static int g_tests = 0;
 static int g_passed = 0;
@@ -96,6 +143,53 @@ static int g_failed = 0;
 
 const char* BoolStr(BOOLEAN b) {
     return b ? "YES" : "NO";
+}
+
+const char* NtStatusStr(NTSTATUS s) {
+    switch (s) {
+        case 0: return "STATUS_SUCCESS";
+        case 0xC0000001: return "STATUS_UNSUCCESSFUL";
+        case 0xC00000BB: return "STATUS_BUFFER_TOO_SMALL";
+        case 0xC00000E3: return "STATUS_OBJECT_NAME_NOT_FOUND";
+        case 0xC0000225: return "STATUS_NOT_FOUND";
+        case 0xC0000139: return "STATUS_ALREADY_COMMITTED";
+        case 0xC00000AF: return "STATUS_DEVICE_NOT_READY";
+        case 0xC00002EA: return "STATUS_EXCEEDED_CAPACITY";
+        default: return "UNKNOWN";
+    }
+}
+
+// ForceCleanup — Ensure VMXOFF and VMCS_UNLOAD are both done.
+// Ignores errors (best-effort cleanup to reset state).
+void ForceCleanup(HANDLE hDriver) {
+    NTSTATUS result;
+    DWORD bytesRet = 0;
+    DeviceIoControl(hDriver, IOCTL_APPEX_VMCS_UNLOAD,
+        NULL, 0, &result, sizeof(result), &bytesRet, NULL);
+    DeviceIoControl(hDriver, IOCTL_APPEX_VMXOFF,
+        NULL, 0, &result, sizeof(result), &bytesRet, NULL);
+}
+
+// Clean VmxState — Returns TRUE if VMX is ON.
+BOOLEAN VmxIsOn(HANDLE hDriver) {
+    APPEX_VMX_STATUS state;
+    DWORD bytesRet = 0;
+    if (DeviceIoControl(hDriver, IOCTL_APPEX_GET_VMX_STATE,
+        NULL, 0, &state, sizeof(state), &bytesRet, NULL)) {
+        return state.VmxOn;
+    }
+    return FALSE;
+}
+
+// Clean VmcsState — Returns TRUE if VMCS is loaded.
+BOOLEAN VmcsIsLoaded(HANDLE hDriver) {
+    APPEX_VMCS_STATUS state;
+    DWORD bytesRet = 0;
+    if (DeviceIoControl(hDriver, IOCTL_APPEX_GET_VMCS_STATE,
+        NULL, 0, &state, sizeof(state), &bytesRet, NULL)) {
+        return state.VmcsLoaded;
+    }
+    return FALSE;
 }
 
 int main() {
@@ -237,6 +331,8 @@ int main() {
         printf("      Intel EPT:         %s\n", BoolStr(caps.EptSupported));
         printf("      Unrestricted Guest: %s\n", BoolStr(caps.UnrestrictedGuestSupported));
         printf("      APICv:             %s\n", BoolStr(caps.ApicvSupported));
+        printf("      Feature Ctrl Lock: %s\n", BoolStr(caps.FeatureControlLocked));
+        printf("      Feature Ctrl VMX:  %s\n", BoolStr(caps.FeatureControlVmxEnabled));
         printf("      AMD SVM:           %s\n", BoolStr(caps.SvpSupported));
         printf("      AMD NPT:           %s\n", BoolStr(caps.NptSupported));
         printf("      AMD NRIP:          %s\n", BoolStr(caps.NripSupported));
@@ -258,9 +354,508 @@ int main() {
     printf("\n");
 
     // ============================================================
-    // Test 5: Close driver
+    // Test 5: VMXON / VMXOFF / VMX STATE
     // ============================================================
-    printf("[5] Closing driver handle...\n");
+    printf("[5] VMX operations...\n\n");
+
+    ForceCleanup(hDriver);
+
+    // 5.1: GET_VMX_STATE before VMXON (should be OFF)
+    {
+        APPEX_VMX_STATUS vmxState;
+        DWORD bytesRet = 0;
+        BOOL stOk = DeviceIoControl(hDriver, IOCTL_APPEX_GET_VMX_STATE,
+            NULL, 0, &vmxState, sizeof(vmxState), &bytesRet, NULL);
+        TEST("GET_VMX_STATE (before VMXON)", stOk && bytesRet == sizeof(APPEX_VMX_STATUS));
+        if (stOk) {
+            printf("      VMX: %s, Proc: %u, PA: 0x%llX, Err: 0x%08lX\n",
+                   BoolStr(vmxState.VmxOn), vmxState.ProcessorNumber,
+                   vmxState.VmxonRegionPa, vmxState.LastError);
+            TEST("VMX state OFF before VMXON", vmxState.VmxOn == FALSE);
+        }
+    }
+
+    // 5.2: VMXON
+    {
+        NTSTATUS vmxResult;
+        DWORD bytesRet = 0;
+        BOOL vmxonOk = DeviceIoControl(hDriver, IOCTL_APPEX_VMXON,
+            NULL, 0, &vmxResult, sizeof(vmxResult), &bytesRet, NULL);
+        TEST("VMXON DeviceIoControl", vmxonOk);
+        if (vmxonOk) {
+            printf("      VMXON result: 0x%08lX (%s)\n", vmxResult, NtStatusStr(vmxResult));
+            TEST("VMXON STATUS_SUCCESS", vmxResult == STATUS_SUCCESS);
+        } else {
+            printf("      GetLastError: %lu\n", GetLastError());
+        }
+    }
+
+    // 5.3: GET_VMX_STATE after VMXON (should be ON)
+    {
+        APPEX_VMX_STATUS vmxState;
+        DWORD bytesRet = 0;
+        BOOL stOk = DeviceIoControl(hDriver, IOCTL_APPEX_GET_VMX_STATE,
+            NULL, 0, &vmxState, sizeof(vmxState), &bytesRet, NULL);
+        TEST("GET_VMX_STATE (after VMXON)", stOk && bytesRet == sizeof(APPEX_VMX_STATUS));
+        if (stOk) {
+            printf("      VMX: %s, Proc: %u, PA: 0x%llX, Err: 0x%08lX\n",
+                   BoolStr(vmxState.VmxOn), vmxState.ProcessorNumber,
+                   vmxState.VmxonRegionPa, vmxState.LastError);
+            TEST("VMX state ON after VMXON", vmxState.VmxOn == TRUE);
+            TEST("VMXON region PA non-zero", vmxState.VmxonRegionPa != 0);
+        }
+    }
+
+    // 5.4: VMXOFF
+    {
+        NTSTATUS vmxResult;
+        DWORD bytesRet = 0;
+        BOOL vmxoffOk = DeviceIoControl(hDriver, IOCTL_APPEX_VMXOFF,
+            NULL, 0, &vmxResult, sizeof(vmxResult), &bytesRet, NULL);
+        TEST("VMXOFF DeviceIoControl", vmxoffOk);
+        if (vmxoffOk) {
+            printf("      VMXOFF result: 0x%08lX (%s)\n", vmxResult, NtStatusStr(vmxResult));
+            TEST("VMXOFF STATUS_SUCCESS", vmxResult == STATUS_SUCCESS);
+        } else {
+            printf("      GetLastError: %lu\n", GetLastError());
+        }
+    }
+
+    // 5.5: GET_VMX_STATE after VMXOFF (should be OFF again)
+    {
+        APPEX_VMX_STATUS vmxState;
+        DWORD bytesRet = 0;
+        BOOL stOk = DeviceIoControl(hDriver, IOCTL_APPEX_GET_VMX_STATE,
+            NULL, 0, &vmxState, sizeof(vmxState), &bytesRet, NULL);
+        TEST("GET_VMX_STATE (after VMXOFF)", stOk && bytesRet == sizeof(APPEX_VMX_STATUS));
+        if (stOk) {
+            printf("      VMX: %s, Proc: %u, PA: 0x%llX, Err: 0x%08lX\n",
+                   BoolStr(vmxState.VmxOn), vmxState.ProcessorNumber,
+                   vmxState.VmxonRegionPa, vmxState.LastError);
+            TEST("VMX state OFF after VMXOFF", vmxState.VmxOn == FALSE);
+        }
+    }
+
+    printf("\n");
+
+    // ============================================================
+    // Test 6: Double VMXON (should fail with ALREADY_COMMITTED)
+    // ============================================================
+    printf("[6] Double VMXON test...\n\n");
+
+    ForceCleanup(hDriver);
+
+    // 6.1: First VMXON
+    {
+        NTSTATUS vmxResult;
+        DWORD bytesRet = 0;
+        BOOL vmxonOk = DeviceIoControl(hDriver, IOCTL_APPEX_VMXON,
+            NULL, 0, &vmxResult, sizeof(vmxResult), &bytesRet, NULL);
+        TEST("First VMXON DeviceIoControl", vmxonOk);
+        if (vmxonOk) {
+            printf("      VMXON result: 0x%08lX (%s)\n", vmxResult, NtStatusStr(vmxResult));
+            TEST("First VMXON succeeds", vmxResult == STATUS_SUCCESS);
+        }
+        if (vmxResult == STATUS_SUCCESS) {
+            APPEX_VMX_STATUS vmxCheck;
+            DWORD vRet = 0;
+            if (DeviceIoControl(hDriver, IOCTL_APPEX_GET_VMX_STATE,
+                NULL, 0, &vmxCheck, sizeof(vmxCheck), &vRet, NULL)) {
+                printf("      VMX verify: %s, Proc: %u, PA: 0x%llX\n",
+                       BoolStr(vmxCheck.VmxOn), vmxCheck.ProcessorNumber,
+                       vmxCheck.VmxonRegionPa);
+                if (!vmxCheck.VmxOn) {
+                    printf("      CRITICAL: VMXON returned SUCCESS but VmxOn is FALSE!\n");
+                }
+            }
+        }
+    }
+
+    // 6.2: Second VMXON (must fail — already active)
+    {
+        NTSTATUS vmxResult;
+        DWORD bytesRet = 0;
+        BOOL vmxonOk = DeviceIoControl(hDriver, IOCTL_APPEX_VMXON,
+            NULL, 0, &vmxResult, sizeof(vmxResult), &bytesRet, NULL);
+        TEST("Second VMXON DeviceIoControl", vmxonOk);
+        if (vmxonOk) {
+            printf("      VMXON result: 0x%08lX (%s)\n", vmxResult, NtStatusStr(vmxResult));
+            TEST("Second VMXON fails (expected error)",
+                 vmxResult != STATUS_SUCCESS);
+        }
+    }
+
+    // 6.3: VMXOFF
+    {
+        NTSTATUS vmxResult;
+        DWORD bytesRet = 0;
+        BOOL vmxoffOk = DeviceIoControl(hDriver, IOCTL_APPEX_VMXOFF,
+            NULL, 0, &vmxResult, sizeof(vmxResult), &bytesRet, NULL);
+        TEST("VMXOFF DeviceIoControl", vmxoffOk);
+        if (vmxoffOk) {
+            printf("      VMXOFF result: 0x%08lX (%s)\n", vmxResult, NtStatusStr(vmxResult));
+            TEST("VMXOFF succeeds", vmxResult == STATUS_SUCCESS);
+        }
+    }
+
+    printf("\n");
+
+    // ============================================================
+    // Test 7: VMXON/OFF cycle twice (second cycle)
+    // ============================================================
+    printf("[7] VMXON/OFF cycle again...\n\n");
+
+    ForceCleanup(hDriver);
+
+    // 7.1: VMXON
+    {
+        NTSTATUS vmxResult;
+        DWORD bytesRet = 0;
+        BOOL vmxonOk = DeviceIoControl(hDriver, IOCTL_APPEX_VMXON,
+            NULL, 0, &vmxResult, sizeof(vmxResult), &bytesRet, NULL);
+        TEST("Second cycle VMXON", vmxonOk && vmxResult == STATUS_SUCCESS);
+        if (vmxonOk) {
+            printf("      VMXON result: 0x%08lX (%s)\n", vmxResult, NtStatusStr(vmxResult));
+        }
+    }
+
+    // 7.2: Verify ON
+    {
+        APPEX_VMX_STATUS vmxState;
+        DWORD bytesRet = 0;
+        BOOL stOk = DeviceIoControl(hDriver, IOCTL_APPEX_GET_VMX_STATE,
+            NULL, 0, &vmxState, sizeof(vmxState), &bytesRet, NULL);
+        if (stOk) {
+            printf("      VMX: %s, Proc: %u, PA: 0x%llX, Err: 0x%08lX\n",
+                   BoolStr(vmxState.VmxOn), vmxState.ProcessorNumber,
+                   vmxState.VmxonRegionPa, vmxState.LastError);
+            TEST("Second cycle VMX state ON", vmxState.VmxOn == TRUE);
+        }
+    }
+
+    // 7.3: VMXOFF
+    {
+        NTSTATUS vmxResult;
+        DWORD bytesRet = 0;
+        BOOL vmxoffOk = DeviceIoControl(hDriver, IOCTL_APPEX_VMXOFF,
+            NULL, 0, &vmxResult, sizeof(vmxResult), &bytesRet, NULL);
+        TEST("Second cycle VMXOFF", vmxoffOk && vmxResult == STATUS_SUCCESS);
+        if (vmxoffOk) {
+            printf("      VMXOFF result: 0x%08lX (%s)\n", vmxResult, NtStatusStr(vmxResult));
+        }
+    }
+
+    // 7.4: Verify OFF
+    {
+        APPEX_VMX_STATUS vmxState;
+        DWORD bytesRet = 0;
+        BOOL stOk = DeviceIoControl(hDriver, IOCTL_APPEX_GET_VMX_STATE,
+            NULL, 0, &vmxState, sizeof(vmxState), &bytesRet, NULL);
+        if (stOk) {
+            printf("      VMX: %s, Proc: %u, PA: 0x%llX, Err: 0x%08lX\n",
+                   BoolStr(vmxState.VmxOn), vmxState.ProcessorNumber,
+                   vmxState.VmxonRegionPa, vmxState.LastError);
+            TEST("Second cycle VMX state OFF", vmxState.VmxOn == FALSE);
+        }
+    }
+
+    printf("\n");
+
+    // ============================================================
+    // Test 8: VMXOFF with no active VMXON (should fail with NOT_FOUND)
+    // ============================================================
+    printf("[8] VMXOFF with no active VMXON...\n\n");
+    {
+        NTSTATUS vmxResult;
+        DWORD bytesRet = 0;
+        BOOL vmxoffOk = DeviceIoControl(hDriver, IOCTL_APPEX_VMXOFF,
+            NULL, 0, &vmxResult, sizeof(vmxResult), &bytesRet, NULL);
+        TEST("VMXOFF without VMXON DeviceIoControl", vmxoffOk);
+        if (vmxoffOk) {
+            printf("      VMXOFF result: 0x%08lX (%s)\n", vmxResult, NtStatusStr(vmxResult));
+            TEST("VMXOFF without VMXON fails (expected error)",
+                 vmxResult != STATUS_SUCCESS);
+        }
+    }
+
+    printf("\n");
+
+    // ============================================================
+    // Test 9: VMCS LOAD / UNLOAD / STATE
+    // ============================================================
+    printf("[9] VMCS operations...\n\n");
+
+    ForceCleanup(hDriver);
+
+    // 9.1: VMXON first (required for VMCS)
+    {
+        NTSTATUS vmxResult;
+        DWORD bytesRet = 0;
+        DeviceIoControl(hDriver, IOCTL_APPEX_VMXON,
+            NULL, 0, &vmxResult, sizeof(vmxResult), &bytesRet, NULL);
+        TEST("VMXON for VMCS test", vmxResult == STATUS_SUCCESS);
+        if (vmxResult == STATUS_SUCCESS) {
+            APPEX_VMX_STATUS vmxCheck;
+            DWORD vRet = 0;
+            if (DeviceIoControl(hDriver, IOCTL_APPEX_GET_VMX_STATE,
+                NULL, 0, &vmxCheck, sizeof(vmxCheck), &vRet, NULL)) {
+                printf("      VMX verify: %s, Proc: %u, PA: 0x%llX\n",
+                       BoolStr(vmxCheck.VmxOn), vmxCheck.ProcessorNumber,
+                       vmxCheck.VmxonRegionPa);
+                if (!vmxCheck.VmxOn) {
+                    printf("      CRITICAL: VMXON returned SUCCESS but VmxOn is FALSE!\n");
+                }
+            }
+        }
+    }
+
+    // 9.2: GET_VMCS_STATE before load (should be OFF)
+    {
+        APPEX_VMCS_STATUS vmcsState;
+        DWORD bytesRet = 0;
+        BOOL stOk = DeviceIoControl(hDriver, IOCTL_APPEX_GET_VMCS_STATE,
+            NULL, 0, &vmcsState, sizeof(vmcsState), &bytesRet, NULL);
+        TEST("GET_VMCS_STATE (before LOAD)", stOk && bytesRet == sizeof(APPEX_VMCS_STATUS));
+        if (stOk) {
+            printf("      VMCS: %s, Proc: %u, PA: 0x%llX, Err: 0x%08lX\n",
+                   BoolStr(vmcsState.VmcsLoaded), vmcsState.ProcessorNumber,
+                   vmcsState.VmcsRegionPa, vmcsState.LastError);
+            TEST("VMCS state OFF before LOAD", vmcsState.VmcsLoaded == FALSE);
+        }
+    }
+
+    // 9.3: VMCS_LOAD
+    {
+        NTSTATUS vmcsResult;
+        DWORD bytesRet = 0;
+        BOOL loadOk = DeviceIoControl(hDriver, IOCTL_APPEX_VMCS_LOAD,
+            NULL, 0, &vmcsResult, sizeof(vmcsResult), &bytesRet, NULL);
+        TEST("VMCS_LOAD DeviceIoControl", loadOk);
+        if (loadOk) {
+            printf("      VMCS_LOAD result: 0x%08lX (%s)\n", vmcsResult, NtStatusStr(vmcsResult));
+            TEST("VMCS_LOAD STATUS_SUCCESS", vmcsResult == STATUS_SUCCESS);
+        }
+    }
+
+    // 9.4: GET_VMCS_STATE after load (should be ON)
+    {
+        APPEX_VMCS_STATUS vmcsState;
+        DWORD bytesRet = 0;
+        BOOL stOk = DeviceIoControl(hDriver, IOCTL_APPEX_GET_VMCS_STATE,
+            NULL, 0, &vmcsState, sizeof(vmcsState), &bytesRet, NULL);
+        TEST("GET_VMCS_STATE (after LOAD)", stOk && bytesRet == sizeof(APPEX_VMCS_STATUS));
+        if (stOk) {
+            printf("      VMCS: %s, Proc: %u, PA: 0x%llX, Err: 0x%08lX\n",
+                   BoolStr(vmcsState.VmcsLoaded), vmcsState.ProcessorNumber,
+                   vmcsState.VmcsRegionPa, vmcsState.LastError);
+            TEST("VMCS state ON after LOAD", vmcsState.VmcsLoaded == TRUE);
+            TEST("VMCS region PA non-zero", vmcsState.VmcsRegionPa != 0);
+        }
+    }
+
+    // 9.5: VMCS_UNLOAD
+    {
+        NTSTATUS vmcsResult;
+        DWORD bytesRet = 0;
+        BOOL unloadOk = DeviceIoControl(hDriver, IOCTL_APPEX_VMCS_UNLOAD,
+            NULL, 0, &vmcsResult, sizeof(vmcsResult), &bytesRet, NULL);
+        TEST("VMCS_UNLOAD DeviceIoControl", unloadOk);
+        if (unloadOk) {
+            printf("      VMCS_UNLOAD result: 0x%08lX (%s)\n", vmcsResult, NtStatusStr(vmcsResult));
+            TEST("VMCS_UNLOAD STATUS_SUCCESS", vmcsResult == STATUS_SUCCESS);
+        }
+    }
+
+    // 9.6: GET_VMCS_STATE after unload (should be OFF)
+    {
+        APPEX_VMCS_STATUS vmcsState;
+        DWORD bytesRet = 0;
+        BOOL stOk = DeviceIoControl(hDriver, IOCTL_APPEX_GET_VMCS_STATE,
+            NULL, 0, &vmcsState, sizeof(vmcsState), &bytesRet, NULL);
+        TEST("GET_VMCS_STATE (after UNLOAD)", stOk && bytesRet == sizeof(APPEX_VMCS_STATUS));
+        if (stOk) {
+            printf("      VMCS: %s, Proc: %u, PA: 0x%llX, Err: 0x%08lX\n",
+                   BoolStr(vmcsState.VmcsLoaded), vmcsState.ProcessorNumber,
+                   vmcsState.VmcsRegionPa, vmcsState.LastError);
+            TEST("VMCS state OFF after UNLOAD", vmcsState.VmcsLoaded == FALSE);
+        }
+    }
+
+    // 9.7: Diagnostics before second cycle
+    printf("      --- Diagnostic before second VMCS_LOAD ---\n");
+    {
+        APPEX_VMX_STATUS vmxDiag;
+        DWORD bytesRet = 0;
+        if (DeviceIoControl(hDriver, IOCTL_APPEX_GET_VMX_STATE,
+            NULL, 0, &vmxDiag, sizeof(vmxDiag), &bytesRet, NULL)) {
+            printf("      VMX_STATE: %s, Proc: %u, PA: 0x%llX, Err: 0x%08lX\n",
+                   BoolStr(vmxDiag.VmxOn), vmxDiag.ProcessorNumber,
+                   vmxDiag.VmxonRegionPa, vmxDiag.LastError);
+        }
+    }
+    {
+        APPEX_VMCS_STATUS vmcsDiag;
+        DWORD bytesRet = 0;
+        if (DeviceIoControl(hDriver, IOCTL_APPEX_GET_VMCS_STATE,
+            NULL, 0, &vmcsDiag, sizeof(vmcsDiag), &bytesRet, NULL)) {
+            printf("      VMCS_STATE: %s, Proc: %u, PA: 0x%llX, Err: 0x%08lX\n",
+                   BoolStr(vmcsDiag.VmcsLoaded), vmcsDiag.ProcessorNumber,
+                   vmcsDiag.VmcsRegionPa, vmcsDiag.LastError);
+        }
+    }
+
+    // 9.7: Second cycle: LOAD → UNLOAD
+    {
+        NTSTATUS vmcsResult;
+        DWORD bytesRet = 0;
+        BOOL loadOk = DeviceIoControl(hDriver, IOCTL_APPEX_VMCS_LOAD,
+            NULL, 0, &vmcsResult, sizeof(vmcsResult), &bytesRet, NULL);
+        if (!loadOk) {
+            printf("      VMCS_LOAD DeviceIoControl failed: %lu\n", GetLastError());
+        }
+        TEST("Second cycle VMCS_LOAD", loadOk && vmcsResult == STATUS_SUCCESS);
+        if (vmcsResult == STATUS_DEVICE_NOT_READY) {
+            printf("      STATUS_DEVICE_NOT_READY: no processor with VmxOn found\n");
+        } else {
+            printf("      VMCS_LOAD: 0x%08lX (%s)\n", vmcsResult, NtStatusStr(vmcsResult));
+        }
+    }
+    {
+        NTSTATUS vmcsResult;
+        DWORD bytesRet = 0;
+        BOOL unloadOk = DeviceIoControl(hDriver, IOCTL_APPEX_VMCS_UNLOAD,
+            NULL, 0, &vmcsResult, sizeof(vmcsResult), &bytesRet, NULL);
+        TEST("Second cycle VMCS_UNLOAD", unloadOk && vmcsResult == STATUS_SUCCESS);
+        if (unloadOk) {
+            printf("      VMCS_UNLOAD: 0x%08lX (%s)\n", vmcsResult, NtStatusStr(vmcsResult));
+        }
+    }
+
+    // Cleanup: VMXOFF
+    {
+        NTSTATUS vmxResult;
+        DWORD bytesRet = 0;
+        DeviceIoControl(hDriver, IOCTL_APPEX_VMXOFF,
+            NULL, 0, &vmxResult, sizeof(vmxResult), &bytesRet, NULL);
+        TEST("VMXOFF after VMCS test", vmxResult == STATUS_SUCCESS);
+    }
+
+    printf("\n");
+
+    // ============================================================
+    // Test 10: VMCS Safe single-field write/read (Fase 4.2)
+    // Only field written: VMCS_GUEST_VMCS_LINK_PTR (0x2800)
+    // Value: 0xFFFFFFFFFFFFFFFF (no-shadow-VMCS marker)
+    // ============================================================
+    printf("[10] VMCS safe field write/read...\n\n");
+
+    ForceCleanup(hDriver);
+
+    // 10.1: VMXON + VMCS_LOAD
+    {
+        NTSTATUS result;
+        DWORD bytesRet = 0;
+        DeviceIoControl(hDriver, IOCTL_APPEX_VMXON,
+            NULL, 0, &result, sizeof(result), &bytesRet, NULL);
+        TEST("VMXON for VMCS field test", result == STATUS_SUCCESS);
+        if (result == STATUS_SUCCESS) {
+            APPEX_VMX_STATUS vmxCheck;
+            DWORD vRet = 0;
+            if (DeviceIoControl(hDriver, IOCTL_APPEX_GET_VMX_STATE,
+                NULL, 0, &vmxCheck, sizeof(vmxCheck), &vRet, NULL)) {
+                printf("      VMX verify: %s, Proc: %u, PA: 0x%llX\n",
+                       BoolStr(vmxCheck.VmxOn), vmxCheck.ProcessorNumber,
+                       vmxCheck.VmxonRegionPa);
+                if (!vmxCheck.VmxOn) {
+                    printf("      CRITICAL: VMXON returned SUCCESS but VmxOn is FALSE!\n");
+                }
+            }
+        }
+    }
+    {
+        NTSTATUS result;
+        DWORD bytesRet = 0;
+        DeviceIoControl(hDriver, IOCTL_APPEX_VMCS_LOAD,
+            NULL, 0, &result, sizeof(result), &bytesRet, NULL);
+        TEST("VMCS_LOAD for VMCS field test", result == STATUS_SUCCESS);
+        if (result == STATUS_SUCCESS && !VmcsIsLoaded(hDriver)) {
+            printf("      CRITICAL: VMCS_LOAD returned SUCCESS but VMCS is not loaded!\n");
+        }
+    }
+
+    // 10.2: WRITE_FIELD VMCS_LINK_PTR = 0xFFFFFFFFFFFFFFFF
+    {
+        APPEX_VMCS_FIELD_RW rw = {};
+        DWORD bytesRet = 0;
+        rw.Field = VMCS_LINK_POINTER;        // VMCS_GUEST_VMCS_LINK_PTR
+        rw.Value = 0xFFFFFFFFFFFFFFFFULL;    // no-shadow-VMCS marker
+        BOOL writeOk = DeviceIoControl(hDriver, IOCTL_APPEX_VMCS_WRITE_FIELD,
+            &rw, sizeof(rw),
+            &rw, sizeof(rw),
+            &bytesRet, NULL);
+        TEST("VMCS_WRITE_FIELD DeviceIoControl", writeOk);
+        if (writeOk) {
+            printf("      Field=0x%llX Write=0x%llX Readback=0x%llX Status=0x%08lX Err=%u\n",
+                   rw.Field, rw.Value, rw.Readback, rw.Status, rw.VmInstructionError);
+            TEST("VMCS_WRITE_FIELD STATUS_SUCCESS", rw.Status == 0);
+            TEST("VMCS_WRITE_FIELD no instr error", rw.VmInstructionError == 0);
+            TEST("VMCS readback matches written value", rw.Readback == rw.Value);
+        }
+    }
+
+    // 10.3: READ_FIELD VMCS_LINK_PTR confirms 0xFFFFFFFFFFFFFFFF
+    {
+        APPEX_VMCS_FIELD_RW readReq = {};
+        DWORD bytesRet = 0;
+        readReq.Field = VMCS_LINK_POINTER;
+        readReq.Value = 0;
+        readReq.Readback = 0;
+        readReq.Status = 0;
+        readReq.VmInstructionError = 0;
+        BOOL readOk = DeviceIoControl(hDriver, IOCTL_APPEX_VMCS_READ_FIELD,
+            &readReq, sizeof(readReq),
+            &readReq, sizeof(readReq),
+            &bytesRet, NULL);
+        TEST("VMCS_READ_FIELD DeviceIoControl", readOk);
+        if (readOk) {
+            printf("      Field=0x%llX\n", readReq.Field);
+            printf("      Readback=0x%llX\n", readReq.Readback);
+            printf("      Status=0x%08lX\n", readReq.Status);
+            printf("      VmInstructionError=%u\n", readReq.VmInstructionError);
+            TEST("VMCS_READ_FIELD STATUS_SUCCESS", readReq.Status == STATUS_SUCCESS);
+            TEST("VMCS_LINK_PTR == 0xFFFFFFFFFFFFFFFF",
+                 readReq.Readback == 0xFFFFFFFFFFFFFFFFULL);
+        }
+    }
+
+    // 10.4: VMCS_UNLOAD + VMXOFF
+    {
+        NTSTATUS result;
+        DWORD bytesRet = 0;
+        DeviceIoControl(hDriver, IOCTL_APPEX_VMCS_UNLOAD,
+            NULL, 0, &result, sizeof(result), &bytesRet, NULL);
+        TEST("VMCS_UNLOAD after field test", result == STATUS_SUCCESS);
+        if (result == STATUS_SUCCESS && VmcsIsLoaded(hDriver)) {
+            printf("      CRITICAL: VMCS_UNLOAD returned SUCCESS but VMCS is still loaded!\n");
+        }
+    }
+    {
+        NTSTATUS result;
+        DWORD bytesRet = 0;
+        DeviceIoControl(hDriver, IOCTL_APPEX_VMXOFF,
+            NULL, 0, &result, sizeof(result), &bytesRet, NULL);
+        TEST("VMXOFF after field test", result == STATUS_SUCCESS);
+        if (result == STATUS_SUCCESS && VmxIsOn(hDriver)) {
+            printf("      CRITICAL: VMXOFF returned SUCCESS but VMX is still ON!\n");
+        }
+    }
+
+    printf("\n");
+
+    // ============================================================
+    // Test 11: Close driver
+    // ============================================================
+    printf("[11] Closing driver handle...\n");
     BOOL closeOk = CloseHandle(hDriver);
     TEST("Handle closed", closeOk);
     printf("\n");

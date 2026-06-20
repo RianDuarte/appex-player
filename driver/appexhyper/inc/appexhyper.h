@@ -14,6 +14,15 @@ extern "C" {
 #define IOCTL_APPEX_PING             CTL_CODE(FILE_DEVICE_UNKNOWN, 0x800, METHOD_BUFFERED, FILE_ANY_ACCESS)
 #define IOCTL_APPEX_GET_VERSION      CTL_CODE(FILE_DEVICE_UNKNOWN, 0x801, METHOD_BUFFERED, FILE_ANY_ACCESS)
 #define IOCTL_APPEX_GET_CAPABILITIES CTL_CODE(FILE_DEVICE_UNKNOWN, 0x802, METHOD_BUFFERED, FILE_ANY_ACCESS)
+#define IOCTL_APPEX_VMXON            CTL_CODE(FILE_DEVICE_UNKNOWN, 0x810, METHOD_BUFFERED, FILE_ANY_ACCESS)
+#define IOCTL_APPEX_VMXOFF           CTL_CODE(FILE_DEVICE_UNKNOWN, 0x811, METHOD_BUFFERED, FILE_ANY_ACCESS)
+#define IOCTL_APPEX_GET_VMX_STATE    CTL_CODE(FILE_DEVICE_UNKNOWN, 0x812, METHOD_BUFFERED, FILE_ANY_ACCESS)
+#define IOCTL_APPEX_VMCS_LOAD        CTL_CODE(FILE_DEVICE_UNKNOWN, 0x813, METHOD_BUFFERED, FILE_ANY_ACCESS)
+#define IOCTL_APPEX_VMCS_UNLOAD      CTL_CODE(FILE_DEVICE_UNKNOWN, 0x814, METHOD_BUFFERED, FILE_ANY_ACCESS)
+#define IOCTL_APPEX_GET_VMCS_STATE   CTL_CODE(FILE_DEVICE_UNKNOWN, 0x815, METHOD_BUFFERED, FILE_ANY_ACCESS)
+// Fase 4.2 safe incremental: single field VMWRITE/VMREAD
+#define IOCTL_APPEX_VMCS_WRITE_FIELD  CTL_CODE(FILE_DEVICE_UNKNOWN, 0x818, METHOD_BUFFERED, FILE_ANY_ACCESS)
+#define IOCTL_APPEX_VMCS_READ_FIELD   CTL_CODE(FILE_DEVICE_UNKNOWN, 0x819, METHOD_BUFFERED, FILE_ANY_ACCESS)
 
 // Driver version
 #define APPEX_DRIVER_VERSION_MAJOR 0
@@ -50,6 +59,9 @@ typedef struct _APPEX_CPU_CAPABILITIES {
     BOOLEAN SmepSupported;
     BOOLEAN SmapSupported;
     BOOLEAN UmipSupported;
+    // VMX feature control (IA32_FEATURE_CONTROL)
+    BOOLEAN FeatureControlLocked;
+    BOOLEAN FeatureControlVmxEnabled;
     // CPU identification
     UINT32  Stepping;
     UINT32  Model;
@@ -83,6 +95,34 @@ typedef struct _APPEX_PING_OUTPUT {
     HANDLE  ThreadId;    // PsGetCurrentThreadId() returns HANDLE
 } APPEX_PING_OUTPUT;
 typedef APPEX_PING_OUTPUT *PAPPEX_PING_OUTPUT;
+
+// VMX status (returned by IOCTL_APPEX_GET_VMX_STATE)
+typedef struct _APPEX_VMX_STATUS {
+    BOOLEAN VmxOn;              // VMXON active on current processor
+    UINT32  ProcessorNumber;     // Logical processor number (group-relative)
+    UINT64  VmxonRegionPa;       // Physical address of VMXON region (or 0)
+    NTSTATUS LastError;          // Last VMX error (STATUS_SUCCESS = no error)
+} APPEX_VMX_STATUS;
+typedef APPEX_VMX_STATUS *PAPPEX_VMX_STATUS;
+
+// VMCS status (returned by IOCTL_APPEX_GET_VMCS_STATE)
+typedef struct _APPEX_VMCS_STATUS {
+    BOOLEAN VmcsLoaded;         // VMCS loaded on current processor
+    UINT32  ProcessorNumber;     // Logical processor number
+    UINT64  VmcsRegionPa;        // Physical address of VMCS region (or 0)
+    NTSTATUS LastError;          // Last VMCS error (STATUS_SUCCESS = no error)
+} APPEX_VMCS_STATUS;
+typedef APPEX_VMCS_STATUS *PAPPEX_VMCS_STATUS;
+
+// Fase 4.2 safe: single VMCS field read/write
+typedef struct _APPEX_VMCS_FIELD_RW {
+    UINT64  Field;
+    UINT64  Value;
+    UINT64  Readback;
+    NTSTATUS Status;
+    UINT32  VmInstructionError;
+} APPEX_VMCS_FIELD_RW;
+typedef APPEX_VMCS_FIELD_RW *PAPPEX_VMCS_FIELD_RW;
 
 #ifdef __cplusplus
 }

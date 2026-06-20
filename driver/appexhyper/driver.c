@@ -2,6 +2,7 @@
 // appexhyper.sys — Kernel-mode driver entry point
 
 #include <ntddk.h>
+#include <intrin.h>
 #include "inc/appexhyper.h"
 
 DRIVER_INITIALIZE DriverEntry;
@@ -11,13 +12,65 @@ DRIVER_DISPATCH AppexDeviceControl;
 
 NTSTATUS AppexDetectCpuCapabilities(OUT PAPPEX_CPU_CAPABILITIES Caps);
 
+// ============================================================
+// VMX per-processor state
+// ============================================================
+#define IA32_VMX_BASIC          0x00000480
+#define IA32_VMX_PINBASED_CTLS  0x00000481
+#define IA32_VMX_PROCBASED_CTLS 0x00000482
+#define IA32_VMX_EXIT_CTLS      0x00000483
+#define IA32_VMX_ENTRY_CTLS     0x00000484
+#define IA32_VMX_PROCBASED_CTLS2 0x0000048B
+#define MSR_FS_BASE             0xC0000100
+#define MSR_GS_BASE             0xC0000101
+#define CR4_VMXE                (1ULL << 13)
+#define APPEX_MAX_PROCESSORS    64
+
+// VMCS field encodings (minimal set for Fase 4.2 safe incremental)
+#define VMCS_VM_INSTRUCTION_ERROR   0x00004400
+#define VMCS_PIN_BASED_CTLS         0x00004000
+#define VMCS_CPU_BASED_CTLS         0x00004002
+#define VMCS_GUEST_VMCS_LINK_PTR    0x00002800
+
+typedef struct _APPEX_VMX_PROC_STATE {
+    BOOLEAN VmxOn;
+    ULONG   ProcessorNumber;
+    NTSTATUS LastError;
+    PVOID   Allocation;      // VMXON allocation (original ptr)
+    PVOID   VmxonRegion;     // aligned VMXON region VA
+    UINT64  VmxonRegionPa;
+    ULONG   CleanupFailed;
+    // VMCS state
+    BOOLEAN VmcsLoaded;
+    PVOID   VmcsAllocation;  // VMCS allocation (original ptr)
+    PVOID   VmcsRegion;      // aligned VMCS region VA
+    UINT64  VmcsRegionPa;
+} APPEX_VMX_PROC_STATE;
+
 typedef struct _APPEX_DEVICE_EXTENSION {
     PDEVICE_OBJECT          DeviceObject;
     UNICODE_STRING          SymbolicLink;
     APPEX_CPU_CAPABILITIES CpuCaps;
     APPEX_DRIVER_VERSION   DriverVersion;
     LONG                    OpenCount;
+    KSPIN_LOCK              VmxLock;
+    APPEX_VMX_PROC_STATE    VmxState[APPEX_MAX_PROCESSORS];
 } APPEX_DEVICE_EXTENSION;
+
+// Forward declarations for VMX helpers
+static NTSTATUS AppexVmxOn(APPEX_DEVICE_EXTENSION* DevExt);
+static NTSTATUS AppexVmxOff(APPEX_DEVICE_EXTENSION* DevExt);
+static NTSTATUS AppexGetVmxState(APPEX_DEVICE_EXTENSION* DevExt,
+                                  PAPPEX_VMX_STATUS Output);
+static NTSTATUS AppexVmcsLoad(APPEX_DEVICE_EXTENSION* DevExt);
+static NTSTATUS AppexVmcsUnload(APPEX_DEVICE_EXTENSION* DevExt);
+static NTSTATUS AppexGetVmcsState(APPEX_DEVICE_EXTENSION* DevExt,
+                                   PAPPEX_VMCS_STATUS Output);
+static NTSTATUS AppexVmcsWriteField(APPEX_DEVICE_EXTENSION* DevExt,
+                                     PAPPEX_VMCS_FIELD_RW Access);
+static NTSTATUS AppexVmcsReadField(APPEX_DEVICE_EXTENSION* DevExt,
+                                    PAPPEX_VMCS_FIELD_RW Access);
+static VOID     AppexCleanupAllVmx(APPEX_DEVICE_EXTENSION* DevExt);
 
 NTSTATUS DriverEntry(PDRIVER_OBJECT DriverObject, PUNICODE_STRING RegistryPath)
 {
@@ -61,6 +114,7 @@ NTSTATUS DriverEntry(PDRIVER_OBJECT DriverObject, PUNICODE_STRING RegistryPath)
     devExt = (APPEX_DEVICE_EXTENSION*)deviceObject->DeviceExtension;
     RtlZeroMemory(devExt, sizeof(APPEX_DEVICE_EXTENSION));
     devExt->DeviceObject = deviceObject;
+    KeInitializeSpinLock(&devExt->VmxLock);
 
     // Create symbolic link
     RtlInitUnicodeString(&symbolicLink, APPEX_SYMBOLIC_LINK_NAME);
@@ -125,6 +179,10 @@ VOID AppexDriverUnload(PDRIVER_OBJECT DriverObject)
 
     if (deviceObject) {
         devExt = (APPEX_DEVICE_EXTENSION*)deviceObject->DeviceExtension;
+
+        // Attempt to clean up VMX state on all processors
+        AppexCleanupAllVmx(devExt);
+
         if (devExt->SymbolicLink.Buffer) {
             IoDeleteSymbolicLink(&devExt->SymbolicLink);
         }
@@ -132,6 +190,805 @@ VOID AppexDriverUnload(PDRIVER_OBJECT DriverObject)
     }
 
     DbgPrint("APPEX: Driver unloaded\n");
+}
+
+// ============================================================
+// AppexVmxOn — Execute VMXON on the current processor
+// Binds affinity before setting CR4.VMXE and executing __vmx_on.
+// Saves state immediately under lock on success.
+// On any failure after __vmx_on success, rolls back with __vmx_off.
+// ============================================================
+static NTSTATUS AppexVmxOn(APPEX_DEVICE_EXTENSION* DevExt)
+{
+    ULONG procNum;
+    ULONG64 vmxBasic, cr4;
+    UINT32 revisionId;
+    PVOID allocation, vmxonRegion;
+    PHYSICAL_ADDRESS pa;
+    UINT64 physAddr64;
+    unsigned char vmxStatus;
+    KIRQL oldIrql;
+    ULONG_PTR prevAff = 0;
+    BOOLEAN vmxonExecuted = FALSE;
+
+    procNum = KeGetCurrentProcessorNumber();
+
+    if (procNum >= APPEX_MAX_PROCESSORS) {
+        DbgPrint("APPEX: VMXON failed — processor %lu exceeds max\n", procNum);
+        return STATUS_NOT_SUPPORTED;
+    }
+
+    if (!DevExt->CpuCaps.VmxSupported) {
+        DbgPrint("APPEX: VMXON failed — VMX not supported by CPU\n");
+        return STATUS_NOT_SUPPORTED;
+    }
+    if (!DevExt->CpuCaps.FeatureControlVmxEnabled) {
+        DbgPrint("APPEX: VMXON failed — IA32_FEATURE_CONTROL VMX enable not set\n");
+        return STATUS_DEVICE_NOT_READY;
+    }
+
+    // Read VMCS revision ID from IA32_VMX_BASIC MSR
+    vmxBasic = __readmsr(IA32_VMX_BASIC);
+    revisionId = (UINT32)vmxBasic & 0x7FFFFFFF;
+
+    // Allocate memory for VMXON region (2 pages to guarantee 4KB alignment)
+    allocation = ExAllocatePool2(POOL_FLAG_NON_PAGED, PAGE_SIZE * 2, 'XMVX');
+    if (!allocation) {
+        DbgPrint("APPEX: VMXON failed — allocation error\n");
+        return STATUS_INSUFFICIENT_RESOURCES;
+    }
+
+    // Align to 4KB boundary and prepare region
+    vmxonRegion = (PVOID)(((ULONG_PTR)allocation + PAGE_SIZE - 1) & ~(ULONG_PTR)(PAGE_SIZE - 1));
+    RtlZeroMemory(vmxonRegion, PAGE_SIZE);
+    *(volatile UINT32*)vmxonRegion = revisionId;
+
+    // Get physical address of aligned region
+    pa = MmGetPhysicalAddress(vmxonRegion);
+    physAddr64 = pa.QuadPart;
+
+    DbgPrint("APPEX: VMXON Proc %lu, region VA=%p PA=%llx\n",
+             procNum, vmxonRegion, physAddr64);
+
+    // Phase 1 — Under lock: scan ALL processors for active VMXON
+    KeAcquireSpinLock(&DevExt->VmxLock, &oldIrql);
+
+    for (ULONG i = 0; i < APPEX_MAX_PROCESSORS; i++) {
+        if (DevExt->VmxState[i].VmxOn) {
+            KeReleaseSpinLock(&DevExt->VmxLock, oldIrql);
+            ExFreePoolWithTag(allocation, 'XMVX');
+            DbgPrint("APPEX: VMXON failed — VMX already active on Proc %lu\n", i);
+            return STATUS_ALREADY_COMMITTED;
+        }
+    }
+
+    // Pin thread to this processor before VMXON
+    prevAff = KeSetSystemAffinityThreadEx((KAFFINITY)(1ULL << procNum));
+
+    __try {
+        cr4 = __readcr4();
+        __writecr4(cr4 | CR4_VMXE);
+        vmxStatus = __vmx_on(&physAddr64);
+        if (vmxStatus != 0) {
+            // VMXON instruction failed — restore CR4
+            __writecr4(cr4);
+            KeRevertToUserAffinityThreadEx(prevAff);
+            KeReleaseSpinLock(&DevExt->VmxLock, oldIrql);
+            ExFreePoolWithTag(allocation, 'XMVX');
+            DbgPrint("APPEX: VMXON instruction failed on Proc %lu (status=%u)\n",
+                     procNum, vmxStatus);
+            return STATUS_UNSUCCESSFUL;
+        }
+        vmxonExecuted = TRUE;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        __writecr4(__readcr4() & ~CR4_VMXE);
+        KeRevertToUserAffinityThreadEx(prevAff);
+        KeReleaseSpinLock(&DevExt->VmxLock, oldIrql);
+        ExFreePoolWithTag(allocation, 'XMVX');
+        DbgPrint("APPEX: VMXON exception on Proc %lu\n", procNum);
+        return STATUS_UNSUCCESSFUL;
+    }
+
+    // __vmx_on succeeded — store state immediately under lock
+    DevExt->VmxState[procNum].VmxOn = TRUE;
+    DevExt->VmxState[procNum].ProcessorNumber = procNum;
+    DevExt->VmxState[procNum].LastError = STATUS_SUCCESS;
+    DevExt->VmxState[procNum].Allocation = allocation;
+    DevExt->VmxState[procNum].VmxonRegion = vmxonRegion;
+    DevExt->VmxState[procNum].VmxonRegionPa = physAddr64;
+    DevExt->VmxState[procNum].CleanupFailed = 0;
+
+    // Restore affinity
+    KeRevertToUserAffinityThreadEx(prevAff);
+
+    KeReleaseSpinLock(&DevExt->VmxLock, oldIrql);
+
+    DbgPrint("APPEX: VMXON success on Proc %lu (VmxOn=YES saved)\n", procNum);
+    return STATUS_SUCCESS;
+}
+
+// ============================================================
+// AppexVmxOff — Execute VMXOFF (with affinity binding if needed)
+// Finds the active VMXON state (current processor first, then scan),
+// binds to that processor, executes VMXOFF, cleans up.
+//
+// CRITICAL: If VMXOFF fails, state is PRESERVED and memory is
+// NOT freed. The processor stays in VMX root operation.
+// ============================================================
+static NTSTATUS AppexVmxOff(APPEX_DEVICE_EXTENSION* DevExt)
+{
+    ULONG targetProc;
+    ULONG currentProc;
+    KIRQL oldIrql;
+    PVOID allocation = NULL;
+    ULONG_PTR prevAff = 0;
+    BOOLEAN affinityChanged = FALSE;
+    BOOLEAN vmxoffSuccess = FALSE;
+    PVOID vmcsAlloc = NULL;
+    UINT64 vmcsPa = 0;
+    BOOLEAN haveVmcs = FALSE;
+
+    currentProc = KeGetCurrentProcessorNumber();
+
+    // Phase 1 — Under lock: find active VMXON state, cache allocations,
+    // but do NOT clear VmxOn yet (prevents TOCTOU race).
+    KeAcquireSpinLock(&DevExt->VmxLock, &oldIrql);
+
+    if (currentProc < APPEX_MAX_PROCESSORS &&
+        DevExt->VmxState[currentProc].VmxOn) {
+        targetProc = currentProc;
+        allocation = DevExt->VmxState[currentProc].Allocation;
+        if (DevExt->VmxState[currentProc].VmcsLoaded) {
+            haveVmcs = TRUE;
+            vmcsAlloc = DevExt->VmxState[currentProc].VmcsAllocation;
+            vmcsPa = DevExt->VmxState[currentProc].VmcsRegionPa;
+        }
+    } else {
+        targetProc = APPEX_MAX_PROCESSORS;
+        for (ULONG i = 0; i < APPEX_MAX_PROCESSORS; i++) {
+            if (DevExt->VmxState[i].VmxOn) {
+                targetProc = i;
+                allocation = DevExt->VmxState[i].Allocation;
+                if (DevExt->VmxState[i].VmcsLoaded) {
+                    haveVmcs = TRUE;
+                    vmcsAlloc = DevExt->VmxState[i].VmcsAllocation;
+                    vmcsPa = DevExt->VmxState[i].VmcsRegionPa;
+                }
+                break;
+            }
+        }
+        if (targetProc >= APPEX_MAX_PROCESSORS) {
+            KeReleaseSpinLock(&DevExt->VmxLock, oldIrql);
+            DbgPrint("APPEX: VMXOFF failed — no active VMXON found\n");
+            return STATUS_NOT_FOUND;
+        }
+    }
+
+    DbgPrint("APPEX: VMXOFF found VmxOn on Proc %lu (scanned from Proc %lu)%s\n",
+             targetProc, currentProc, haveVmcs ? ", has VMCS loaded" : "");
+
+    // VmxOn stays TRUE (protects against concurrent VMXON on same CPU)
+    KeReleaseSpinLock(&DevExt->VmxLock, oldIrql);
+
+    // Phase 2 — Bind to target processor if on a different CPU
+    if (targetProc != KeGetCurrentProcessorNumber()) {
+        prevAff = KeSetSystemAffinityThreadEx((KAFFINITY)(1ULL << targetProc));
+        affinityChanged = TRUE;
+    }
+
+    DbgPrint("APPEX: VMXOFF target Proc %lu (requested from Proc %lu)\n",
+             targetProc, currentProc);
+
+    // Phase 3 — If VMCS loaded, VMCLEAR + free VMCS first
+    if (haveVmcs && vmcsPa != 0) {
+        __try {
+            UINT64 pa = vmcsPa;
+            unsigned char st = __vmx_vmclear(&pa);
+            if (st == 0) {
+                DbgPrint("APPEX: VMXOFF VMCLEAR success on Proc %lu\n", targetProc);
+                if (vmcsAlloc) {
+                    ExFreePoolWithTag(vmcsAlloc, 'SMCV');
+                }
+            } else {
+                DbgPrint("APPEX: VMXOFF VMCLEAR failed on Proc %lu (status=%u), "
+                         "continuing with VMXOFF\n", targetProc, st);
+            }
+        } __except (EXCEPTION_EXECUTE_HANDLER) {
+            DbgPrint("APPEX: VMXOFF VMCLEAR exception on Proc %lu, "
+                     "continuing with VMXOFF\n", targetProc);
+        }
+    }
+
+    // Phase 4 — Execute VMXOFF (we are now on the target processor)
+    __try {
+        __vmx_off();
+        __writecr4(__readcr4() & ~CR4_VMXE);
+        vmxoffSuccess = TRUE;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        __writecr4(__readcr4() & ~CR4_VMXE);
+        DbgPrint("APPEX: VMXOFF exception on Proc %lu\n", targetProc);
+    }
+
+    // Phase 5 — Restore affinity
+    if (affinityChanged) {
+        KeRevertToUserAffinityThreadEx(prevAff);
+    }
+
+    // Phase 6 — Under lock: update state based on VMXOFF result
+    KeAcquireSpinLock(&DevExt->VmxLock, &oldIrql);
+
+    if (vmxoffSuccess) {
+        // VMXOFF succeeded — clear state and free VMXON memory
+        RtlZeroMemory(&DevExt->VmxState[targetProc],
+                      sizeof(APPEX_VMX_PROC_STATE));
+        KeReleaseSpinLock(&DevExt->VmxLock, oldIrql);
+
+        if (allocation) {
+            ExFreePoolWithTag(allocation, 'XMVX');
+        }
+
+        DbgPrint("APPEX: VMXOFF success on Proc %lu\n", targetProc);
+        return STATUS_SUCCESS;
+    }
+
+    // VMXOFF FAILED — PRESERVE state, do NOT free memory.
+    // Processor remains in VMX root operation (critical).
+    DevExt->VmxState[targetProc].LastError = STATUS_UNSUCCESSFUL;
+    DevExt->VmxState[targetProc].CleanupFailed++;
+
+    KeReleaseSpinLock(&DevExt->VmxLock, oldIrql);
+
+    DbgPrint("APPEX: CRITICAL — VMXOFF failed on Proc %lu, "
+             "state preserved, memory NOT freed\n", targetProc);
+    return STATUS_UNSUCCESSFUL;
+}
+
+// ============================================================
+// AppexGetVmxState — Return VMX status (scans all processors)
+// Returns the first processor with VmxOn == TRUE, or current
+// processor state if none is active.
+// ============================================================
+static NTSTATUS AppexGetVmxState(APPEX_DEVICE_EXTENSION* DevExt,
+                                  PAPPEX_VMX_STATUS Output)
+{
+    KIRQL oldIrql;
+
+    RtlZeroMemory(Output, sizeof(APPEX_VMX_STATUS));
+
+    KeAcquireSpinLock(&DevExt->VmxLock, &oldIrql);
+
+    // Scan all processors for active VMXON
+    for (ULONG i = 0; i < APPEX_MAX_PROCESSORS; i++) {
+        if (DevExt->VmxState[i].VmxOn) {
+            Output->VmxOn = TRUE;
+            Output->ProcessorNumber = DevExt->VmxState[i].ProcessorNumber;
+            Output->VmxonRegionPa = DevExt->VmxState[i].VmxonRegionPa;
+            Output->LastError = DevExt->VmxState[i].LastError;
+            break;
+        }
+    }
+
+    // If no active VMXON found, report current processor state
+    if (!Output->VmxOn) {
+        ULONG procNum = KeGetCurrentProcessorNumber();
+        if (procNum < APPEX_MAX_PROCESSORS) {
+            Output->LastError = DevExt->VmxState[procNum].LastError;
+        }
+        Output->ProcessorNumber = procNum;
+    }
+
+    KeReleaseSpinLock(&DevExt->VmxLock, oldIrql);
+
+    return STATUS_SUCCESS;
+}
+
+// ============================================================
+// AppexAllocateVmcsRegion — Allocate and prepare a VMCS region
+// ============================================================
+static NTSTATUS AppexAllocateVmcsRegion(APPEX_DEVICE_EXTENSION* DevExt,
+                                         ULONG ProcNum,
+                                         PVOID* OutAllocation,
+                                         PVOID* OutRegion,
+                                         UINT64* OutPa)
+{
+    UNREFERENCED_PARAMETER(DevExt);
+    ULONG64 vmxBasic;
+    UINT32 revisionId;
+    PVOID allocation, region;
+    PHYSICAL_ADDRESS pa;
+
+    vmxBasic = __readmsr(IA32_VMX_BASIC);
+    revisionId = (UINT32)vmxBasic & 0x7FFFFFFF;
+
+    allocation = ExAllocatePool2(POOL_FLAG_NON_PAGED, PAGE_SIZE * 2, 'SMCV');
+    if (!allocation) {
+        DbgPrint("APPEX: VMCS allocation failed on Proc %lu\n", ProcNum);
+        return STATUS_INSUFFICIENT_RESOURCES;
+    }
+
+    region = (PVOID)(((ULONG_PTR)allocation + PAGE_SIZE - 1) & ~(ULONG_PTR)(PAGE_SIZE - 1));
+    RtlZeroMemory(region, PAGE_SIZE);
+    *(volatile UINT32*)region = revisionId;
+
+    pa = MmGetPhysicalAddress(region);
+    *OutAllocation = allocation;
+    *OutRegion = region;
+    *OutPa = pa.QuadPart;
+
+    DbgPrint("APPEX: VMCS region allocated on Proc %lu, VA=%p PA=%llx\n",
+             ProcNum, region, pa.QuadPart);
+    return STATUS_SUCCESS;
+}
+
+// ============================================================
+// AppexVmcsLoad — VMCLEAR + VMPTRLD on the processor where
+// VMXON is active. Scans all processors for VmxOn == TRUE,
+// binds affinity to that target, then executes VMCLEAR/VMPTRLD.
+// ============================================================
+static NTSTATUS AppexVmcsLoad(APPEX_DEVICE_EXTENSION* DevExt)
+{
+    KIRQL oldIrql;
+    NTSTATUS status;
+    PVOID allocation = NULL, region = NULL;
+    UINT64 pa = 0;
+    ULONG_PTR prevAff = 0;
+    ULONG targetProc = APPEX_MAX_PROCESSORS;
+
+    // Allocate VMCS region first (outside lock, at PASSIVE_LEVEL)
+    status = AppexAllocateVmcsRegion(DevExt, 0, &allocation, &region, &pa);
+    if (!NT_SUCCESS(status)) {
+        return status;
+    }
+
+    // Phase 1 — Under lock: find a processor with VmxOn == TRUE,
+    // verify no VMCS loaded anywhere, then pin to target.
+    KeAcquireSpinLock(&DevExt->VmxLock, &oldIrql);
+
+    for (ULONG i = 0; i < APPEX_MAX_PROCESSORS; i++) {
+        if (DevExt->VmxState[i].VmxOn) {
+            targetProc = i;
+            break;
+        }
+    }
+
+    if (targetProc >= APPEX_MAX_PROCESSORS) {
+        KeReleaseSpinLock(&DevExt->VmxLock, oldIrql);
+        ExFreePoolWithTag(allocation, 'SMCV');
+        DbgPrint("APPEX: VMCS_LOAD failed — VMXON not active on any processor (scanned %lu CPUs)\n",
+                 APPEX_MAX_PROCESSORS);
+        return STATUS_DEVICE_NOT_READY;
+    }
+
+    DbgPrint("APPEX: VMCS_LOAD VmxOn found on Proc %lu\n", targetProc);
+
+    // Check ALL processors — VMCS_LOAD is per-system, not per-CPU
+    for (ULONG i = 0; i < APPEX_MAX_PROCESSORS; i++) {
+        if (DevExt->VmxState[i].VmcsLoaded) {
+            KeReleaseSpinLock(&DevExt->VmxLock, oldIrql);
+            ExFreePoolWithTag(allocation, 'SMCV');
+            DbgPrint("APPEX: VMCS_LOAD failed — VMCS already loaded on Proc %lu\n", i);
+            return STATUS_ALREADY_COMMITTED;
+        }
+    }
+
+    // Pin thread to the target processor where VMXON is active
+    prevAff = KeSetSystemAffinityThreadEx((KAFFINITY)(1ULL << targetProc));
+    KeReleaseSpinLock(&DevExt->VmxLock, oldIrql);
+
+    DbgPrint("APPEX: VMCS_LOAD on Proc %lu (VMXON CPU)\n", targetProc);
+
+    // Phase 2 — Execute VMCLEAR then VMPTRLD (pinned to targetProc)
+    unsigned char vmStatus;
+    UINT64 physAddr = pa;
+    BOOLEAN vmclearOk = FALSE, vmptrldOk = FALSE;
+
+    __try {
+        vmStatus = __vmx_vmclear(&physAddr);
+        if (vmStatus == 0) {
+            vmclearOk = TRUE;
+        } else {
+            DbgPrint("APPEX: VMCLEAR failed on Proc %lu (status=%u)\n",
+                     targetProc, vmStatus);
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        DbgPrint("APPEX: VMCLEAR exception on Proc %lu\n", targetProc);
+    }
+
+    if (!vmclearOk) {
+        KeRevertToUserAffinityThreadEx(prevAff);
+        ExFreePoolWithTag(allocation, 'SMCV');
+        return STATUS_UNSUCCESSFUL;
+    }
+
+    __try {
+        vmStatus = __vmx_vmptrld(&physAddr);
+        if (vmStatus == 0) {
+            vmptrldOk = TRUE;
+        } else {
+            DbgPrint("APPEX: VMPTRLD failed on Proc %lu (status=%u)\n",
+                     targetProc, vmStatus);
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        DbgPrint("APPEX: VMPTRLD exception on Proc %lu\n", targetProc);
+    }
+
+    if (!vmptrldOk) {
+        // Try to VMCLEAR to clean up
+        __try { __vmx_vmclear(&physAddr); } __except (EXCEPTION_EXECUTE_HANDLER) {}
+        KeRevertToUserAffinityThreadEx(prevAff);
+        ExFreePoolWithTag(allocation, 'SMCV');
+        return STATUS_UNSUCCESSFUL;
+    }
+
+    // Phase 3 — Store state under lock, then restore affinity
+    KeAcquireSpinLock(&DevExt->VmxLock, &oldIrql);
+    DevExt->VmxState[targetProc].VmcsLoaded = TRUE;
+    DevExt->VmxState[targetProc].VmcsAllocation = allocation;
+    DevExt->VmxState[targetProc].VmcsRegion = region;
+    DevExt->VmxState[targetProc].VmcsRegionPa = pa;
+    DevExt->VmxState[targetProc].LastError = STATUS_SUCCESS;
+    KeReleaseSpinLock(&DevExt->VmxLock, oldIrql);
+
+    KeRevertToUserAffinityThreadEx(prevAff);
+
+    DbgPrint("APPEX: VMCS_LOAD success on Proc %lu\n", targetProc);
+    return STATUS_SUCCESS;
+}
+
+// ============================================================
+// AppexVmcsUnload — VMCLEAR and free VMCS region
+// Finds the processor where VmcsLoaded == TRUE, binds affinity,
+// executes VMCLEAR on that logical processor, and only clears
+// state + frees memory on success. Preserves state on failure.
+// ============================================================
+static NTSTATUS AppexVmcsUnload(APPEX_DEVICE_EXTENSION* DevExt)
+{
+    ULONG targetProc = APPEX_MAX_PROCESSORS;
+    KIRQL oldIrql;
+    PVOID allocation = NULL;
+    UINT64 pa = 0;
+    ULONG_PTR prevAff = 0;
+    BOOLEAN vmclearOk = FALSE;
+
+    // Phase 1 — Under lock: find processor with VmcsLoaded, cache
+    // allocation + PA, and pin to that processor with affinity.
+    KeAcquireSpinLock(&DevExt->VmxLock, &oldIrql);
+
+    for (ULONG i = 0; i < APPEX_MAX_PROCESSORS; i++) {
+        if (DevExt->VmxState[i].VmcsLoaded) {
+            targetProc = i;
+            allocation = DevExt->VmxState[i].VmcsAllocation;
+            pa = DevExt->VmxState[i].VmcsRegionPa;
+            break;
+        }
+    }
+
+    if (targetProc >= APPEX_MAX_PROCESSORS) {
+        KeReleaseSpinLock(&DevExt->VmxLock, oldIrql);
+        DbgPrint("APPEX: VMCS_UNLOAD failed — no VMCS loaded on any processor\n");
+        return STATUS_NOT_FOUND;
+    }
+
+    // Pin thread to target processor while still under lock.
+    prevAff = KeSetSystemAffinityThreadEx((KAFFINITY)(1ULL << targetProc));
+    KeReleaseSpinLock(&DevExt->VmxLock, oldIrql);
+
+    DbgPrint("APPEX: VMCS_UNLOAD on Proc %lu\n", targetProc);
+
+    // Phase 2 — Execute VMCLEAR on the pinned processor
+    __try {
+        UINT64 physAddr = pa;
+        unsigned char st = __vmx_vmclear(&physAddr);
+        if (st == 0) {
+            vmclearOk = TRUE;
+        } else {
+            DbgPrint("APPEX: VMCLEAR failed on Proc %lu (status=%u)\n",
+                     targetProc, st);
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        DbgPrint("APPEX: VMCLEAR exception on Proc %lu\n", targetProc);
+    }
+
+    // Phase 3 — Under lock: update state based on VMCLEAR result
+    KeAcquireSpinLock(&DevExt->VmxLock, &oldIrql);
+
+    if (vmclearOk) {
+        // VMCLEAR succeeded — clear VMCS state; VMXON state is PRESERVED
+        BOOLEAN vmxStillOn = DevExt->VmxState[targetProc].VmxOn;
+        DevExt->VmxState[targetProc].VmcsLoaded = FALSE;
+        DevExt->VmxState[targetProc].VmcsAllocation = NULL;
+        DevExt->VmxState[targetProc].VmcsRegion = NULL;
+        DevExt->VmxState[targetProc].VmcsRegionPa = 0;
+        DevExt->VmxState[targetProc].LastError = STATUS_SUCCESS;
+
+        KeReleaseSpinLock(&DevExt->VmxLock, oldIrql);
+
+        // Restore original affinity
+        KeRevertToUserAffinityThreadEx(prevAff);
+
+        if (allocation) {
+            ExFreePoolWithTag(allocation, 'SMCV');
+        }
+
+        DbgPrint("APPEX: VMCS_UNLOAD success on Proc %lu (VmxOn=%s preserved)\n",
+                 targetProc, vmxStillOn ? "YES" : "NO");
+        return STATUS_SUCCESS;
+    }
+
+    // VMCLEAR FAILED — preserve state, do NOT free memory, keep
+    // LastError for GET_VMCS_STATE to report.
+    DevExt->VmxState[targetProc].LastError = STATUS_UNSUCCESSFUL;
+
+    KeReleaseSpinLock(&DevExt->VmxLock, oldIrql);
+
+    // Restore original affinity even on failure
+    KeRevertToUserAffinityThreadEx(prevAff);
+
+    DbgPrint("APPEX: CRITICAL — VMCLEAR failed on Proc %lu, "
+             "state preserved, memory NOT freed\n", targetProc);
+    return STATUS_UNSUCCESSFUL;
+}
+
+// ============================================================
+// AppexGetVmcsState — Return VMCS status (scans all processors)
+// Uses spin lock to read state atomically.
+// ============================================================
+static NTSTATUS AppexGetVmcsState(APPEX_DEVICE_EXTENSION* DevExt,
+                                   PAPPEX_VMCS_STATUS Output)
+{
+    KIRQL oldIrql;
+
+    RtlZeroMemory(Output, sizeof(APPEX_VMCS_STATUS));
+    Output->LastError = STATUS_SUCCESS;
+
+    KeAcquireSpinLock(&DevExt->VmxLock, &oldIrql);
+
+    // Scan all processors for VMCS state
+    for (ULONG i = 0; i < APPEX_MAX_PROCESSORS; i++) {
+        if (DevExt->VmxState[i].VmcsLoaded) {
+            Output->VmcsLoaded = TRUE;
+            Output->ProcessorNumber = i;
+            Output->VmcsRegionPa = DevExt->VmxState[i].VmcsRegionPa;
+            Output->LastError = DevExt->VmxState[i].LastError;
+            break;
+        }
+    }
+
+    if (!Output->VmcsLoaded) {
+        ULONG procNum = KeGetCurrentProcessorNumber();
+        if (procNum < APPEX_MAX_PROCESSORS) {
+            Output->LastError = DevExt->VmxState[procNum].LastError;
+        }
+        Output->ProcessorNumber = procNum;
+    }
+
+    KeReleaseSpinLock(&DevExt->VmxLock, oldIrql);
+
+    return STATUS_SUCCESS;
+}
+
+// ============================================================
+// AppexVmcsWriteField — Safe single-field VMWRITE + VMREAD verify
+// Does NOT write host state, guest state, or execute VMLAUNCH.
+// Writes 1 field, reads back, stores in Readback.
+// ============================================================
+static NTSTATUS AppexVmcsWriteField(APPEX_DEVICE_EXTENSION* DevExt,
+                                     PAPPEX_VMCS_FIELD_RW Access)
+{
+    ULONG procNum = KeGetCurrentProcessorNumber();
+    unsigned char st;
+
+    if (procNum >= APPEX_MAX_PROCESSORS) {
+        Access->Status = STATUS_NOT_SUPPORTED;
+        return STATUS_SUCCESS;
+    }
+
+    if (!DevExt->VmxState[procNum].VmxOn) {
+        Access->Status = STATUS_DEVICE_NOT_READY;
+        return STATUS_SUCCESS;
+    }
+    if (!DevExt->VmxState[procNum].VmcsLoaded) {
+        Access->Status = STATUS_NOT_FOUND;
+        return STATUS_SUCCESS;
+    }
+
+    DbgPrint("APPEX: VMCS_WRITE_FIELD Proc %lu, Field=0x%llX, Value=0x%llX\n",
+             procNum, Access->Field, Access->Value);
+
+    Access->Readback = 0;
+    Access->VmInstructionError = 0;
+
+    st = __vmx_vmwrite(Access->Field, Access->Value);
+    if (st != 0) {
+        UINT64 errVal = 0;
+        __vmx_vmread(VMCS_VM_INSTRUCTION_ERROR, &errVal);
+        Access->VmInstructionError = (UINT32)errVal;
+        Access->Status = STATUS_UNSUCCESSFUL;
+        DbgPrint("APPEX: VMWRITE failed, instr_err=%u\n", (UINT32)errVal);
+        return STATUS_SUCCESS;
+    }
+
+    st = __vmx_vmread(Access->Field, &Access->Readback);
+    if (st != 0) {
+        UINT64 errVal = 0;
+        __vmx_vmread(VMCS_VM_INSTRUCTION_ERROR, &errVal);
+        Access->VmInstructionError = (UINT32)errVal;
+        Access->Status = STATUS_UNSUCCESSFUL;
+        DbgPrint("APPEX: VMREAD verify failed, instr_err=%u\n", (UINT32)errVal);
+        return STATUS_SUCCESS;
+    }
+
+    if (Access->Readback != Access->Value) {
+        Access->Status = STATUS_UNSUCCESSFUL;
+        DbgPrint("APPEX: VMWRITE verify mismatch: wrote 0x%llX, read 0x%llX\n",
+                 Access->Value, Access->Readback);
+        return STATUS_SUCCESS;
+    }
+
+    Access->Status = STATUS_SUCCESS;
+    DbgPrint("APPEX: VMCS_WRITE_FIELD success on Proc %lu\n", procNum);
+    return STATUS_SUCCESS;
+}
+
+// ============================================================
+// AppexVmcsReadField — Safe single-field VMREAD
+// Stores result in Readback (not Value).
+// ============================================================
+static NTSTATUS AppexVmcsReadField(APPEX_DEVICE_EXTENSION* DevExt,
+                                    PAPPEX_VMCS_FIELD_RW Access)
+{
+    ULONG procNum = KeGetCurrentProcessorNumber();
+    unsigned char st;
+
+    if (procNum >= APPEX_MAX_PROCESSORS) {
+        Access->Status = STATUS_NOT_SUPPORTED;
+        return STATUS_SUCCESS;
+    }
+
+    if (!DevExt->VmxState[procNum].VmxOn) {
+        Access->Status = STATUS_DEVICE_NOT_READY;
+        return STATUS_SUCCESS;
+    }
+    if (!DevExt->VmxState[procNum].VmcsLoaded) {
+        Access->Status = STATUS_NOT_FOUND;
+        return STATUS_SUCCESS;
+    }
+
+    DbgPrint("APPEX: VMCS_READ_FIELD Proc %lu, Field=0x%llX\n",
+             procNum, Access->Field);
+
+    Access->Readback = 0;
+    Access->VmInstructionError = 0;
+
+    st = __vmx_vmread(Access->Field, &Access->Readback);
+    if (st != 0) {
+        UINT64 errVal = 0;
+        __vmx_vmread(VMCS_VM_INSTRUCTION_ERROR, &errVal);
+        Access->VmInstructionError = (UINT32)errVal;
+        Access->Value = 0;
+        Access->Status = STATUS_UNSUCCESSFUL;
+        return STATUS_SUCCESS;
+    }
+
+    Access->Value = Access->Readback;
+    Access->Status = STATUS_SUCCESS;
+    return STATUS_SUCCESS;
+}
+
+// ============================================================
+// AppexCleanupAllVmx — Safe cleanup during driver unload
+// For each active processor: VMCLEAR → free VMCS → VMXOFF → free VMXON
+// ============================================================
+static VOID AppexCleanupAllVmx(APPEX_DEVICE_EXTENSION* DevExt)
+{
+    ULONG i;
+    ULONG cleanedCount = 0;
+    ULONG failedCount = 0;
+    KIRQL oldIrql;
+
+    for (i = 0; i < APPEX_MAX_PROCESSORS; i++) {
+        PVOID vmxonAlloc = NULL;
+        PVOID vmcsAlloc = NULL;
+        UINT64 vmcsPa = 0;
+        BOOLEAN haveVmcs = FALSE, haveVmxon = FALSE;
+
+        // Cache both allocations under lock
+        KeAcquireSpinLock(&DevExt->VmxLock, &oldIrql);
+        if (DevExt->VmxState[i].VmxOn) {
+            haveVmxon = TRUE;
+            vmxonAlloc = DevExt->VmxState[i].Allocation;
+        }
+        if (DevExt->VmxState[i].VmcsLoaded) {
+            haveVmcs = TRUE;
+            vmcsAlloc = DevExt->VmxState[i].VmcsAllocation;
+            vmcsPa = DevExt->VmxState[i].VmcsRegionPa;
+        }
+        KeReleaseSpinLock(&DevExt->VmxLock, oldIrql);
+
+        if (!haveVmxon && !haveVmcs) {
+            continue;
+        }
+
+        // Bind to this processor
+        ULONG_PTR prevAff = KeSetSystemAffinityThreadEx(
+            (KAFFINITY)(1ULL << i));
+
+        // Step 1: VMCLEAR VMCS region if loaded
+        BOOLEAN vmclearOk = FALSE;
+        if (haveVmcs && vmcsPa != 0) {
+            __try {
+                UINT64 pa = vmcsPa;
+                unsigned char st = __vmx_vmclear(&pa);
+                if (st == 0) {
+                    vmclearOk = TRUE;
+                }
+            } __except (EXCEPTION_EXECUTE_HANDLER) {}
+        }
+
+        // Step 2: Free VMCS memory (only if VMCLEAR succeeded or no VMCS loaded)
+        if (haveVmcs && vmclearOk && vmcsAlloc) {
+            ExFreePoolWithTag(vmcsAlloc, 'SMCV');
+        }
+
+        // Step 3: VMXOFF
+        BOOLEAN vmxoffOk = FALSE;
+        if (haveVmxon) {
+            __try {
+                __vmx_off();
+                __writecr4(__readcr4() & ~CR4_VMXE);
+                vmxoffOk = TRUE;
+            } __except (EXCEPTION_EXECUTE_HANDLER) {
+                __writecr4(__readcr4() & ~CR4_VMXE);
+            }
+        }
+
+        KeRevertToUserAffinityThreadEx(prevAff);
+
+        // Step 4: Free VMXON memory (only if VMXOFF succeeded)
+        if (haveVmxon && vmxoffOk && vmxonAlloc) {
+            ExFreePoolWithTag(vmxonAlloc, 'XMVX');
+        }
+
+        // Update state under lock
+        KeAcquireSpinLock(&DevExt->VmxLock, &oldIrql);
+
+        if (haveVmcs && vmclearOk) {
+            DevExt->VmxState[i].VmcsLoaded = FALSE;
+            DevExt->VmxState[i].VmcsAllocation = NULL;
+            DevExt->VmxState[i].VmcsRegion = NULL;
+            DevExt->VmxState[i].VmcsRegionPa = 0;
+        } else if (haveVmcs && !vmclearOk) {
+            DevExt->VmxState[i].LastError = STATUS_UNSUCCESSFUL;
+            DbgPrint("APPEX: VMCLEAR failed during unload on Proc %lu, "
+                     "state preserved\n", i);
+        }
+
+        if (haveVmxon) {
+            if (vmxoffOk) {
+                DevExt->VmxState[i].VmxOn = FALSE;
+                DevExt->VmxState[i].Allocation = NULL;
+                DevExt->VmxState[i].VmxonRegion = NULL;
+                DevExt->VmxState[i].VmxonRegionPa = 0;
+            } else {
+                DevExt->VmxState[i].LastError = STATUS_UNSUCCESSFUL;
+                DevExt->VmxState[i].CleanupFailed++;
+            }
+        }
+
+        KeReleaseSpinLock(&DevExt->VmxLock, oldIrql);
+
+        if (vmxoffOk) { cleanedCount++; }
+        else { failedCount++; }
+    }
+
+    if (cleanedCount > 0) {
+        DbgPrint("APPEX: VMX cleanup complete — %lu processor(s) cleaned\n",
+                 cleanedCount);
+    }
+    if (failedCount > 0) {
+        DbgPrint("APPEX: CRITICAL — %lu processor(s) still in VMX root "
+                 "operation after unload!\n", failedCount);
+    }
 }
 
 NTSTATUS AppexCreateClose(PDEVICE_OBJECT DeviceObject, PIRP Irp)
@@ -226,6 +1083,120 @@ NTSTATUS AppexDeviceControl(PDEVICE_OBJECT DeviceObject, PIRP Irp)
             } else {
                 status = STATUS_BUFFER_TOO_SMALL;
             }
+            break;
+        }
+
+        case IOCTL_APPEX_VMXON:
+        {
+            NTSTATUS vmxStatus;
+            if (outputLength < sizeof(NTSTATUS)) {
+                status = STATUS_BUFFER_TOO_SMALL;
+                break;
+            }
+            vmxStatus = AppexVmxOn(devExt);
+            *(NTSTATUS*)outputBuffer = vmxStatus;
+            bytesReturned = sizeof(NTSTATUS);
+            status = STATUS_SUCCESS;
+            break;
+        }
+
+        case IOCTL_APPEX_VMXOFF:
+        {
+            NTSTATUS vmxStatus;
+            if (outputLength < sizeof(NTSTATUS)) {
+                status = STATUS_BUFFER_TOO_SMALL;
+                break;
+            }
+            vmxStatus = AppexVmxOff(devExt);
+            *(NTSTATUS*)outputBuffer = vmxStatus;
+            bytesReturned = sizeof(NTSTATUS);
+            status = STATUS_SUCCESS;
+            break;
+        }
+
+        case IOCTL_APPEX_GET_VMX_STATE:
+        {
+            if (outputLength < sizeof(APPEX_VMX_STATUS)) {
+                status = STATUS_BUFFER_TOO_SMALL;
+                break;
+            }
+            RtlZeroMemory(outputBuffer, sizeof(APPEX_VMX_STATUS));
+            status = AppexGetVmxState(devExt, (PAPPEX_VMX_STATUS)outputBuffer);
+            bytesReturned = sizeof(APPEX_VMX_STATUS);
+            break;
+        }
+
+        case IOCTL_APPEX_VMCS_LOAD:
+        {
+            NTSTATUS vmcsStatus;
+            if (outputLength < sizeof(NTSTATUS)) {
+                status = STATUS_BUFFER_TOO_SMALL;
+                break;
+            }
+            vmcsStatus = AppexVmcsLoad(devExt);
+            *(NTSTATUS*)outputBuffer = vmcsStatus;
+            bytesReturned = sizeof(NTSTATUS);
+            status = STATUS_SUCCESS;
+            break;
+        }
+
+        case IOCTL_APPEX_VMCS_UNLOAD:
+        {
+            NTSTATUS vmcsStatus;
+            if (outputLength < sizeof(NTSTATUS)) {
+                status = STATUS_BUFFER_TOO_SMALL;
+                break;
+            }
+            vmcsStatus = AppexVmcsUnload(devExt);
+            *(NTSTATUS*)outputBuffer = vmcsStatus;
+            bytesReturned = sizeof(NTSTATUS);
+            status = STATUS_SUCCESS;
+            break;
+        }
+
+        case IOCTL_APPEX_GET_VMCS_STATE:
+        {
+            if (outputLength < sizeof(APPEX_VMCS_STATUS)) {
+                status = STATUS_BUFFER_TOO_SMALL;
+                break;
+            }
+            RtlZeroMemory(outputBuffer, sizeof(APPEX_VMCS_STATUS));
+            status = AppexGetVmcsState(devExt, (PAPPEX_VMCS_STATUS)outputBuffer);
+            bytesReturned = sizeof(APPEX_VMCS_STATUS);
+            break;
+        }
+
+        case IOCTL_APPEX_VMCS_WRITE_FIELD:
+        {
+            if (inputLength < sizeof(APPEX_VMCS_FIELD_RW)) {
+                status = STATUS_BUFFER_TOO_SMALL;
+                break;
+            }
+            if (outputLength < sizeof(APPEX_VMCS_FIELD_RW)) {
+                status = STATUS_BUFFER_TOO_SMALL;
+                break;
+            }
+            RtlCopyMemory(outputBuffer, inputBuffer, sizeof(APPEX_VMCS_FIELD_RW));
+            status = AppexVmcsWriteField(devExt,
+                (PAPPEX_VMCS_FIELD_RW)outputBuffer);
+            bytesReturned = sizeof(APPEX_VMCS_FIELD_RW);
+            break;
+        }
+
+        case IOCTL_APPEX_VMCS_READ_FIELD:
+        {
+            if (inputLength < sizeof(APPEX_VMCS_FIELD_RW)) {
+                status = STATUS_BUFFER_TOO_SMALL;
+                break;
+            }
+            if (outputLength < sizeof(APPEX_VMCS_FIELD_RW)) {
+                status = STATUS_BUFFER_TOO_SMALL;
+                break;
+            }
+            RtlCopyMemory(outputBuffer, inputBuffer, sizeof(APPEX_VMCS_FIELD_RW));
+            status = AppexVmcsReadField(devExt,
+                (PAPPEX_VMCS_FIELD_RW)outputBuffer);
+            bytesReturned = sizeof(APPEX_VMCS_FIELD_RW);
             break;
         }
 

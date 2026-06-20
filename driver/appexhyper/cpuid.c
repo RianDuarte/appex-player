@@ -1,9 +1,41 @@
 ﻿// APPEXPlayer - Native Hypervisor Driver
-// cpuid.c â€” CPU capability detection via CPUID instruction
+// cpuid.c — CPU capability detection via CPUID instruction + MSRs
 
 #include <ntddk.h>
 #include <intrin.h>
 #include "inc/appexhyper.h"
+
+// VMX capability MSRs (readable at CPL 0 without VMXON)
+#define IA32_FEATURE_CONTROL        0x0000003A
+#define IA32_VMX_PROCBASED_CTLS    0x00000482
+#define IA32_VMX_PROCBASED_CTLS2   0x0000048B
+#define IA32_VMX_EPT_VPID_CAP      0x0000048C
+
+// IA32_FEATURE_CONTROL bits
+#define FEATURE_CONTROL_LOCK        0x00000001
+#define FEATURE_CONTROL_VMXON       0x00000004
+
+// IA32_VMX_PROCBASED_CTLS — bit 63 indicates secondary controls are supported
+#define PROCBASED_CTLS2_ENABLE      (1ULL << 63)
+
+// IA32_VMX_PROCBASED_CTLS2 — allowed-1 settings are in bits [63:32]
+//   bit 7  of secondary controls = unrestricted guest → MSR bit 39
+//   bit 8  of secondary controls = APIC register virtualization → MSR bit 40
+#define PROCBASED2_UNRESTRICTED_GUEST (1ULL << 39)
+#define PROCBASED2_APIC_REG_VIRT     (1ULL << 40)
+
+// IA32_VMX_EPT_VPID_CAP — bit 0 indicates EPT is supported
+#define EPT_VPID_CAP_EPT            (1ULL << 0)
+
+// Safe MSR read: returns 0 on #GP (e.g. MSR not present or intercepted)
+static ULONG64 AppexReadMsrSafe(ULONG MsrIndex)
+{
+    __try {
+        return __readmsr(MsrIndex);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return 0;
+    }
+}
 
 static VOID AppexCpuId(OUT INT CpuInfo[4], IN INT Leaf)
 {
@@ -112,25 +144,41 @@ NTSTATUS AppexDetectCpuCapabilities(OUT PAPPEX_CPU_CAPABILITIES Caps)
     }
 
     // ============================================================
-    // Intel EPT, unrestricted guest, APICv â€” inferred from CPU model
+    // Intel VMX capabilities via MSR (EPT, unrestricted guest, APICv)
+    // MSRs are readable at CPL 0 without VMXON.
     // ============================================================
     if (Caps->VmxSupported &&
         RtlEqualMemory(Caps->VendorString, "GenuineIntel", 12)) {
-        // EPT: Nehalem+ (Family 6, Model >= 26)
-        if (Caps->Family == 6) {
-            if (Caps->Model >= 26) {
-                Caps->EptSupported = TRUE;
-            }
-            // Unrestricted guest: Westmere+ (Model >= 37)
-            if (Caps->Model >= 37) {
-                Caps->UnrestrictedGuestSupported = TRUE;
-            }
-            // APICv: Haswell+ (Model >= 60)
-            if (Caps->Model >= 60) {
-                Caps->ApicvSupported = TRUE;
-            }
-        }
+
         Caps->Page2MSupported = TRUE;
+
+        // IA32_FEATURE_CONTROL — check VMX lock and enable
+        ULONG64 featureControl = AppexReadMsrSafe(IA32_FEATURE_CONTROL);
+        Caps->FeatureControlLocked = (featureControl & FEATURE_CONTROL_LOCK) ? TRUE : FALSE;
+        Caps->FeatureControlVmxEnabled = (featureControl & FEATURE_CONTROL_VMXON) ? TRUE : FALSE;
+
+        if (!featureControl) {
+            DbgPrint("APPEX: WARNING — IA32_FEATURE_CONTROL returned 0 "
+                     "(MSR inaccessible, possibly under hypervisor?)\n");
+        }
+
+        // IA32_VMX_EPT_VPID_CAP — EPT support
+        ULONG64 eptVpidCap = AppexReadMsrSafe(IA32_VMX_EPT_VPID_CAP);
+        Caps->EptSupported = (eptVpidCap & EPT_VPID_CAP_EPT) ? TRUE : FALSE;
+
+        // IA32_VMX_PROCBASED_CTLS — check if secondary controls are available
+        ULONG64 procbasedCtls = AppexReadMsrSafe(IA32_VMX_PROCBASED_CTLS);
+        if (procbasedCtls & PROCBASED_CTLS2_ENABLE) {
+            // IA32_VMX_PROCBASED_CTLS2 — unrestricted guest and APICv
+            ULONG64 procbasedCtls2 = AppexReadMsrSafe(IA32_VMX_PROCBASED_CTLS2);
+            Caps->UnrestrictedGuestSupported =
+                (procbasedCtls2 & PROCBASED2_UNRESTRICTED_GUEST) ? TRUE : FALSE;
+            Caps->ApicvSupported =
+                (procbasedCtls2 & PROCBASED2_APIC_REG_VIRT) ? TRUE : FALSE;
+        } else {
+            DbgPrint("APPEX: WARNING — secondary processor-based controls "
+                     "not supported by this CPU\n");
+        }
     }
 
     // ============================================================
@@ -164,11 +212,17 @@ NTSTATUS AppexDetectCpuCapabilities(OUT PAPPEX_CPU_CAPABILITIES Caps)
     DbgPrint("APPEX:   Brand:  %s\n", Caps->BrandString);
     DbgPrint("APPEX:   Family %u, Model %u, Stepping %u\n",
              Caps->Family, Caps->Model, Caps->Stepping);
+    DbgPrint("APPEX:   FeatureControl: lock=%s vmxon=%s\n",
+             Caps->FeatureControlLocked ? "YES" : "NO",
+             Caps->FeatureControlVmxEnabled ? "YES" : "NO");
     DbgPrint("APPEX:   VMX=%s SVM=%s EPT=%s NPT=%s\n",
              Caps->VmxSupported ? "YES" : "NO",
              Caps->SvpSupported ? "YES" : "NO",
              Caps->EptSupported ? "YES" : "NO",
              Caps->NptSupported ? "YES" : "NO");
+    DbgPrint("APPEX:   UnrestrictedGuest=%s APICv=%s\n",
+             Caps->UnrestrictedGuestSupported ? "YES" : "NO",
+             Caps->ApicvSupported ? "YES" : "NO");
     DbgPrint("APPEX:   Hypervisor: %s (%s)\n",
              Caps->RunningUnderHypervisor ? "YES" : "NO",
              Caps->HypervisorVendor);
