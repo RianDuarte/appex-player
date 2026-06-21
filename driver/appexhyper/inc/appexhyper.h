@@ -39,6 +39,8 @@ extern "C" {
 #define IOCTL_APPEX_GET_REAL_STATE        CTL_CODE(FILE_DEVICE_UNKNOWN, 0x824, METHOD_BUFFERED, FILE_ANY_ACCESS)
 // Fase 4.5D: Guest HLT code + Guest Stack em pool nao paginavel
 #define IOCTL_APPEX_ALLOC_GUEST_REGIONS   CTL_CODE(FILE_DEVICE_UNKNOWN, 0x825, METHOD_BUFFERED, FILE_ANY_ACCESS)
+// Fase 4.5E: Primeiro VMLAUNCH controlado
+#define IOCTL_APPEX_VMLAUNCH_TEST         CTL_CODE(FILE_DEVICE_UNKNOWN, 0x828, METHOD_BUFFERED, FILE_ANY_ACCESS)
 #define IOCTL_APPEX_FREE_GUEST_REGIONS    CTL_CODE(FILE_DEVICE_UNKNOWN, 0x826, METHOD_BUFFERED, FILE_ANY_ACCESS)
 #define IOCTL_APPEX_GET_GUEST_REGIONS     CTL_CODE(FILE_DEVICE_UNKNOWN, 0x827, METHOD_BUFFERED, FILE_ANY_ACCESS)
 
@@ -236,6 +238,22 @@ typedef struct _APPEX_REAL_STATE_INFO {
 } APPEX_REAL_STATE_INFO;
 typedef APPEX_REAL_STATE_INFO *PAPPEX_REAL_STATE_INFO;
 
+// Fase 4.5E: Resultado do primeiro VMLAUNCH
+typedef struct _APPEX_VMLAUNCH_RESULT {
+    NTSTATUS DriverStatus;
+    UINT32  VmInstructionError;
+    UINT64  VmlaunchStatus;       // 0=VMLAUNCH ok, !=0=VMLAUNCH failed
+    UINT64  VmExitReason;         // VM_EXIT_REASON (se VMLAUNCH succeeded)
+    UINT64  ExitQualification;    // EXIT_QUALIFICATION
+    UINT64  VmExitInstructionLen; // VM_EXIT_INSTRUCTION_LEN
+    UINT64  GuestRipBefore;       // GUEST_RIP antes do VMLAUNCH
+    UINT64  GuestRipAfter;        // GUEST_RIP apos VMEXIT
+    UINT64  GuestRspBefore;       // GUEST_RSP antes do VMLAUNCH
+    UINT64  GuestRspAfter;        // GUEST_RSP apos VMEXIT
+    UINT32  Reserved;
+} APPEX_VMLAUNCH_RESULT;
+typedef APPEX_VMLAUNCH_RESULT *PAPPEX_VMLAUNCH_RESULT;
+
 // Fase 4.5D: Guest code + stack regions em pool nao paginavel
 typedef struct _APPEX_GUEST_REGION_STATE {
     UINT64  GuestCodeBase;
@@ -261,6 +279,9 @@ typedef APPEX_HOST_STACK_STATE *PAPPEX_HOST_STACK_STATE;
 void AppexAsmReadGdtr(PAPPEX_DTR Dtr);
 void AppexAsmReadIdtr(PAPPEX_DTR Dtr);
 void AppexAsmReadTr(PUSHORT Selector);
+void AppexVmexitStubAsm(void);  // HOST_RIP target for VMEXIT
+// VMLAUNCH handler (chamado pelo ASM stub apos VMEXIT)
+void AppexVmExitHandler(PAPPEX_VMLAUNCH_RESULT Result);
 
 #ifdef __cplusplus
 }

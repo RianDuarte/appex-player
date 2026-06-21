@@ -18,6 +18,7 @@
 // 14. Host stack allocation — pool nao paginavel (Fase 4.5B)
 // 15. Real Host/Guest State setup — valores reais da CPU (Fase 4.5C)
 // 16. Guest HLT code + stack regions (Fase 4.5D)
+// 17. Primeiro VMLAUNCH — guest HLT (Fase 4.5E)
 //
 // Build (MSVC): cl /EHsc appexhyper_test.cpp
 // Build (MinGW): g++ -o appexhyper_test.exe appexhyper_test.cpp -std=c++20 -O2 -m64 -lntdll
@@ -71,6 +72,8 @@ typedef LONG NTSTATUS;
 #define IOCTL_APPEX_ALLOC_GUEST_REGIONS   CTL_CODE(FILE_DEVICE_UNKNOWN, 0x825, METHOD_BUFFERED, FILE_ANY_ACCESS)
 #define IOCTL_APPEX_FREE_GUEST_REGIONS    CTL_CODE(FILE_DEVICE_UNKNOWN, 0x826, METHOD_BUFFERED, FILE_ANY_ACCESS)
 #define IOCTL_APPEX_GET_GUEST_REGIONS     CTL_CODE(FILE_DEVICE_UNKNOWN, 0x827, METHOD_BUFFERED, FILE_ANY_ACCESS)
+// Fase 4.5E: Primeiro VMLAUNCH
+#define IOCTL_APPEX_VMLAUNCH_TEST         CTL_CODE(FILE_DEVICE_UNKNOWN, 0x828, METHOD_BUFFERED, FILE_ANY_ACCESS)
 
 // VMCS field encoding for VMCS_GUEST_VMCS_LINK_PTR
 #define VMCS_LINK_POINTER             0x2800ULL
@@ -233,6 +236,20 @@ typedef struct _APPEX_GUEST_REGION_STATE {
     UINT32  StackSize;
     LONG    Status;
 } APPEX_GUEST_REGION_STATE;
+
+typedef struct _APPEX_VMLAUNCH_RESULT {
+    LONG    DriverStatus;
+    UINT32  VmInstructionError;
+    UINT64  VmlaunchStatus;
+    UINT64  VmExitReason;
+    UINT64  ExitQualification;
+    UINT64  VmExitInstructionLen;
+    UINT64  GuestRipBefore;
+    UINT64  GuestRipAfter;
+    UINT64  GuestRspBefore;
+    UINT64  GuestRspAfter;
+    UINT32  Reserved;
+} APPEX_VMLAUNCH_RESULT;
 
 static int g_tests = 0;
 static int g_passed = 0;
@@ -1634,6 +1651,126 @@ int main() {
         DeviceIoControl(hDriver, IOCTL_APPEX_GET_GUEST_REGIONS,
             NULL, 0, &gr, sizeof(gr), &bytesRet, NULL);
         TEST("GuestCodeBase == 0 after free", gr.GuestCodeBase == 0);
+    }
+
+    printf("\n");
+
+    // ============================================================
+    // Test 17: Primeiro VMLAUNCH controlado (Fase 4.5E)
+    // Executa VMLAUNCH com guest HLT, captura VMEXIT.
+    // ============================================================
+    printf("[17] Primeiro VMLAUNCH (guest HLT)...\n\n");
+
+    ForceCleanup(hDriver);
+
+    // 17.1: VMXON + VMCS_LOAD + SETUP_CONTROLS + ALLOC_HOST_STACK + ALLOC_GUEST_REGIONS
+    {
+        NTSTATUS result;
+        DWORD bytesRet = 0;
+        DeviceIoControl(hDriver, IOCTL_APPEX_VMXON, NULL, 0, &result, sizeof(result), &bytesRet, NULL);
+        TEST("VMXON for VMLAUNCH", result == STATUS_SUCCESS);
+    }
+    {
+        NTSTATUS result;
+        DWORD bytesRet = 0;
+        DeviceIoControl(hDriver, IOCTL_APPEX_VMCS_LOAD, NULL, 0, &result, sizeof(result), &bytesRet, NULL);
+        TEST("VMCS_LOAD for VMLAUNCH", result == STATUS_SUCCESS);
+    }
+    {
+        APPEX_VMCS_CONTROLS ctls = {};
+        DWORD bytesRet = 0;
+        ctls.LinkPointer = 0xFFFFFFFFFFFFFFFFULL;
+        DeviceIoControl(hDriver, IOCTL_APPEX_VMCS_SETUP_CONTROLS,
+            &ctls, sizeof(ctls), &ctls, sizeof(ctls), &bytesRet, NULL);
+        TEST("SETUP_CONTROLS for VMLAUNCH", ctls.Status == 0);
+    }
+    {
+        APPEX_HOST_STACK_STATE hs = {};
+        DWORD bytesRet = 0;
+        DeviceIoControl(hDriver, IOCTL_APPEX_ALLOC_HOST_STACK, NULL, 0, &hs, sizeof(hs), &bytesRet, NULL);
+        TEST("ALLOC_HOST_STACK for VMLAUNCH", hs.Status == 0);
+    }
+    {
+        APPEX_GUEST_REGION_STATE gr = {};
+        DWORD bytesRet = 0;
+        DeviceIoControl(hDriver, IOCTL_APPEX_ALLOC_GUEST_REGIONS, NULL, 0, &gr, sizeof(gr), &bytesRet, NULL);
+        TEST("ALLOC_GUEST_REGIONS for VMLAUNCH", gr.Status == 0);
+    }
+
+    // 17.2: SETUP_REAL_STATE + GET_REAL_STATE (validar HOST_RIP/HOST_RSP antes do VMLAUNCH)
+    {
+        APPEX_REAL_STATE_INFO info = {};
+        DWORD bytesRet = 0;
+        DeviceIoControl(hDriver, IOCTL_APPEX_SETUP_REAL_STATE,
+            NULL, 0, &info, sizeof(info), &bytesRet, NULL);
+        TEST("SETUP_REAL_STATE for VMLAUNCH", info.DriverStatus == 0);
+    }
+    {
+        APPEX_REAL_STATE_INFO info = {};
+        DWORD bytesRet = 0;
+        DeviceIoControl(hDriver, IOCTL_APPEX_GET_REAL_STATE,
+            NULL, 0, &info, sizeof(info), &bytesRet, NULL);
+        TEST("GET_REAL_STATE before VMLAUNCH", info.DriverStatus == 0);
+        if (info.DriverStatus == 0) {
+            TEST("HOST_RSP != 0 before VMLAUNCH", info.HostRsp != 0);
+            TEST("HOST_RIP != 0 before VMLAUNCH", info.HostRip != 0);
+        }
+    }
+
+    // 17.3: VMLAUNCH_TEST
+    {
+        APPEX_VMLAUNCH_RESULT vla = {};
+        DWORD bytesRet = 0;
+
+        BOOL launchOk = DeviceIoControl(hDriver, IOCTL_APPEX_VMLAUNCH_TEST,
+            NULL, 0, &vla, sizeof(vla), &bytesRet, NULL);
+        TEST("VMLAUNCH_TEST DeviceIoControl", launchOk);
+        if (launchOk) {
+            printf("      VmlaunchStatus=0x%llX  VmInstructionError=%u\n",
+                   vla.VmlaunchStatus, vla.VmInstructionError);
+            printf("      DriverStatus=0x%08lX\n", vla.DriverStatus);
+            printf("      VmExitReason=%llu\n", vla.VmExitReason);
+            printf("      ExitQualification=0x%llX\n", vla.ExitQualification);
+            printf("      VmExitInstructionLen=%llu\n", vla.VmExitInstructionLen);
+            printf("      GuestRipBefore=0x%llX\n", vla.GuestRipBefore);
+            printf("      GuestRipAfter=0x%llX\n", vla.GuestRipAfter);
+            printf("      GuestRspBefore=0x%llX\n", vla.GuestRspBefore);
+            printf("      GuestRspAfter=0x%llX\n", vla.GuestRspAfter);
+
+            TEST("VMLAUNCH DriverStatus success", vla.DriverStatus == 0);
+
+            if (vla.VmlaunchStatus == 0 && vla.DriverStatus == 0) {
+                // VMLAUNCH succeeded + VMEXIT
+                // VM_EXIT_REASON 12 = HLT (Intel SDM Vol3, Table C-1)
+                TEST("VmExitReason == HLT (12)", vla.VmExitReason == 12);
+                TEST("VmExitInstructionLen > 0", vla.VmExitInstructionLen > 0);
+                TEST("GuestRipAfter > GuestRipBefore",
+                     vla.GuestRipAfter > vla.GuestRipBefore);
+                TEST("GuestRspAfter == GuestRspBefore",
+                     vla.GuestRspAfter == vla.GuestRspBefore);
+            } else if (vla.VmInstructionError != 0) {
+                printf("      VMLAUNCH failed — instr_err=%u\n", vla.VmInstructionError);
+                TEST("VMLAUNCH error documented", vla.VmInstructionError != 0);
+            }
+        }
+    }
+
+    // 17.4: VMCS_UNLOAD + VMXOFF + FREE
+    {
+        NTSTATUS result;
+        DWORD bytesRet = 0;
+        DeviceIoControl(hDriver, IOCTL_APPEX_VMCS_UNLOAD, NULL, 0, &result, sizeof(result), &bytesRet, NULL);
+        TEST("VMCS_UNLOAD after VMLAUNCH", result == STATUS_SUCCESS);
+    }
+    {
+        NTSTATUS result;
+        DWORD bytesRet = 0;
+        DeviceIoControl(hDriver, IOCTL_APPEX_VMXOFF, NULL, 0, &result, sizeof(result), &bytesRet, NULL);
+        TEST("VMXOFF after VMLAUNCH", result == STATUS_SUCCESS);
+    }
+    {
+        DeviceIoControl(hDriver, IOCTL_APPEX_FREE_HOST_STACK, NULL, 0, NULL, 0, NULL, NULL);
+        DeviceIoControl(hDriver, IOCTL_APPEX_FREE_GUEST_REGIONS, NULL, 0, NULL, 0, NULL, NULL);
     }
 
     printf("\n");

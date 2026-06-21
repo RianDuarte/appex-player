@@ -29,7 +29,8 @@ NTSTATUS AppexDetectCpuCapabilities(OUT PAPPEX_CPU_CAPABILITIES Caps);
 // VMCS field encodings
 #define VMCS_VM_INSTRUCTION_ERROR   0x00004400
 #define VMCS_VM_EXIT_REASON         0x00004402
-#define VMCS_VM_EXIT_INSTRUCTION_LEN 0x00004404
+#define VMCS_EXIT_QUALIFICATION     0x00004404
+#define VMCS_VM_EXIT_INSTRUCTION_LEN 0x0000440E
 #define VMCS_PIN_BASED_CTLS         0x00004000
 #define VMCS_CPU_BASED_CTLS         0x00004002
 #define VMCS_CPU_BASED_CTLS2        0x00004004
@@ -146,6 +147,8 @@ typedef struct _APPEX_VMX_PROC_STATE {
     // Fase 4.5D: guest regions
     PVOID   GuestCodeAllocation;  // guest HLT code
     PVOID   GuestStackAllocation; // guest stack
+    // Fase 4.5E: VMLAUNCH result buffer
+    PAPPEX_VMLAUNCH_RESULT VmlaunchResult;  // written by AppexVmExitStub
 } APPEX_VMX_PROC_STATE;
 
 typedef struct _APPEX_DEVICE_EXTENSION {
@@ -194,6 +197,8 @@ static NTSTATUS AppexAllocGuestRegions(APPEX_DEVICE_EXTENSION* DevExt,
 static NTSTATUS AppexFreeGuestRegions(APPEX_DEVICE_EXTENSION* DevExt);
 static NTSTATUS AppexGetGuestRegions(APPEX_DEVICE_EXTENSION* DevExt,
                                       PAPPEX_GUEST_REGION_STATE Output);
+static NTSTATUS AppexVmLaunchTest(APPEX_DEVICE_EXTENSION* DevExt,
+                                   PAPPEX_VMLAUNCH_RESULT Result);
 static VOID     AppexCleanupAllVmx(APPEX_DEVICE_EXTENSION* DevExt);
 
 NTSTATUS DriverEntry(PDRIVER_OBJECT DriverObject, PUNICODE_STRING RegistryPath)
@@ -979,15 +984,150 @@ static NTSTATUS AppexGetHostStackState(APPEX_DEVICE_EXTENSION* DevExt,
     return STATUS_SUCCESS;
 }
 
+// Global pointers for VMLAUNCH (non-static for ASM access)
+PAPPEX_VMLAUNCH_RESULT g_VmlaunchResultPtr = NULL;
+UINT64 g_VmlaunchOrigRsp = 0;
+UINT64 g_VmlaunchContRip = 0;
+
 // ============================================================
-// AppexVmExitStub — Real function used as HOST_RIP for VMEXIT.
-// After VMEXIT, execution continues here.
-// For Fase 4.5C, this function is never called (no VMLAUNCH).
-// Declared noinline to ensure a real address.
+// AppexVmExitHandler — Called by AppexVmexitStubAsm after VMEXIT.
+// Reads exit info from VMCS, stores to result buffer, does VMXOFF.
+// Runs on the dedicated host stack (non-paged pool).
 // ============================================================
-__declspec(noinline) static VOID AppexVmExitStub(VOID)
+__declspec(noinline) VOID AppexVmExitHandler(
+    PAPPEX_VMLAUNCH_RESULT Result)
 {
-    // Placeholder — will be implemented when VMLAUNCH is added
+    if (Result) {
+        __vmx_vmread(VMCS_VM_EXIT_REASON, &Result->VmExitReason);
+        __vmx_vmread(VMCS_EXIT_QUALIFICATION, &Result->ExitQualification);
+        __vmx_vmread(VMCS_VM_EXIT_INSTRUCTION_LEN, &Result->VmExitInstructionLen);
+        __vmx_vmread(VMCS_GUEST_RIP, &Result->GuestRipAfter);
+        __vmx_vmread(VMCS_GUEST_RSP, &Result->GuestRspAfter);
+    }
+
+    // VMXOFF — exit VMX root operation
+    __vmx_off();
+    __writecr4(__readcr4() & ~CR4_VMXE);
+}
+
+// ============================================================
+// AppexVmlaunchContinuation — Jump target after VMEXIT + VMXOFF.
+// Runs on the ORIGINAL stack (restored by AppexVmexitStubAsm).
+// Simply returns to the IOCTL handler caller.
+// ============================================================
+__declspec(noinline) static VOID AppexVmlaunchContinuation(VOID)
+{
+    // All work done by AppexVmExitHandler — just return
+}
+
+// ============================================================
+// AppexVmLaunchHelper — Called by AppexVmLaunchTest to execute
+// the actual __vmx_vmlaunch(). Sets HOST_RSP = _AddressOfReturnAddress()
+// so that after VMEXIT, AppexVmExitStub can RET directly to the
+// caller of this function (AppexVmLaunchTest).
+// ============================================================
+__declspec(noinline) static VOID AppexVmLaunchHelper(
+    APPEX_DEVICE_EXTENSION* DevExt,
+    PAPPEX_VMLAUNCH_RESULT Result,
+    ULONG targetProc)
+{
+    PVOID hostStack = DevExt->VmxState[targetProc].HostStackAllocation;
+    UINT64 hostStackEnd = (UINT64)hostStack + APPEX_HOST_STACK_SIZE;
+
+    // Set globals for AppexVmexitStubAsm
+    g_VmlaunchResultPtr = Result;
+    g_VmlaunchOrigRsp = (UINT64)_AddressOfReturnAddress();
+    g_VmlaunchContRip = (UINT64)AppexVmlaunchContinuation;
+
+    // Read guest RIP/RSP before VMLAUNCH
+    __vmx_vmread(VMCS_GUEST_RIP, &Result->GuestRipBefore);
+    __vmx_vmread(VMCS_GUEST_RSP, &Result->GuestRspBefore);
+
+    // Set HOST_RSP = dedicated host stack (non-paged pool)
+    __vmx_vmwrite(VMCS_HOST_RSP, hostStackEnd);
+
+    // HOST_RIP was set by SETUP_REAL_STATE to AppexVmexitStubAsm
+    // Override it here to ensure correctness
+    __vmx_vmwrite(VMCS_HOST_RIP, (UINT64)AppexVmexitStubAsm);
+
+    // Execute VMLAUNCH
+    unsigned char st = __vmx_vmlaunch();
+
+    // If VMLAUNCH fails, we get here with non-zero status
+    // (If VMLAUNCH succeeds, execution continues at AppexVmexitStubAsm)
+    Result->VmlaunchStatus = st;
+    if (st != 0) {
+        UINT64 err = 0;
+        __vmx_vmread(VMCS_VM_INSTRUCTION_ERROR, &err);
+        Result->VmInstructionError = (UINT32)err;
+    }
+}
+
+// ============================================================
+// AppexVmLaunchTest — Fase 4.5E: IOCTL handler for first VMLAUNCH.
+// Validates preconditions, calls helper, reads results.
+// ============================================================
+static NTSTATUS AppexVmLaunchTest(APPEX_DEVICE_EXTENSION* DevExt,
+                                   PAPPEX_VMLAUNCH_RESULT Result)
+{
+    KIRQL oldIrql;
+    ULONG_PTR prevAff = 0;
+    ULONG targetProc = APPEX_MAX_PROCESSORS;
+
+    RtlZeroMemory(Result, sizeof(*Result));
+
+    // Scan for VMXON + VMCS loaded processor
+    KeAcquireSpinLock(&DevExt->VmxLock, &oldIrql);
+    for (ULONG i = 0; i < APPEX_MAX_PROCESSORS; i++) {
+        if (DevExt->VmxState[i].VmxOn && DevExt->VmxState[i].VmcsLoaded) {
+            targetProc = i;
+            break;
+        }
+    }
+    if (targetProc >= APPEX_MAX_PROCESSORS) {
+        KeReleaseSpinLock(&DevExt->VmxLock, oldIrql);
+        Result->DriverStatus = STATUS_DEVICE_NOT_READY;
+        DbgPrint("APPEX: VMLAUNCH_TEST — no VMX processor found\n");
+        return STATUS_SUCCESS;
+    }
+
+    // Verify guest regions allocated
+    if (!DevExt->VmxState[targetProc].GuestCodeAllocation ||
+        !DevExt->VmxState[targetProc].GuestStackAllocation) {
+        KeReleaseSpinLock(&DevExt->VmxLock, oldIrql);
+        Result->DriverStatus = STATUS_DEVICE_NOT_READY;
+        DbgPrint("APPEX: VMLAUNCH_TEST — guest regions not allocated\n");
+        return STATUS_SUCCESS;
+    }
+
+    // Verify host stack allocated
+    if (!DevExt->VmxState[targetProc].HostStackAllocation) {
+        KeReleaseSpinLock(&DevExt->VmxLock, oldIrql);
+        Result->DriverStatus = STATUS_DEVICE_NOT_READY;
+        DbgPrint("APPEX: VMLAUNCH_TEST — host stack not allocated\n");
+        return STATUS_SUCCESS;
+    }
+
+    // Pin to target processor
+    prevAff = KeSetSystemAffinityThreadEx((KAFFINITY)(1ULL << targetProc));
+    KeReleaseSpinLock(&DevExt->VmxLock, oldIrql);
+
+    // Call helper (does actual VMLAUNCH with host stack + ASM stub)
+    AppexVmLaunchHelper(DevExt, Result, targetProc);
+
+    // If we get here (either VMLAUNCH failed or AppexVmExitStub returned):
+    // Exit info already in Result buffer (written by AppexVmLaunchHelper
+    // on failure, or by AppexVmExitStub on success+VMEXIT)
+
+    // Cleanup global pointer
+    g_VmlaunchResultPtr = NULL;
+    Result->DriverStatus = STATUS_SUCCESS;
+
+    DbgPrint("APPEX: VMLAUNCH_TEST status=0x%llX exitReason=%llu\n",
+             Result->VmlaunchStatus, Result->VmExitReason);
+
+    KeRevertToUserAffinityThreadEx(prevAff);
+    return STATUS_SUCCESS;
 }
 
 // ============================================================
@@ -1090,7 +1230,7 @@ static NTSTATUS AppexVmcsSetupRealState(APPEX_DEVICE_EXTENSION* DevExt,
         }
 
         // Host RIP = address of real stub function
-        hostRip = (UINT64)AppexVmExitStub;
+        hostRip = (UINT64)AppexVmexitStubAsm;
 
         // ============================================================
         // Write HOST STATE to VMCS (with VMWRITE error checking)
@@ -2372,6 +2512,19 @@ NTSTATUS AppexDeviceControl(PDEVICE_OBJECT DeviceObject, PIRP Irp)
             status = AppexGetGuestRegions(devExt,
                 (PAPPEX_GUEST_REGION_STATE)outputBuffer);
             bytesReturned = sizeof(APPEX_GUEST_REGION_STATE);
+            break;
+        }
+
+        case IOCTL_APPEX_VMLAUNCH_TEST:
+        {
+            if (outputLength < sizeof(APPEX_VMLAUNCH_RESULT)) {
+                status = STATUS_BUFFER_TOO_SMALL;
+                break;
+            }
+            RtlZeroMemory(outputBuffer, sizeof(APPEX_VMLAUNCH_RESULT));
+            status = AppexVmLaunchTest(devExt,
+                (PAPPEX_VMLAUNCH_RESULT)outputBuffer);
+            bytesReturned = sizeof(APPEX_VMLAUNCH_RESULT);
             break;
         }
 
