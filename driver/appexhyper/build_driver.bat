@@ -1,4 +1,5 @@
 @echo off
+setlocal enabledelayedexpansion
 cd /d "%~dp0"
 echo ========================================
 echo APPEXPlayer - Build appexhyper.sys
@@ -19,20 +20,48 @@ echo.
 
 call %VCVARS%
 
-set BUILD_CONFIG=Release
-set BUILD_PLATFORM=x64
+set "BLD=x64\Release"
+set "INCKM=%WDK_ROOT%\Include\10.0.28000.0\km"
+set "INCSH=%WDK_ROOT%\Include\10.0.28000.0\shared"
+set "INCUM=%WDK_ROOT%\Include\10.0.28000.0\um"
+set "WLIB=%WDK_ROOT%\Lib\10.0.28000.0\km\x64"
+
 if not exist build mkdir build
+if not exist "%BLD%" mkdir "%BLD%"
 
-echo [1/3] Compiling driver...
-msbuild appexhyper.vcxproj /p:Configuration=%BUILD_CONFIG% /p:Platform=%BUILD_PLATFORM% /t:Build
-if %errorlevel% neq 0 echo ERROR: Compilation failed. && pause && exit /b %errorlevel%
+echo [1/4] Assembling vmx_helpers.asm...
+ml64.exe /Fo"%BLD%\vmx_helpers.obj" /c vmx_helpers.asm
+if errorlevel 1 pause && exit /b %errorlevel%
 
-echo [2/3] Checking output...
-if exist %BUILD_PLATFORM%\%BUILD_CONFIG%\appexhyper.sys copy %BUILD_PLATFORM%\%BUILD_CONFIG%\appexhyper.sys build\
-echo Output: build\appexhyper.sys
-dir build\appexhyper.sys
+echo [2/4] Compiling C files...
+set "CLFLAGS=/c /nologo /W4 /O2 /GS- /D_AMD64_ /DAMD64 /D_WIN64 /DWIN64 /D_KERNEL_MODE"
+
+cl.exe %CLFLAGS% /Iinc /I"%INCKM%" /I"%INCSH%" /I"%INCUM%" driver.c
+if errorlevel 1 pause && exit /b %errorlevel%
+
+cl.exe %CLFLAGS% /Iinc /I"%INCKM%" /I"%INCSH%" /I"%INCUM%" cpuid.c
+if errorlevel 1 pause && exit /b %errorlevel%
+
+REM Move .obj files to build directory
+move /Y driver.obj "%BLD%\"
+move /Y cpuid.obj "%BLD%\"
+
+echo [3/4] Linking appexhyper.sys...
+link.exe /OUT:"%BLD%\appexhyper.sys" /NOLOGO /SUBSYSTEM:NATIVE /DRIVER /ENTRY:DriverEntry /MACHINE:AMD64 "%BLD%\driver.obj" "%BLD%\cpuid.obj" "%BLD%\vmx_helpers.obj" /LIBPATH:"%WLIB%" ntoskrnl.lib hal.lib
+if errorlevel 1 pause && exit /b %errorlevel%
+
+echo [4/4] Copying output...
+copy /Y "%BLD%\appexhyper.sys" build\
+if exist build\appexhyper.sys (
+    echo Output: build\appexhyper.sys
+    dir build\appexhyper.sys
+) else (
+    echo ERROR: .sys not found.
+    pause
+    exit /b 1
+)
 
 echo.
-echo [3/3] Build complete!
-echo.
+echo Build complete!
+endlocal
 pause

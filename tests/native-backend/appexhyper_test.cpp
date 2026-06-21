@@ -14,6 +14,7 @@
 //  10. VMCS safe single-field write/read
 //  11. VMCS controls setup (Fase 4.3)
 // 12. VMCS Host/Guest state validation — VMWRITE/VMREAD apenas (Fase 4.4A)
+// 13. CPU table state — GDTR/IDTR/TR via ASM helpers (Fase 4.5A)
 //
 // Build (MSVC): cl /EHsc appexhyper_test.cpp
 // Build (MinGW): g++ -o appexhyper_test.exe appexhyper_test.cpp -std=c++20 -O2 -m64 -lntdll
@@ -54,6 +55,8 @@ typedef LONG NTSTATUS;
 #define IOCTL_APPEX_GET_VMCS_CONTROLS     CTL_CODE(FILE_DEVICE_UNKNOWN, 0x81B, METHOD_BUFFERED, FILE_ANY_ACCESS)
 // Fase 4.4A: VMCS Host/Guest State validation (VMREAD/VMWRITE apenas)
 #define IOCTL_APPEX_VMCS_STATE_TEST       CTL_CODE(FILE_DEVICE_UNKNOWN, 0x81C, METHOD_BUFFERED, FILE_ANY_ACCESS)
+// Fase 4.5A: CPU table state (GDTR/IDTR/TR, sem VMX)
+#define IOCTL_APPEX_GET_CPU_TABLE_STATE   CTL_CODE(FILE_DEVICE_UNKNOWN, 0x81D, METHOD_BUFFERED, FILE_ANY_ACCESS)
 
 // VMCS field encoding for VMCS_GUEST_VMCS_LINK_PTR
 #define VMCS_LINK_POINTER             0x2800ULL
@@ -165,6 +168,21 @@ typedef struct _APPEX_VMCS_STATE_TEST {
     UINT32  VmInstructionError;
     APPEX_VMCS_STATE_SLOT Slots[APPEX_VMCS_STATE_TEST_MAX_SLOTS];
 } APPEX_VMCS_STATE_TEST;
+
+#pragma pack(push, 1)
+typedef struct _APPEX_DTR {
+    USHORT  Limit;
+    UINT64  Base;
+} APPEX_DTR;
+#pragma pack(pop)
+
+typedef struct _APPEX_CPU_TABLE_STATE {
+    APPEX_DTR   Gdtr;
+    APPEX_DTR   Idtr;
+    USHORT      TrSelector;
+    USHORT      Reserved;
+    LONG        DriverStatus;
+} APPEX_CPU_TABLE_STATE;
 
 static int g_tests = 0;
 static int g_passed = 0;
@@ -1143,6 +1161,40 @@ int main() {
         DeviceIoControl(hDriver, IOCTL_APPEX_VMXOFF,
             NULL, 0, &result, sizeof(result), &bytesRet, NULL);
         TEST("VMXOFF after state test", result == STATUS_SUCCESS);
+    }
+
+    printf("\n");
+
+    // ============================================================
+    // Test 13: CPU table state (GDTR/IDTR/TR) — Fase 4.5A
+    // Le GDTR, IDTR, TR via ASM helpers. Nao requer VMXON.
+    // ============================================================
+    printf("[13] CPU table state (GDTR/IDTR/TR)...\n\n");
+
+    {
+        APPEX_CPU_TABLE_STATE cpu = {};
+        DWORD bytesRet = 0;
+
+        BOOL getOk = DeviceIoControl(hDriver, IOCTL_APPEX_GET_CPU_TABLE_STATE,
+            NULL, 0,
+            &cpu, sizeof(cpu),
+            &bytesRet, NULL);
+        TEST("GET_CPU_TABLE_STATE DeviceIoControl", getOk);
+        if (getOk) {
+            printf("      GDTR base=0x%llX limit=0x%04X\n",
+                   cpu.Gdtr.Base, cpu.Gdtr.Limit);
+            printf("      IDTR base=0x%llX limit=0x%04X\n",
+                   cpu.Idtr.Base, cpu.Idtr.Limit);
+            printf("      TR selector=0x%04X\n", cpu.TrSelector);
+            printf("      DriverStatus=0x%08lX\n", cpu.DriverStatus);
+
+            TEST("GDTR base non-zero", cpu.Gdtr.Base != 0);
+            TEST("GDTR limit > 0", cpu.Gdtr.Limit > 0);
+            TEST("IDTR base non-zero", cpu.Idtr.Base != 0);
+            TEST("IDTR limit >= 0x1FF", cpu.Idtr.Limit >= 0x1FF);
+            TEST("TR selector non-zero", cpu.TrSelector != 0);
+            TEST("DriverStatus success", cpu.DriverStatus == 0);
+        }
     }
 
     printf("\n");

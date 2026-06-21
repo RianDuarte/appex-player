@@ -28,6 +28,8 @@ extern "C" {
 #define IOCTL_APPEX_GET_VMCS_CONTROLS     CTL_CODE(FILE_DEVICE_UNKNOWN, 0x81B, METHOD_BUFFERED, FILE_ANY_ACCESS)
 // Fase 4.4A: VMCS Host/Guest State validation (VMREAD/VMWRITE apenas, sem VMLAUNCH)
 #define IOCTL_APPEX_VMCS_STATE_TEST       CTL_CODE(FILE_DEVICE_UNKNOWN, 0x81C, METHOD_BUFFERED, FILE_ANY_ACCESS)
+// Fase 4.5A: CPU table state helpers (GDTR/IDTR/TR, sem VMX)
+#define IOCTL_APPEX_GET_CPU_TABLE_STATE   CTL_CODE(FILE_DEVICE_UNKNOWN, 0x81D, METHOD_BUFFERED, FILE_ANY_ACCESS)
 
 // Driver version
 #define APPEX_DRIVER_VERSION_MAJOR 0
@@ -164,6 +166,30 @@ typedef struct _APPEX_VMCS_STATE_TEST {
     APPEX_VMCS_STATE_SLOT Slots[APPEX_VMCS_STATE_TEST_MAX_SLOTS];
 } APPEX_VMCS_STATE_TEST;
 typedef APPEX_VMCS_STATE_TEST *PAPPEX_VMCS_STATE_TEST;
+
+#pragma pack(push, 1)
+// Fase 4.5A: Descriptor Table Register (GDTR / IDTR)
+typedef struct _APPEX_DTR {
+    USHORT  Limit;
+    UINT64  Base;
+} APPEX_DTR;
+typedef APPEX_DTR *PAPPEX_DTR;
+#pragma pack(pop)
+
+// Fase 4.5A: CPU table state (retornado por IOCTL_APPEX_GET_CPU_TABLE_STATE)
+typedef struct _APPEX_CPU_TABLE_STATE {
+    APPEX_DTR   Gdtr;
+    APPEX_DTR   Idtr;
+    USHORT      TrSelector;
+    USHORT      Reserved;
+    NTSTATUS    DriverStatus;
+} APPEX_CPU_TABLE_STATE;
+typedef APPEX_CPU_TABLE_STATE *PAPPEX_CPU_TABLE_STATE;
+
+// ASM helpers (implementados em vmx_helpers.asm)
+void AppexAsmReadGdtr(PAPPEX_DTR Dtr);
+void AppexAsmReadIdtr(PAPPEX_DTR Dtr);
+void AppexAsmReadTr(PUSHORT Selector);
 
 #ifdef __cplusplus
 }

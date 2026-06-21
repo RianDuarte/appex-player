@@ -169,6 +169,8 @@ static NTSTATUS AppexGetVmcsControls(APPEX_DEVICE_EXTENSION* DevExt,
                                       PAPPEX_VMCS_CONTROLS Controls);
 static NTSTATUS AppexVmcsStateTest(APPEX_DEVICE_EXTENSION* DevExt,
                                     PAPPEX_VMCS_STATE_TEST Test);
+static NTSTATUS AppexGetCpuTableState(APPEX_DEVICE_EXTENSION* DevExt,
+                                       PAPPEX_CPU_TABLE_STATE Output);
 static VOID     AppexCleanupAllVmx(APPEX_DEVICE_EXTENSION* DevExt);
 
 NTSTATUS DriverEntry(PDRIVER_OBJECT DriverObject, PUNICODE_STRING RegistryPath)
@@ -829,6 +831,31 @@ static NTSTATUS AppexVmcsStateTest(APPEX_DEVICE_EXTENSION* DevExt,
     }
 
     return status;
+}
+
+// ============================================================
+// AppexGetCpuTableState — Fase 4.5A: read GDTR, IDTR, TR via
+// ASM helpers (sgdt / sidt / str). No VMX required.
+// ============================================================
+static NTSTATUS AppexGetCpuTableState(APPEX_DEVICE_EXTENSION* DevExt,
+                                       PAPPEX_CPU_TABLE_STATE Output)
+{
+    UNREFERENCED_PARAMETER(DevExt);
+
+    RtlZeroMemory(Output, sizeof(*Output));
+
+    __try {
+        AppexAsmReadGdtr(&Output->Gdtr);
+        AppexAsmReadIdtr(&Output->Idtr);
+        AppexAsmReadTr(&Output->TrSelector);
+        Output->DriverStatus = STATUS_SUCCESS;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        Output->DriverStatus = STATUS_UNSUCCESSFUL;
+        DbgPrint("APPEX: GET_CPU_TABLE_STATE exception 0x%X\n",
+                 GetExceptionCode());
+    }
+
+    return STATUS_SUCCESS;
 }
 
 // ============================================================
@@ -1624,6 +1651,19 @@ NTSTATUS AppexDeviceControl(PDEVICE_OBJECT DeviceObject, PIRP Irp)
             status = AppexVmcsStateTest(devExt,
                 (PAPPEX_VMCS_STATE_TEST)outputBuffer);
             bytesReturned = sizeof(APPEX_VMCS_STATE_TEST);
+            break;
+        }
+
+        case IOCTL_APPEX_GET_CPU_TABLE_STATE:
+        {
+            if (outputLength < sizeof(APPEX_CPU_TABLE_STATE)) {
+                status = STATUS_BUFFER_TOO_SMALL;
+                break;
+            }
+            RtlZeroMemory(outputBuffer, sizeof(APPEX_CPU_TABLE_STATE));
+            status = AppexGetCpuTableState(devExt,
+                (PAPPEX_CPU_TABLE_STATE)outputBuffer);
+            bytesReturned = sizeof(APPEX_CPU_TABLE_STATE);
             break;
         }
 
