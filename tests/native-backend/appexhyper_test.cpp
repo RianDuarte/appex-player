@@ -11,8 +11,8 @@
 //   7. Second VMXON/OFF cycle
 //   8. VMXOFF without VMXON
 //  9. VMCS LOAD / UNLOAD cycle
-// 10. VMCS safe single-field write/read (VMCS_LINK_PTR = 0xFFFFFFFFFFFFFFFF)
-// 11. Close handle
+//  10. VMCS safe single-field write/read
+// 11. VMCS controls setup (Fase 4.3)
 //
 // Build (MSVC): cl /EHsc appexhyper_test.cpp
 // Build (MinGW): g++ -o appexhyper_test.exe appexhyper_test.cpp -std=c++20 -O2 -m64 -lntdll
@@ -46,8 +46,11 @@ typedef LONG NTSTATUS;
 #define IOCTL_APPEX_VMCS_UNLOAD      CTL_CODE(FILE_DEVICE_UNKNOWN, 0x814, METHOD_BUFFERED, FILE_ANY_ACCESS)
 #define IOCTL_APPEX_GET_VMCS_STATE   CTL_CODE(FILE_DEVICE_UNKNOWN, 0x815, METHOD_BUFFERED, FILE_ANY_ACCESS)
 // Fase 4.2 safe incremental
-#define IOCTL_APPEX_VMCS_WRITE_FIELD  CTL_CODE(FILE_DEVICE_UNKNOWN, 0x818, METHOD_BUFFERED, FILE_ANY_ACCESS)
-#define IOCTL_APPEX_VMCS_READ_FIELD   CTL_CODE(FILE_DEVICE_UNKNOWN, 0x819, METHOD_BUFFERED, FILE_ANY_ACCESS)
+#define IOCTL_APPEX_VMCS_WRITE_FIELD      CTL_CODE(FILE_DEVICE_UNKNOWN, 0x818, METHOD_BUFFERED, FILE_ANY_ACCESS)
+#define IOCTL_APPEX_VMCS_READ_FIELD       CTL_CODE(FILE_DEVICE_UNKNOWN, 0x819, METHOD_BUFFERED, FILE_ANY_ACCESS)
+// Fase 4.3: VMCS controls setup
+#define IOCTL_APPEX_VMCS_SETUP_CONTROLS   CTL_CODE(FILE_DEVICE_UNKNOWN, 0x81A, METHOD_BUFFERED, FILE_ANY_ACCESS)
+#define IOCTL_APPEX_GET_VMCS_CONTROLS     CTL_CODE(FILE_DEVICE_UNKNOWN, 0x81B, METHOD_BUFFERED, FILE_ANY_ACCESS)
 
 // VMCS field encoding for VMCS_GUEST_VMCS_LINK_PTR
 #define VMCS_LINK_POINTER             0x2800ULL
@@ -128,6 +131,18 @@ typedef struct _APPEX_VMCS_FIELD_RW {
     LONG    Status;  // NTSTATUS
     UINT32  VmInstructionError;
 } APPEX_VMCS_FIELD_RW;
+
+typedef struct _APPEX_VMCS_CONTROLS {
+    UINT64  PinBasedCtls;
+    UINT64  CpuBasedCtls;
+    UINT64  CpuBasedCtls2;
+    UINT64  ExitCtls;
+    UINT64  EntryCtls;
+    UINT64  LinkPointer;
+    LONG    Status;
+    UINT32  VmInstructionError;
+    UINT32  Reserved;
+} APPEX_VMCS_CONTROLS;
 
 static int g_tests = 0;
 static int g_passed = 0;
@@ -853,11 +868,116 @@ int main() {
     printf("\n");
 
     // ============================================================
-    // Test 11: Close driver
+    // Test 11: VMCS Controls Setup (Fase 4.3)
+    // Writes all VMCS control fields with safe adjusted values,
+    // reads back, and validates via SETUP_CONTROLS + GET_CONTROLS.
     // ============================================================
-    printf("[11] Closing driver handle...\n");
-    BOOL closeOk = CloseHandle(hDriver);
-    TEST("Handle closed", closeOk);
+    printf("[11] VMCS controls setup...\n\n");
+
+    ForceCleanup(hDriver);
+
+    // 11.1: VMXON + VMCS_LOAD
+    {
+        NTSTATUS result;
+        DWORD bytesRet = 0;
+        DeviceIoControl(hDriver, IOCTL_APPEX_VMXON,
+            NULL, 0, &result, sizeof(result), &bytesRet, NULL);
+        TEST("VMXON for controls test", result == STATUS_SUCCESS);
+    }
+    {
+        NTSTATUS result;
+        DWORD bytesRet = 0;
+        DeviceIoControl(hDriver, IOCTL_APPEX_VMCS_LOAD,
+            NULL, 0, &result, sizeof(result), &bytesRet, NULL);
+        TEST("VMCS_LOAD for controls test", result == STATUS_SUCCESS);
+    }
+
+    // 11.2: SETUP_CONTROLS — write all control fields, readback validate
+    {
+        APPEX_VMCS_CONTROLS ctls = {};
+        DWORD bytesRet = 0;
+
+        // Desired values: request near-minimal controls
+        ctls.PinBasedCtls = 0;                   // pin-based: none
+        ctls.CpuBasedCtls = 0;                   // primary: none (no secondary yet)
+        ctls.CpuBasedCtls2 = 0;                  // secondary: none
+        ctls.ExitCtls = 0;                       // exit: none (host state minimal)
+        ctls.EntryCtls = 0;                      // entry: none
+        ctls.LinkPointer = 0xFFFFFFFFFFFFFFFFULL; // no-shadow VMCS
+
+        BOOL setupOk = DeviceIoControl(hDriver, IOCTL_APPEX_VMCS_SETUP_CONTROLS,
+            &ctls, sizeof(ctls),
+            &ctls, sizeof(ctls),
+            &bytesRet, NULL);
+        TEST("VMCS_SETUP_CONTROLS DeviceIoControl", setupOk);
+        if (setupOk) {
+            printf("      Status=0x%08lX InstrErr=%u\n",
+                   ctls.Status, ctls.VmInstructionError);
+            printf("      PinBasedCtls  =0x%016llX\n", ctls.PinBasedCtls);
+            printf("      CpuBasedCtls  =0x%016llX\n", ctls.CpuBasedCtls);
+            printf("      CpuBasedCtls2 =0x%016llX\n", ctls.CpuBasedCtls2);
+            printf("      ExitCtls      =0x%016llX\n", ctls.ExitCtls);
+            printf("      EntryCtls     =0x%016llX\n", ctls.EntryCtls);
+            printf("      LinkPointer   =0x%016llX\n", ctls.LinkPointer);
+            TEST("VMCS_SETUP_CONTROLS STATUS_SUCCESS", ctls.Status == 0);
+            TEST("VMCS_SETUP_CONTROLS no instr error", ctls.VmInstructionError == 0);
+            TEST("PinBasedCtls readback match", ctls.PinBasedCtls == 0);
+            TEST("CpuBasedCtls readback match", ctls.CpuBasedCtls == 0);
+            TEST("LinkPointer == 0xFFFFFFFFFFFFFFFF",
+                 ctls.LinkPointer == 0xFFFFFFFFFFFFFFFFULL);
+        }
+    }
+
+    // 11.3: GET_CONTROLS — read current values
+    {
+        APPEX_VMCS_CONTROLS ctls = {};
+        DWORD bytesRet = 0;
+
+        BOOL getOk = DeviceIoControl(hDriver, IOCTL_APPEX_GET_VMCS_CONTROLS,
+            NULL, 0,
+            &ctls, sizeof(ctls),
+            &bytesRet, NULL);
+        TEST("VMCS_GET_CONTROLS DeviceIoControl", getOk);
+        if (getOk) {
+            printf("      Status=0x%08lX InstrErr=%u\n",
+                   ctls.Status, ctls.VmInstructionError);
+            printf("      PinBasedCtls  =0x%016llX\n", ctls.PinBasedCtls);
+            printf("      CpuBasedCtls  =0x%016llX\n", ctls.CpuBasedCtls);
+            printf("      CpuBasedCtls2 =0x%016llX\n", ctls.CpuBasedCtls2);
+            printf("      ExitCtls      =0x%016llX\n", ctls.ExitCtls);
+            printf("      EntryCtls     =0x%016llX\n", ctls.EntryCtls);
+            printf("      LinkPointer   =0x%016llX\n", ctls.LinkPointer);
+            TEST("VMCS_GET_CONTROLS STATUS_SUCCESS", ctls.Status == 0);
+            TEST("VMCS_GET_CONTROLS LinkPointer",
+                 ctls.LinkPointer == 0xFFFFFFFFFFFFFFFFULL);
+        }
+    }
+
+    // 11.4: VMCS_UNLOAD + VMXOFF
+    {
+        NTSTATUS result;
+        DWORD bytesRet = 0;
+        DeviceIoControl(hDriver, IOCTL_APPEX_VMCS_UNLOAD,
+            NULL, 0, &result, sizeof(result), &bytesRet, NULL);
+        TEST("VMCS_UNLOAD after controls test", result == STATUS_SUCCESS);
+    }
+    {
+        NTSTATUS result;
+        DWORD bytesRet = 0;
+        DeviceIoControl(hDriver, IOCTL_APPEX_VMXOFF,
+            NULL, 0, &result, sizeof(result), &bytesRet, NULL);
+        TEST("VMXOFF after controls test", result == STATUS_SUCCESS);
+    }
+
+    printf("\n");
+
+    // ============================================================
+    // Close driver handle
+    // ============================================================
+    printf("---\n");
+    printf("Closing driver handle...\n");
+    CloseHandle(hDriver);
+    printf("Handle closed.\n");
     printf("\n");
 
     // ============================================================
