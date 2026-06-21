@@ -17,6 +17,7 @@
 // 13. CPU table state — GDTR/IDTR/TR via ASM helpers (Fase 4.5A)
 // 14. Host stack allocation — pool nao paginavel (Fase 4.5B)
 // 15. Real Host/Guest State setup — valores reais da CPU (Fase 4.5C)
+// 16. Guest HLT code + stack regions (Fase 4.5D)
 //
 // Build (MSVC): cl /EHsc appexhyper_test.cpp
 // Build (MinGW): g++ -o appexhyper_test.exe appexhyper_test.cpp -std=c++20 -O2 -m64 -lntdll
@@ -66,6 +67,10 @@ typedef LONG NTSTATUS;
 // Fase 4.5C: Real Host/Guest State
 #define IOCTL_APPEX_SETUP_REAL_STATE      CTL_CODE(FILE_DEVICE_UNKNOWN, 0x823, METHOD_BUFFERED, FILE_ANY_ACCESS)
 #define IOCTL_APPEX_GET_REAL_STATE        CTL_CODE(FILE_DEVICE_UNKNOWN, 0x824, METHOD_BUFFERED, FILE_ANY_ACCESS)
+// Fase 4.5D: Guest HLT code + stack regions
+#define IOCTL_APPEX_ALLOC_GUEST_REGIONS   CTL_CODE(FILE_DEVICE_UNKNOWN, 0x825, METHOD_BUFFERED, FILE_ANY_ACCESS)
+#define IOCTL_APPEX_FREE_GUEST_REGIONS    CTL_CODE(FILE_DEVICE_UNKNOWN, 0x826, METHOD_BUFFERED, FILE_ANY_ACCESS)
+#define IOCTL_APPEX_GET_GUEST_REGIONS     CTL_CODE(FILE_DEVICE_UNKNOWN, 0x827, METHOD_BUFFERED, FILE_ANY_ACCESS)
 
 // VMCS field encoding for VMCS_GUEST_VMCS_LINK_PTR
 #define VMCS_LINK_POINTER             0x2800ULL
@@ -218,6 +223,16 @@ typedef struct _APPEX_HOST_STACK_STATE {
     UINT32  StackSize;
     LONG    Status;
 } APPEX_HOST_STACK_STATE;
+
+typedef struct _APPEX_GUEST_REGION_STATE {
+    UINT64  GuestCodeBase;
+    UINT64  GuestCodeRip;
+    UINT64  GuestStackBase;
+    UINT64  GuestStackTop;
+    UINT32  CodeSize;
+    UINT32  StackSize;
+    LONG    Status;
+} APPEX_GUEST_REGION_STATE;
 
 static int g_tests = 0;
 static int g_passed = 0;
@@ -1326,7 +1341,7 @@ int main() {
 
     ForceCleanup(hDriver);
 
-    // 15.1: VMXON + VMCS_LOAD + SETUP_CONTROLS + ALLOC_HOST_STACK
+    // 15.1: VMXON + VMCS_LOAD + SETUP_CONTROLS + ALLOC_HOST_STACK + ALLOC_GUEST_REGIONS
     {
         NTSTATUS result;
         DWORD bytesRet = 0;
@@ -1362,6 +1377,13 @@ int main() {
         DeviceIoControl(hDriver, IOCTL_APPEX_ALLOC_HOST_STACK,
             NULL, 0, &hs, sizeof(hs), &bytesRet, NULL);
         TEST("ALLOC_HOST_STACK for real state test", hs.Status == 0);
+    }
+    {
+        APPEX_GUEST_REGION_STATE gr = {};
+        DWORD bytesRet = 0;
+        DeviceIoControl(hDriver, IOCTL_APPEX_ALLOC_GUEST_REGIONS,
+            NULL, 0, &gr, sizeof(gr), &bytesRet, NULL);
+        TEST("ALLOC_GUEST_REGIONS for real state test", gr.Status == 0);
     }
 
     // 15.2: SETUP_REAL_STATE
@@ -1410,8 +1432,8 @@ int main() {
             TEST("Guest CR3 != 0", info.GuestCr3 != 0);
             TEST("Guest CR4 != 0", info.GuestCr4 != 0);
             TEST("Guest RFLAGS == 0x2", info.GuestRflags == 0x2);
-            TEST("Guest RIP == 0x1000", info.GuestRip == 0x1000);
-            TEST("Guest RSP == 0x2000", info.GuestRsp == 0x2000);
+            TEST("Guest RIP real != 0", info.GuestRip != 0);
+            TEST("Guest RSP real != 0", info.GuestRsp != 0);
         }
     }
 
@@ -1435,7 +1457,7 @@ int main() {
                    info.GuestCr0, info.GuestRip, info.GuestRflags);
             TEST("GET_REAL_STATE DriverStatus success", info.DriverStatus == 0);
             TEST("GET_REAL_STATE Host CR3 matches", info.HostCr3 != 0);
-            TEST("GET_REAL_STATE Guest RIP == 0x1000", info.GuestRip == 0x1000);
+            TEST("GET_REAL_STATE Guest RIP != 0", info.GuestRip != 0);
             TEST("GET_REAL_STATE Guest RFLAGS == 0x2", info.GuestRflags == 0x2);
         }
     }
@@ -1458,6 +1480,160 @@ int main() {
     {
         DeviceIoControl(hDriver, IOCTL_APPEX_FREE_HOST_STACK,
             NULL, 0, NULL, 0, NULL, NULL);
+        DeviceIoControl(hDriver, IOCTL_APPEX_FREE_GUEST_REGIONS,
+            NULL, 0, NULL, 0, NULL, NULL);
+    }
+
+    printf("\n");
+
+    // ============================================================
+    // Test 16: Guest HLT code + Stack regions (Fase 4.5D)
+    // Aloca code + stack em pool nao paginavel, valida enderecos,
+    // usa no SETUP_REAL_STATE. Sem VMLAUNCH.
+    // ============================================================
+    printf("[16] Guest HLT code and stack regions...\n\n");
+
+    // 16.1: GET antes de alocar (sem VMX)
+    {
+        APPEX_GUEST_REGION_STATE gr = {};
+        DWORD bytesRet = 0;
+        BOOL getOk = DeviceIoControl(hDriver, IOCTL_APPEX_GET_GUEST_REGIONS,
+            NULL, 0, &gr, sizeof(gr), &bytesRet, NULL);
+        TEST("GET_GUEST_REGIONS (before alloc)", getOk);
+        if (getOk) {
+            TEST("GuestCodeBase == 0 before alloc", gr.GuestCodeBase == 0);
+        }
+    }
+
+    // 16.2: VMXON + VMCS_LOAD + SETUP_CONTROLS + ALLOC_HOST_STACK + ALLOC_GUEST_REGIONS
+    ForceCleanup(hDriver);
+    {
+        NTSTATUS result;
+        DWORD bytesRet = 0;
+        DeviceIoControl(hDriver, IOCTL_APPEX_VMXON,
+            NULL, 0, &result, sizeof(result), &bytesRet, NULL);
+        TEST("VMXON for guest regions test", result == STATUS_SUCCESS);
+    }
+    {
+        NTSTATUS result;
+        DWORD bytesRet = 0;
+        DeviceIoControl(hDriver, IOCTL_APPEX_VMCS_LOAD,
+            NULL, 0, &result, sizeof(result), &bytesRet, NULL);
+        TEST("VMCS_LOAD for guest regions test", result == STATUS_SUCCESS);
+    }
+    {
+        APPEX_VMCS_CONTROLS ctls = {};
+        DWORD bytesRet = 0;
+        ctls.PinBasedCtls = 0;
+        ctls.CpuBasedCtls = 0;
+        ctls.CpuBasedCtls2 = 0;
+        ctls.ExitCtls = 0;
+        ctls.EntryCtls = 0;
+        ctls.LinkPointer = 0xFFFFFFFFFFFFFFFFULL;
+        DeviceIoControl(hDriver, IOCTL_APPEX_VMCS_SETUP_CONTROLS,
+            &ctls, sizeof(ctls),
+            &ctls, sizeof(ctls),
+            &bytesRet, NULL);
+        TEST("SETUP_CONTROLS for guest regions test", ctls.Status == 0);
+    }
+    {
+        APPEX_HOST_STACK_STATE hs = {};
+        DWORD bytesRet = 0;
+        DeviceIoControl(hDriver, IOCTL_APPEX_ALLOC_HOST_STACK,
+            NULL, 0, &hs, sizeof(hs), &bytesRet, NULL);
+        TEST("ALLOC_HOST_STACK for guest regions test", hs.Status == 0);
+    }
+    {
+        APPEX_GUEST_REGION_STATE gr = {};
+        DWORD bytesRet = 0;
+        BOOL allocOk = DeviceIoControl(hDriver, IOCTL_APPEX_ALLOC_GUEST_REGIONS,
+            NULL, 0, &gr, sizeof(gr), &bytesRet, NULL);
+        TEST("ALLOC_GUEST_REGIONS DeviceIoControl", allocOk);
+        if (allocOk) {
+            printf("      GuestCodeBase=0x%llX\n", gr.GuestCodeBase);
+            printf("      GuestCodeRip =0x%llX\n", gr.GuestCodeRip);
+            printf("      GuestStackBase=0x%llX\n", gr.GuestStackBase);
+            printf("      GuestStackTop=0x%llX\n", gr.GuestStackTop);
+            printf("      CodeSize=%u StackSize=%u\n", gr.CodeSize, gr.StackSize);
+            printf("      Status=0x%08lX\n", gr.Status);
+            TEST("ALLOC_GUEST_REGIONS STATUS_SUCCESS", gr.Status == 0);
+            TEST("GuestCodeBase != 0", gr.GuestCodeBase != 0);
+            TEST("GuestStackBase != 0", gr.GuestStackBase != 0);
+            TEST("GuestCodeRip == GuestCodeBase", gr.GuestCodeRip == gr.GuestCodeBase);
+            TEST("GuestStackTop > GuestStackBase", gr.GuestStackTop > gr.GuestStackBase);
+            TEST("GuestStackTop 16-byte aligned", (gr.GuestStackTop & 0xF) == 0);
+            TEST("CodeSize >= 4096", gr.CodeSize >= 4096);
+            TEST("StackSize >= 8192", gr.StackSize >= 8192);
+        }
+    }
+
+    // 16.3: SETUP_REAL_STATE com regioes reais
+    {
+        APPEX_REAL_STATE_INFO info = {};
+        DWORD bytesRet = 0;
+        BOOL setupOk = DeviceIoControl(hDriver, IOCTL_APPEX_SETUP_REAL_STATE,
+            NULL, 0, &info, sizeof(info), &bytesRet, NULL);
+        TEST("SETUP_REAL_STATE with guest regions", setupOk);
+        if (setupOk) {
+            printf("      DriverStatus=0x%08lX GuestRIP=0x%llX GuestRSP=0x%llX\n",
+                   info.DriverStatus, info.GuestRip, info.GuestRsp);
+            TEST("SETUP_REAL_STATE DriverStatus success", info.DriverStatus == 0);
+            TEST("SETUP_REAL_STATE GuestRip != 0", info.GuestRip != 0);
+            TEST("SETUP_REAL_STATE GuestRsp != 0", info.GuestRsp != 0);
+        }
+    }
+
+    // 16.4: GET_REAL_STATE — confirmar RIP/RSP reais via VMREAD
+    {
+        APPEX_REAL_STATE_INFO info = {};
+        DWORD bytesRet = 0;
+        BOOL getOk = DeviceIoControl(hDriver, IOCTL_APPEX_GET_REAL_STATE,
+            NULL, 0, &info, sizeof(info), &bytesRet, NULL);
+        TEST("GET_REAL_STATE (with guest regions)", getOk);
+        if (getOk) {
+            printf("      GET_REAL_STATE: GuestRIP=0x%llX GuestRSP=0x%llX RFLAGS=0x%llX\n",
+                   info.GuestRip, info.GuestRsp, info.GuestRflags);
+            TEST("GET_REAL_STATE Guest RIP != 0", info.GuestRip != 0);
+            TEST("GET_REAL_STATE Guest RSP != 0", info.GuestRsp != 0);
+            TEST("GET_REAL_STATE Guest RFLAGS == 0x2", info.GuestRflags == 0x2);
+            TEST("GET_REAL_STATE DriverStatus success", info.DriverStatus == 0);
+        }
+    }
+
+    // 16.5: VMCS_UNLOAD + VMXOFF + FREE
+    {
+        NTSTATUS result;
+        DWORD bytesRet = 0;
+        DeviceIoControl(hDriver, IOCTL_APPEX_VMCS_UNLOAD,
+            NULL, 0, &result, sizeof(result), &bytesRet, NULL);
+        TEST("VMCS_UNLOAD after guest regions test", result == STATUS_SUCCESS);
+    }
+    {
+        NTSTATUS result;
+        DWORD bytesRet = 0;
+        DeviceIoControl(hDriver, IOCTL_APPEX_VMXOFF,
+            NULL, 0, &result, sizeof(result), &bytesRet, NULL);
+        TEST("VMXOFF after guest regions test", result == STATUS_SUCCESS);
+    }
+    {
+        DeviceIoControl(hDriver, IOCTL_APPEX_FREE_HOST_STACK,
+            NULL, 0, NULL, 0, NULL, NULL);
+        DeviceIoControl(hDriver, IOCTL_APPEX_FREE_GUEST_REGIONS,
+            NULL, 0, NULL, 0, NULL, NULL);
+    }
+
+    // 16.6: FREE duplo seguro + GET depois
+    {
+        BOOL freeOk = DeviceIoControl(hDriver, IOCTL_APPEX_FREE_GUEST_REGIONS,
+            NULL, 0, NULL, 0, NULL, NULL);
+        TEST("FREE_GUEST_REGIONS double free safe", freeOk);
+    }
+    {
+        APPEX_GUEST_REGION_STATE gr = {};
+        DWORD bytesRet = 0;
+        DeviceIoControl(hDriver, IOCTL_APPEX_GET_GUEST_REGIONS,
+            NULL, 0, &gr, sizeof(gr), &bytesRet, NULL);
+        TEST("GuestCodeBase == 0 after free", gr.GuestCodeBase == 0);
     }
 
     printf("\n");
