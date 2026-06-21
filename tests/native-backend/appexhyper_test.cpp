@@ -15,6 +15,7 @@
 //  11. VMCS controls setup (Fase 4.3)
 // 12. VMCS Host/Guest state validation — VMWRITE/VMREAD apenas (Fase 4.4A)
 // 13. CPU table state — GDTR/IDTR/TR via ASM helpers (Fase 4.5A)
+// 14. Host stack allocation — pool nao paginavel (Fase 4.5B)
 //
 // Build (MSVC): cl /EHsc appexhyper_test.cpp
 // Build (MinGW): g++ -o appexhyper_test.exe appexhyper_test.cpp -std=c++20 -O2 -m64 -lntdll
@@ -57,6 +58,10 @@ typedef LONG NTSTATUS;
 #define IOCTL_APPEX_VMCS_STATE_TEST       CTL_CODE(FILE_DEVICE_UNKNOWN, 0x81C, METHOD_BUFFERED, FILE_ANY_ACCESS)
 // Fase 4.5A: CPU table state (GDTR/IDTR/TR, sem VMX)
 #define IOCTL_APPEX_GET_CPU_TABLE_STATE   CTL_CODE(FILE_DEVICE_UNKNOWN, 0x81D, METHOD_BUFFERED, FILE_ANY_ACCESS)
+// Fase 4.5B: Host stack dedicada
+#define IOCTL_APPEX_ALLOC_HOST_STACK      CTL_CODE(FILE_DEVICE_UNKNOWN, 0x820, METHOD_BUFFERED, FILE_ANY_ACCESS)
+#define IOCTL_APPEX_FREE_HOST_STACK       CTL_CODE(FILE_DEVICE_UNKNOWN, 0x821, METHOD_BUFFERED, FILE_ANY_ACCESS)
+#define IOCTL_APPEX_GET_HOST_STACK_STATE  CTL_CODE(FILE_DEVICE_UNKNOWN, 0x822, METHOD_BUFFERED, FILE_ANY_ACCESS)
 
 // VMCS field encoding for VMCS_GUEST_VMCS_LINK_PTR
 #define VMCS_LINK_POINTER             0x2800ULL
@@ -183,6 +188,13 @@ typedef struct _APPEX_CPU_TABLE_STATE {
     USHORT      Reserved;
     LONG        DriverStatus;
 } APPEX_CPU_TABLE_STATE;
+
+typedef struct _APPEX_HOST_STACK_STATE {
+    UINT64  StackBase;
+    UINT64  StackTop;
+    UINT32  StackSize;
+    LONG    Status;
+} APPEX_HOST_STACK_STATE;
 
 static int g_tests = 0;
 static int g_passed = 0;
@@ -1195,6 +1207,89 @@ int main() {
             TEST("TR selector non-zero", cpu.TrSelector != 0);
             TEST("DriverStatus success", cpu.DriverStatus == 0);
         }
+    }
+
+    printf("\n");
+
+    // ============================================================
+    // Test 14: Host stack allocation (Fase 4.5B)
+    // Aloca, valida, libera host stack em pool nao paginavel.
+    // Nao requer VMXON nem VMCS.
+    // ============================================================
+    printf("[14] Host stack allocation...\n\n");
+
+    // 14.1: GET antes de alocar (deve retornar zeros)
+    {
+        APPEX_HOST_STACK_STATE hs = {};
+        DWORD bytesRet = 0;
+        BOOL getOk = DeviceIoControl(hDriver, IOCTL_APPEX_GET_HOST_STACK_STATE,
+            NULL, 0, &hs, sizeof(hs), &bytesRet, NULL);
+        TEST("GET_HOST_STACK_STATE (before alloc)", getOk);
+        if (getOk) {
+            TEST("StackBase == 0 before alloc", hs.StackBase == 0);
+            TEST("StackTop == 0 before alloc", hs.StackTop == 0);
+            TEST("StackSize == 0 before alloc", hs.StackSize == 0);
+        }
+    }
+
+    // 14.2: ALLOC
+    {
+        APPEX_HOST_STACK_STATE hs = {};
+        DWORD bytesRet = 0;
+        BOOL allocOk = DeviceIoControl(hDriver, IOCTL_APPEX_ALLOC_HOST_STACK,
+            NULL, 0, &hs, sizeof(hs), &bytesRet, NULL);
+        TEST("ALLOC_HOST_STACK DeviceIoControl", allocOk);
+        if (allocOk) {
+            printf("      StackBase=0x%llX\n", hs.StackBase);
+            printf("      StackTop =0x%llX\n", hs.StackTop);
+            printf("      StackSize=%u\n", hs.StackSize);
+            printf("      Status=0x%08lX\n", hs.Status);
+            TEST("ALLOC_HOST_STACK STATUS_SUCCESS", hs.Status == 0);
+            TEST("StackBase != 0", hs.StackBase != 0);
+            TEST("StackTop != 0", hs.StackTop != 0);
+            TEST("StackSize >= 8192", hs.StackSize >= 8192);
+            TEST("StackTop > StackBase", hs.StackTop > hs.StackBase);
+            TEST("StackTop 16-byte aligned", (hs.StackTop & 0xF) == 0);
+        }
+    }
+
+    // 14.3: GET depois de alocar
+    {
+        APPEX_HOST_STACK_STATE hs = {};
+        DWORD bytesRet = 0;
+        BOOL getOk = DeviceIoControl(hDriver, IOCTL_APPEX_GET_HOST_STACK_STATE,
+            NULL, 0, &hs, sizeof(hs), &bytesRet, NULL);
+        TEST("GET_HOST_STACK_STATE (after alloc)", getOk);
+        if (getOk) {
+            TEST("StackBase != 0 after alloc", hs.StackBase != 0);
+            TEST("StackSize >= 8192 after alloc", hs.StackSize >= 8192);
+        }
+    }
+
+    // 14.4: FREE
+    {
+        BOOL freeOk = DeviceIoControl(hDriver, IOCTL_APPEX_FREE_HOST_STACK,
+            NULL, 0, NULL, 0, NULL, NULL);
+        TEST("FREE_HOST_STACK DeviceIoControl", freeOk);
+    }
+
+    // 14.5: GET depois de liberar
+    {
+        APPEX_HOST_STACK_STATE hs = {};
+        DWORD bytesRet = 0;
+        BOOL getOk = DeviceIoControl(hDriver, IOCTL_APPEX_GET_HOST_STACK_STATE,
+            NULL, 0, &hs, sizeof(hs), &bytesRet, NULL);
+        TEST("GET_HOST_STACK_STATE (after free)", getOk);
+        if (getOk) {
+            TEST("StackBase == 0 after free", hs.StackBase == 0);
+        }
+    }
+
+    // 14.6: FREE duplo deve ser seguro
+    {
+        BOOL freeOk = DeviceIoControl(hDriver, IOCTL_APPEX_FREE_HOST_STACK,
+            NULL, 0, NULL, 0, NULL, NULL);
+        TEST("FREE_HOST_STACK double free safe", freeOk);
     }
 
     printf("\n");

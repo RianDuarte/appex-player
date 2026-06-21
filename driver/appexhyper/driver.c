@@ -137,6 +137,8 @@ typedef struct _APPEX_VMX_PROC_STATE {
     PVOID   VmcsAllocation;  // VMCS allocation (original ptr)
     PVOID   VmcsRegion;      // aligned VMCS region VA
     UINT64  VmcsRegionPa;
+    // Fase 4.5B: host stack
+    PVOID   HostStackAllocation;  // non-paged pool allocation
 } APPEX_VMX_PROC_STATE;
 
 typedef struct _APPEX_DEVICE_EXTENSION {
@@ -171,6 +173,11 @@ static NTSTATUS AppexVmcsStateTest(APPEX_DEVICE_EXTENSION* DevExt,
                                     PAPPEX_VMCS_STATE_TEST Test);
 static NTSTATUS AppexGetCpuTableState(APPEX_DEVICE_EXTENSION* DevExt,
                                        PAPPEX_CPU_TABLE_STATE Output);
+static NTSTATUS AppexAllocHostStack(APPEX_DEVICE_EXTENSION* DevExt,
+                                     PAPPEX_HOST_STACK_STATE Output);
+static NTSTATUS AppexFreeHostStack(APPEX_DEVICE_EXTENSION* DevExt);
+static NTSTATUS AppexGetHostStackState(APPEX_DEVICE_EXTENSION* DevExt,
+                                        PAPPEX_HOST_STACK_STATE Output);
 static VOID     AppexCleanupAllVmx(APPEX_DEVICE_EXTENSION* DevExt);
 
 NTSTATUS DriverEntry(PDRIVER_OBJECT DriverObject, PUNICODE_STRING RegistryPath)
@@ -859,6 +866,104 @@ static NTSTATUS AppexGetCpuTableState(APPEX_DEVICE_EXTENSION* DevExt,
 }
 
 // ============================================================
+// AppexAllocHostStack — Fase 4.5B: allocate 2 pages non-paged
+// for host stack. StackTop = StackBase + size, 16-byte aligned.
+// Stored per-processor in VmxState for cleanup.
+// ============================================================
+#define APPEX_HOST_STACK_PAGE_COUNT 2
+#define APPEX_HOST_STACK_SIZE (PAGE_SIZE * APPEX_HOST_STACK_PAGE_COUNT)
+
+static NTSTATUS AppexAllocHostStack(APPEX_DEVICE_EXTENSION* DevExt,
+                                     PAPPEX_HOST_STACK_STATE Output)
+{
+    ULONG procNum = KeGetCurrentProcessorNumber();
+    PVOID alloc;
+
+    RtlZeroMemory(Output, sizeof(*Output));
+
+    if (procNum >= APPEX_MAX_PROCESSORS) {
+        Output->Status = STATUS_NOT_SUPPORTED;
+        return STATUS_SUCCESS;
+    }
+
+    // Free existing allocation first (safe if NULL)
+    if (DevExt->VmxState[procNum].HostStackAllocation) {
+        ExFreePoolWithTag(DevExt->VmxState[procNum].HostStackAllocation, 'KCAH');
+        DevExt->VmxState[procNum].HostStackAllocation = NULL;
+    }
+
+    alloc = ExAllocatePool2(POOL_FLAG_NON_PAGED, APPEX_HOST_STACK_SIZE, 'KCAH');
+    if (!alloc) {
+        Output->Status = STATUS_INSUFFICIENT_RESOURCES;
+        return STATUS_SUCCESS;
+    }
+
+    DevExt->VmxState[procNum].HostStackAllocation = alloc;
+
+    Output->StackBase = (UINT64)alloc;
+    Output->StackSize = APPEX_HOST_STACK_SIZE;
+    Output->StackTop = ((UINT64)alloc + APPEX_HOST_STACK_SIZE) & ~(UINT64)0xF;
+    Output->Status = STATUS_SUCCESS;
+
+    DbgPrint("APPEX: ALLOC_HOST_STACK Proc %lu, base=%p top=0x%llX size=%u\n",
+             procNum, alloc, Output->StackTop, Output->StackSize);
+    return STATUS_SUCCESS;
+}
+
+// ============================================================
+// AppexFreeHostStack — Free per-processor host stack if allocated.
+// Safe to call multiple times or with NULL.
+// ============================================================
+static NTSTATUS AppexFreeHostStack(APPEX_DEVICE_EXTENSION* DevExt)
+{
+    ULONG procNum = KeGetCurrentProcessorNumber();
+
+    if (procNum >= APPEX_MAX_PROCESSORS) {
+        return STATUS_SUCCESS;
+    }
+
+    if (DevExt->VmxState[procNum].HostStackAllocation) {
+        ExFreePoolWithTag(DevExt->VmxState[procNum].HostStackAllocation, 'KCAH');
+        DevExt->VmxState[procNum].HostStackAllocation = NULL;
+        DbgPrint("APPEX: FREE_HOST_STACK Proc %lu\n", procNum);
+    }
+
+    return STATUS_SUCCESS;
+}
+
+// ============================================================
+// AppexGetHostStackState — Return current host stack state
+// without modifying anything.
+// ============================================================
+static NTSTATUS AppexGetHostStackState(APPEX_DEVICE_EXTENSION* DevExt,
+                                        PAPPEX_HOST_STACK_STATE Output)
+{
+    ULONG procNum = KeGetCurrentProcessorNumber();
+
+    RtlZeroMemory(Output, sizeof(*Output));
+
+    if (procNum >= APPEX_MAX_PROCESSORS) {
+        Output->Status = STATUS_NOT_SUPPORTED;
+        return STATUS_SUCCESS;
+    }
+
+    if (DevExt->VmxState[procNum].HostStackAllocation) {
+        PVOID alloc = DevExt->VmxState[procNum].HostStackAllocation;
+        Output->StackBase = (UINT64)alloc;
+        Output->StackSize = APPEX_HOST_STACK_SIZE;
+        Output->StackTop = ((UINT64)alloc + APPEX_HOST_STACK_SIZE) & ~(UINT64)0xF;
+        Output->Status = STATUS_SUCCESS;
+    } else {
+        Output->StackBase = 0;
+        Output->StackTop = 0;
+        Output->StackSize = 0;
+        Output->Status = STATUS_SUCCESS;
+    }
+
+    return STATUS_SUCCESS;
+}
+
+// ============================================================
 // AppexAllocateVmcsRegion — Allocate and prepare a VMCS region
 // ============================================================
 static NTSTATUS AppexAllocateVmcsRegion(APPEX_DEVICE_EXTENSION* DevExt,
@@ -1349,9 +1454,21 @@ static VOID AppexCleanupAllVmx(APPEX_DEVICE_EXTENSION* DevExt)
             }
         }
 
+        // Step 4: Free host stack (always, independent of VMX)
+        {
+            PVOID hsAlloc = NULL;
+            KeAcquireSpinLock(&DevExt->VmxLock, &oldIrql);
+            hsAlloc = DevExt->VmxState[i].HostStackAllocation;
+            DevExt->VmxState[i].HostStackAllocation = NULL;
+            KeReleaseSpinLock(&DevExt->VmxLock, oldIrql);
+            if (hsAlloc) {
+                ExFreePoolWithTag(hsAlloc, 'KCAH');
+            }
+        }
+
         KeRevertToUserAffinityThreadEx(prevAff);
 
-        // Step 4: Free VMXON memory (only if VMXOFF succeeded)
+        // Step 5: Free VMXON memory (only if VMXOFF succeeded)
         if (haveVmxon && vmxoffOk && vmxonAlloc) {
             ExFreePoolWithTag(vmxonAlloc, 'XMVX');
         }
@@ -1664,6 +1781,39 @@ NTSTATUS AppexDeviceControl(PDEVICE_OBJECT DeviceObject, PIRP Irp)
             status = AppexGetCpuTableState(devExt,
                 (PAPPEX_CPU_TABLE_STATE)outputBuffer);
             bytesReturned = sizeof(APPEX_CPU_TABLE_STATE);
+            break;
+        }
+
+        case IOCTL_APPEX_ALLOC_HOST_STACK:
+        {
+            if (outputLength < sizeof(APPEX_HOST_STACK_STATE)) {
+                status = STATUS_BUFFER_TOO_SMALL;
+                break;
+            }
+            RtlZeroMemory(outputBuffer, sizeof(APPEX_HOST_STACK_STATE));
+            status = AppexAllocHostStack(devExt,
+                (PAPPEX_HOST_STACK_STATE)outputBuffer);
+            bytesReturned = sizeof(APPEX_HOST_STACK_STATE);
+            break;
+        }
+
+        case IOCTL_APPEX_FREE_HOST_STACK:
+        {
+            status = AppexFreeHostStack(devExt);
+            bytesReturned = 0;
+            break;
+        }
+
+        case IOCTL_APPEX_GET_HOST_STACK_STATE:
+        {
+            if (outputLength < sizeof(APPEX_HOST_STACK_STATE)) {
+                status = STATUS_BUFFER_TOO_SMALL;
+                break;
+            }
+            RtlZeroMemory(outputBuffer, sizeof(APPEX_HOST_STACK_STATE));
+            status = AppexGetHostStackState(devExt,
+                (PAPPEX_HOST_STACK_STATE)outputBuffer);
+            bytesReturned = sizeof(APPEX_HOST_STACK_STATE);
             break;
         }
 
