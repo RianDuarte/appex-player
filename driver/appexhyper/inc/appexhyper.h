@@ -34,6 +34,9 @@ extern "C" {
 #define IOCTL_APPEX_ALLOC_HOST_STACK      CTL_CODE(FILE_DEVICE_UNKNOWN, 0x820, METHOD_BUFFERED, FILE_ANY_ACCESS)
 #define IOCTL_APPEX_FREE_HOST_STACK       CTL_CODE(FILE_DEVICE_UNKNOWN, 0x821, METHOD_BUFFERED, FILE_ANY_ACCESS)
 #define IOCTL_APPEX_GET_HOST_STACK_STATE  CTL_CODE(FILE_DEVICE_UNKNOWN, 0x822, METHOD_BUFFERED, FILE_ANY_ACCESS)
+// Fase 4.5C: Real Host/Guest State (valores reais da CPU, sem VMLAUNCH)
+#define IOCTL_APPEX_SETUP_REAL_STATE      CTL_CODE(FILE_DEVICE_UNKNOWN, 0x823, METHOD_BUFFERED, FILE_ANY_ACCESS)
+#define IOCTL_APPEX_GET_REAL_STATE        CTL_CODE(FILE_DEVICE_UNKNOWN, 0x824, METHOD_BUFFERED, FILE_ANY_ACCESS)
 
 // Driver version
 #define APPEX_DRIVER_VERSION_MAJOR 0
@@ -189,6 +192,45 @@ typedef struct _APPEX_CPU_TABLE_STATE {
     NTSTATUS    DriverStatus;
 } APPEX_CPU_TABLE_STATE;
 typedef APPEX_CPU_TABLE_STATE *PAPPEX_CPU_TABLE_STATE;
+
+// Fase 4.5C: Real Host/Guest State info (escrito e lido do VMCS)
+typedef struct _APPEX_REAL_STATE_INFO {
+    // Host state
+    UINT64  HostCr0;
+    UINT64  HostCr3;
+    UINT64  HostCr4;
+    USHORT  HostCsSelector;
+    USHORT  HostSsSelector;
+    USHORT  HostDsSelector;
+    USHORT  HostEsSelector;
+    USHORT  HostFsSelector;
+    USHORT  HostGsSelector;
+    USHORT  HostTrSelector;
+    UINT64  HostFsBase;
+    UINT64  HostGsBase;
+    UINT64  HostTrBase;
+    UINT64  HostGdtrBase;
+    UINT32  HostGdtrLimit;
+    UINT64  HostIdtrBase;
+    UINT32  HostIdtrLimit;
+    UINT64  HostSysenterCs;
+    UINT64  HostSysenterEsp;
+    UINT64  HostSysenterEip;
+    UINT64  HostRsp;
+    UINT64  HostRip;
+    // Guest state
+    UINT64  GuestCr0;
+    UINT64  GuestCr3;
+    UINT64  GuestCr4;
+    UINT64  GuestRip;
+    UINT64  GuestRsp;
+    UINT64  GuestRflags;
+    // Status
+    NTSTATUS DriverStatus;
+    UINT32  VmInstructionError;
+    UINT32  Reserved;
+} APPEX_REAL_STATE_INFO;
+typedef APPEX_REAL_STATE_INFO *PAPPEX_REAL_STATE_INFO;
 
 // Fase 4.5B: Host stack state
 typedef struct _APPEX_HOST_STACK_STATE {

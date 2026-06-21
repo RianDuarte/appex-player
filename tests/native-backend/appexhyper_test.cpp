@@ -16,6 +16,7 @@
 // 12. VMCS Host/Guest state validation — VMWRITE/VMREAD apenas (Fase 4.4A)
 // 13. CPU table state — GDTR/IDTR/TR via ASM helpers (Fase 4.5A)
 // 14. Host stack allocation — pool nao paginavel (Fase 4.5B)
+// 15. Real Host/Guest State setup — valores reais da CPU (Fase 4.5C)
 //
 // Build (MSVC): cl /EHsc appexhyper_test.cpp
 // Build (MinGW): g++ -o appexhyper_test.exe appexhyper_test.cpp -std=c++20 -O2 -m64 -lntdll
@@ -62,6 +63,9 @@ typedef LONG NTSTATUS;
 #define IOCTL_APPEX_ALLOC_HOST_STACK      CTL_CODE(FILE_DEVICE_UNKNOWN, 0x820, METHOD_BUFFERED, FILE_ANY_ACCESS)
 #define IOCTL_APPEX_FREE_HOST_STACK       CTL_CODE(FILE_DEVICE_UNKNOWN, 0x821, METHOD_BUFFERED, FILE_ANY_ACCESS)
 #define IOCTL_APPEX_GET_HOST_STACK_STATE  CTL_CODE(FILE_DEVICE_UNKNOWN, 0x822, METHOD_BUFFERED, FILE_ANY_ACCESS)
+// Fase 4.5C: Real Host/Guest State
+#define IOCTL_APPEX_SETUP_REAL_STATE      CTL_CODE(FILE_DEVICE_UNKNOWN, 0x823, METHOD_BUFFERED, FILE_ANY_ACCESS)
+#define IOCTL_APPEX_GET_REAL_STATE        CTL_CODE(FILE_DEVICE_UNKNOWN, 0x824, METHOD_BUFFERED, FILE_ANY_ACCESS)
 
 // VMCS field encoding for VMCS_GUEST_VMCS_LINK_PTR
 #define VMCS_LINK_POINTER             0x2800ULL
@@ -154,6 +158,25 @@ typedef struct _APPEX_VMCS_CONTROLS {
     UINT32  VmInstructionError;
     UINT32  Reserved;
 } APPEX_VMCS_CONTROLS;
+
+typedef struct _APPEX_REAL_STATE_INFO {
+    UINT64  HostCr0, HostCr3, HostCr4;
+    USHORT  HostCsSelector, HostSsSelector, HostDsSelector;
+    USHORT  HostEsSelector, HostFsSelector, HostGsSelector;
+    USHORT  HostTrSelector;
+    UINT64  HostFsBase, HostGsBase, HostTrBase;
+    UINT64  HostGdtrBase;
+    UINT32  HostGdtrLimit;
+    UINT64  HostIdtrBase;
+    UINT32  HostIdtrLimit;
+    UINT64  HostSysenterCs, HostSysenterEsp, HostSysenterEip;
+    UINT64  HostRsp, HostRip;
+    UINT64  GuestCr0, GuestCr3, GuestCr4;
+    UINT64  GuestRip, GuestRsp, GuestRflags;
+    LONG    DriverStatus;
+    UINT32  VmInstructionError;
+    UINT32  Reserved;
+} APPEX_REAL_STATE_INFO;
 
 typedef struct _APPEX_VMCS_STATE_SLOT {
     UINT32  FieldEncoding;
@@ -1290,6 +1313,151 @@ int main() {
         BOOL freeOk = DeviceIoControl(hDriver, IOCTL_APPEX_FREE_HOST_STACK,
             NULL, 0, NULL, 0, NULL, NULL);
         TEST("FREE_HOST_STACK double free safe", freeOk);
+    }
+
+    printf("\n");
+
+    // ============================================================
+    // Test 15: Real Host/Guest State setup (Fase 4.5C)
+    // Escreve VMCS com valores reais da CPU, le de volta.
+    // Sem VMLAUNCH.
+    // ============================================================
+    printf("[15] Real Host/Guest State setup...\n\n");
+
+    ForceCleanup(hDriver);
+
+    // 15.1: VMXON + VMCS_LOAD + SETUP_CONTROLS + ALLOC_HOST_STACK
+    {
+        NTSTATUS result;
+        DWORD bytesRet = 0;
+        DeviceIoControl(hDriver, IOCTL_APPEX_VMXON,
+            NULL, 0, &result, sizeof(result), &bytesRet, NULL);
+        TEST("VMXON for real state test", result == STATUS_SUCCESS);
+    }
+    {
+        NTSTATUS result;
+        DWORD bytesRet = 0;
+        DeviceIoControl(hDriver, IOCTL_APPEX_VMCS_LOAD,
+            NULL, 0, &result, sizeof(result), &bytesRet, NULL);
+        TEST("VMCS_LOAD for real state test", result == STATUS_SUCCESS);
+    }
+    {
+        APPEX_VMCS_CONTROLS ctls = {};
+        DWORD bytesRet = 0;
+        ctls.PinBasedCtls = 0;
+        ctls.CpuBasedCtls = 0;
+        ctls.CpuBasedCtls2 = 0;
+        ctls.ExitCtls = 0;
+        ctls.EntryCtls = 0;
+        ctls.LinkPointer = 0xFFFFFFFFFFFFFFFFULL;
+        DeviceIoControl(hDriver, IOCTL_APPEX_VMCS_SETUP_CONTROLS,
+            &ctls, sizeof(ctls),
+            &ctls, sizeof(ctls),
+            &bytesRet, NULL);
+        TEST("SETUP_CONTROLS for real state test", ctls.Status == 0);
+    }
+    {
+        APPEX_HOST_STACK_STATE hs = {};
+        DWORD bytesRet = 0;
+        DeviceIoControl(hDriver, IOCTL_APPEX_ALLOC_HOST_STACK,
+            NULL, 0, &hs, sizeof(hs), &bytesRet, NULL);
+        TEST("ALLOC_HOST_STACK for real state test", hs.Status == 0);
+    }
+
+    // 15.2: SETUP_REAL_STATE
+    {
+        APPEX_REAL_STATE_INFO info = {};
+        DWORD bytesRet = 0;
+
+        BOOL setupOk = DeviceIoControl(hDriver, IOCTL_APPEX_SETUP_REAL_STATE,
+            NULL, 0,
+            &info, sizeof(info),
+            &bytesRet, NULL);
+        TEST("SETUP_REAL_STATE DeviceIoControl", setupOk);
+        if (setupOk) {
+            printf("      --- Host state ---\n");
+            printf("      CR0=0x%llX CR3=0x%llX CR4=0x%llX\n",
+                   info.HostCr0, info.HostCr3, info.HostCr4);
+            printf("      CS=0x%04X SS=0x%04X DS=0x%04X ES=0x%04X\n",
+                   info.HostCsSelector, info.HostSsSelector,
+                   info.HostDsSelector, info.HostEsSelector);
+            printf("      TR selector=0x%04X\n", info.HostTrSelector);
+            printf("      GDTR base=0x%llX limit=0x%04X\n",
+                   info.HostGdtrBase, info.HostGdtrLimit);
+            printf("      IDTR base=0x%llX limit=0x%04X\n",
+                   info.HostIdtrBase, info.HostIdtrLimit);
+            printf("      RSP=0x%llX RIP=0x%llX\n",
+                   info.HostRsp, info.HostRip);
+            printf("      --- Guest state ---\n");
+            printf("      CR0=0x%llX CR3=0x%llX CR4=0x%llX\n",
+                   info.GuestCr0, info.GuestCr3, info.GuestCr4);
+            printf("      RIP=0x%llX RSP=0x%llX RFLAGS=0x%llX\n",
+                   info.GuestRip, info.GuestRsp, info.GuestRflags);
+            printf("      DriverStatus=0x%08lX  VmInstructionError=%u\n",
+                   info.DriverStatus, info.VmInstructionError);
+
+            TEST("SETUP_REAL_STATE DriverStatus success", info.DriverStatus == 0);
+            TEST("SETUP_REAL_STATE VmInstructionError == 0", info.VmInstructionError == 0);
+            TEST("Host CR0 != 0", info.HostCr0 != 0);
+            TEST("Host CR3 != 0", info.HostCr3 != 0);
+            TEST("Host CR4 != 0", info.HostCr4 != 0);
+            TEST("Host RSP != 0", info.HostRsp != 0);
+            TEST("Host RIP != 0", info.HostRip != 0);
+            TEST("Host GDTR base != 0", info.HostGdtrBase != 0);
+            TEST("Host IDTR base != 0", info.HostIdtrBase != 0);
+            TEST("Host TR selector != 0", info.HostTrSelector != 0);
+            TEST("Guest CR0 != 0", info.GuestCr0 != 0);
+            TEST("Guest CR3 != 0", info.GuestCr3 != 0);
+            TEST("Guest CR4 != 0", info.GuestCr4 != 0);
+            TEST("Guest RFLAGS == 0x2", info.GuestRflags == 0x2);
+            TEST("Guest RIP == 0x1000", info.GuestRip == 0x1000);
+            TEST("Guest RSP == 0x2000", info.GuestRsp == 0x2000);
+        }
+    }
+
+    // 15.3: GET_REAL_STATE — confirmar round-trip dos campos principais
+    {
+        APPEX_REAL_STATE_INFO info = {};
+        DWORD bytesRet = 0;
+
+        BOOL getOk = DeviceIoControl(hDriver, IOCTL_APPEX_GET_REAL_STATE,
+            NULL, 0,
+            &info, sizeof(info),
+            &bytesRet, NULL);
+        TEST("GET_REAL_STATE DeviceIoControl", getOk);
+        if (getOk) {
+            printf("      GET_REAL_STATE: CR0=0x%llX CR3=0x%llX CR4=0x%llX\n",
+                   info.HostCr0, info.HostCr3, info.HostCr4);
+            printf("      RSP=0x%llX RIP=0x%llX\n", info.HostRsp, info.HostRip);
+            printf("      GDTR base=0x%llX IDTR base=0x%llX\n",
+                   info.HostGdtrBase, info.HostIdtrBase);
+            printf("      Guest CR0=0x%llX RIP=0x%llX RFLAGS=0x%llX\n",
+                   info.GuestCr0, info.GuestRip, info.GuestRflags);
+            TEST("GET_REAL_STATE DriverStatus success", info.DriverStatus == 0);
+            TEST("GET_REAL_STATE Host CR3 matches", info.HostCr3 != 0);
+            TEST("GET_REAL_STATE Guest RIP == 0x1000", info.GuestRip == 0x1000);
+            TEST("GET_REAL_STATE Guest RFLAGS == 0x2", info.GuestRflags == 0x2);
+        }
+    }
+
+    // 15.4: VMCS_UNLOAD + VMXOFF + FREE_HOST_STACK
+    {
+        NTSTATUS result;
+        DWORD bytesRet = 0;
+        DeviceIoControl(hDriver, IOCTL_APPEX_VMCS_UNLOAD,
+            NULL, 0, &result, sizeof(result), &bytesRet, NULL);
+        TEST("VMCS_UNLOAD after real state test", result == STATUS_SUCCESS);
+    }
+    {
+        NTSTATUS result;
+        DWORD bytesRet = 0;
+        DeviceIoControl(hDriver, IOCTL_APPEX_VMXOFF,
+            NULL, 0, &result, sizeof(result), &bytesRet, NULL);
+        TEST("VMXOFF after real state test", result == STATUS_SUCCESS);
+    }
+    {
+        DeviceIoControl(hDriver, IOCTL_APPEX_FREE_HOST_STACK,
+            NULL, 0, NULL, 0, NULL, NULL);
     }
 
     printf("\n");

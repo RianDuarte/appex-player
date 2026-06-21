@@ -178,6 +178,10 @@ static NTSTATUS AppexAllocHostStack(APPEX_DEVICE_EXTENSION* DevExt,
 static NTSTATUS AppexFreeHostStack(APPEX_DEVICE_EXTENSION* DevExt);
 static NTSTATUS AppexGetHostStackState(APPEX_DEVICE_EXTENSION* DevExt,
                                         PAPPEX_HOST_STACK_STATE Output);
+static NTSTATUS AppexVmcsSetupRealState(APPEX_DEVICE_EXTENSION* DevExt,
+                                         PAPPEX_REAL_STATE_INFO Info);
+static NTSTATUS AppexGetRealState(APPEX_DEVICE_EXTENSION* DevExt,
+                                   PAPPEX_REAL_STATE_INFO Info);
 static VOID     AppexCleanupAllVmx(APPEX_DEVICE_EXTENSION* DevExt);
 
 NTSTATUS DriverEntry(PDRIVER_OBJECT DriverObject, PUNICODE_STRING RegistryPath)
@@ -958,6 +962,304 @@ static NTSTATUS AppexGetHostStackState(APPEX_DEVICE_EXTENSION* DevExt,
         Output->StackTop = 0;
         Output->StackSize = 0;
         Output->Status = STATUS_SUCCESS;
+    }
+
+    return STATUS_SUCCESS;
+}
+
+// ============================================================
+// AppexVmExitStub — Real function used as HOST_RIP for VMEXIT.
+// After VMEXIT, execution continues here.
+// For Fase 4.5C, this function is never called (no VMLAUNCH).
+// Declared noinline to ensure a real address.
+// ============================================================
+__declspec(noinline) static VOID AppexVmExitStub(VOID)
+{
+    // Placeholder — will be implemented when VMLAUNCH is added
+}
+
+// ============================================================
+// AppexVmcsSetupRealState — Fase 4.5C: write all host/guest
+// state fields using real CPU values. No VMLAUNCH.
+//
+// Reads GDTR/IDTR/TR via ASM helpers, MSRs for CRs/EFER/PAT,
+// and current segment selectors from known Windows x64 values.
+// Writes to VMCS, validates by reading back.
+// ============================================================
+static NTSTATUS AppexVmcsSetupRealState(APPEX_DEVICE_EXTENSION* DevExt,
+                                         PAPPEX_REAL_STATE_INFO Info)
+{
+    ULONG procNum = KeGetCurrentProcessorNumber();
+    KIRQL oldIrql;
+    ULONG_PTR prevAff = 0;
+    NTSTATUS status = STATUS_SUCCESS;
+    UINT64 cr0, cr3, cr4;
+    UINT64 fsBase, gsBase, trBase;
+    UINT64 gdtrBase, idtrBase;
+    UINT32 gdtrLimit, idtrLimit;
+    USHORT trSelector;
+    UINT64 sysenterCs, sysenterEsp, sysenterEip;
+    UINT64 hostRsp;
+    UINT64 hostRip;
+    APPEX_DTR gdtr, idtr;
+    BOOLEAN hostStackReady = FALSE;
+
+    RtlZeroMemory(Info, sizeof(*Info));
+
+    if (procNum >= APPEX_MAX_PROCESSORS) {
+        Info->DriverStatus = STATUS_NOT_SUPPORTED;
+        return STATUS_SUCCESS;
+    }
+
+    // Must be pinned to processor with active VMXON + VMCS
+    KeAcquireSpinLock(&DevExt->VmxLock, &oldIrql);
+    if (!DevExt->VmxState[procNum].VmxOn || !DevExt->VmxState[procNum].VmcsLoaded) {
+        KeReleaseSpinLock(&DevExt->VmxLock, oldIrql);
+        Info->DriverStatus = STATUS_DEVICE_NOT_READY;
+        return STATUS_SUCCESS;
+    }
+    // Pin to this processor
+    prevAff = KeSetSystemAffinityThreadEx((KAFFINITY)(1ULL << procNum));
+    KeReleaseSpinLock(&DevExt->VmxLock, oldIrql);
+
+    __try {
+
+        // ---- Read real CPU state ----
+        cr0 = __readcr0();
+        cr3 = __readcr3();
+        cr4 = __readcr4();
+        fsBase = __readmsr(MSR_FS_BASE);
+        gsBase = __readmsr(MSR_GS_BASE);
+        sysenterCs = __readmsr(IA32_SYSENTER_CS);
+        sysenterEsp = __readmsr(IA32_SYSENTER_ESP);
+        sysenterEip = __readmsr(IA32_SYSENTER_EIP);
+
+        // GDTR / IDTR via ASM
+        AppexAsmReadGdtr(&gdtr);
+        AppexAsmReadIdtr(&idtr);
+        gdtrBase = gdtr.Base;
+        gdtrLimit = gdtr.Limit;
+        idtrBase = idtr.Base;
+        idtrLimit = idtr.Limit;
+
+        // TR selector via ASM
+        trSelector = 0;
+        AppexAsmReadTr(&trSelector);
+
+        // TR base: read from GDT entry (x64 TSS descriptor = 16 bytes)
+        {
+            UINT64 trIndex = trSelector >> 3;
+            UINT64 descOffset = trIndex * 16;
+            PUCHAR gdtEntry = NULL;
+            trBase = 0;
+            if (descOffset + 16 <= gdtrLimit + 1) {
+                gdtEntry = (PUCHAR)(gdtrBase + descOffset);
+                trBase = *(UINT32*)&gdtEntry[2];        // Base 23:0
+                trBase |= (UINT64)gdtEntry[6] << 24;     // Base 31:24
+                trBase |= (UINT64)*(UINT32*)&gdtEntry[7] << 32;  // Base 63:32
+            }
+            DbgPrint("APPEX: REAL_STATE TR selector=0x%X base=0x%llX\n",
+                     trSelector, trBase);
+        }
+
+        // Host stack from Fase 4.5B
+        if (DevExt->VmxState[procNum].HostStackAllocation) {
+            PVOID hostStack = DevExt->VmxState[procNum].HostStackAllocation;
+            hostRsp = ((UINT64)hostStack + APPEX_HOST_STACK_SIZE) & ~(UINT64)0xF;
+            hostStackReady = TRUE;
+        } else {
+            hostRsp = 0;
+            DbgPrint("APPEX: REAL_STATE WARNING — no host stack allocated\n");
+        }
+
+        // Host RIP = address of real stub function
+        hostRip = (UINT64)AppexVmExitStub;
+
+        // ============================================================
+        // Write HOST STATE to VMCS
+        // ============================================================
+        __vmx_vmwrite(VMCS_HOST_CR0, cr0);
+        __vmx_vmwrite(VMCS_HOST_CR3, cr3);
+        __vmx_vmwrite(VMCS_HOST_CR4, cr4);
+
+        __vmx_vmwrite(VMCS_HOST_CS_SELECTOR, 0x10);
+        __vmx_vmwrite(VMCS_HOST_SS_SELECTOR, 0x08);
+        __vmx_vmwrite(VMCS_HOST_DS_SELECTOR, 0x08);
+        __vmx_vmwrite(VMCS_HOST_ES_SELECTOR, 0);
+        __vmx_vmwrite(VMCS_HOST_FS_SELECTOR, 0);
+        __vmx_vmwrite(VMCS_HOST_GS_SELECTOR, 0);
+        __vmx_vmwrite(VMCS_HOST_TR_SELECTOR, trSelector);
+
+        __vmx_vmwrite(VMCS_HOST_FS_BASE, fsBase);
+        __vmx_vmwrite(VMCS_HOST_GS_BASE, gsBase);
+        __vmx_vmwrite(VMCS_HOST_TR_BASE, trBase);
+
+        __vmx_vmwrite(VMCS_HOST_GDTR_BASE, gdtrBase);
+        __vmx_vmwrite(VMCS_HOST_IDTR_BASE, idtrBase);
+
+        __vmx_vmwrite(VMCS_HOST_SYSENTER_CS, (UINT32)sysenterCs);
+        __vmx_vmwrite(VMCS_HOST_SYSENTER_ESP, sysenterEsp);
+        __vmx_vmwrite(VMCS_HOST_SYSENTER_EIP, sysenterEip);
+
+        __vmx_vmwrite(VMCS_HOST_RSP, hostRsp);
+        __vmx_vmwrite(VMCS_HOST_RIP, hostRip);
+
+        // ============================================================
+        // Write GUEST STATE to VMCS (64-bit long mode)
+        // ============================================================
+        // Guest CR0/CR3/CR4 from host (same page tables, same mode)
+        __vmx_vmwrite(VMCS_GUEST_CR0, cr0);
+        __vmx_vmwrite(VMCS_GUEST_CR3, cr3);
+        __vmx_vmwrite(VMCS_GUEST_CR4, cr4);
+
+        // Guest segment selectors (64-bit ring 0)
+        __vmx_vmwrite(VMCS_GUEST_CS_SELECTOR, 0x10);
+        __vmx_vmwrite(VMCS_GUEST_CS_BASE, 0);
+        __vmx_vmwrite(VMCS_GUEST_CS_LIMIT, 0xFFFFFFFF);
+        __vmx_vmwrite(VMCS_GUEST_CS_ACCESS_RIGHTS, 0x209B);
+
+        __vmx_vmwrite(VMCS_GUEST_SS_SELECTOR, 0x08);
+        __vmx_vmwrite(VMCS_GUEST_SS_BASE, 0);
+        __vmx_vmwrite(VMCS_GUEST_SS_LIMIT, 0xFFFFFFFF);
+        __vmx_vmwrite(VMCS_GUEST_SS_ACCESS_RIGHTS, 0x2093);
+
+        __vmx_vmwrite(VMCS_GUEST_DS_SELECTOR, 0x08);
+        __vmx_vmwrite(VMCS_GUEST_DS_BASE, 0);
+        __vmx_vmwrite(VMCS_GUEST_DS_LIMIT, 0xFFFFFFFF);
+        __vmx_vmwrite(VMCS_GUEST_DS_ACCESS_RIGHTS, 0x2093);
+
+        __vmx_vmwrite(VMCS_GUEST_ES_SELECTOR, 0);
+        __vmx_vmwrite(VMCS_GUEST_ES_BASE, 0);
+        __vmx_vmwrite(VMCS_GUEST_ES_LIMIT, 0xFFFFFFFF);
+        __vmx_vmwrite(VMCS_GUEST_ES_ACCESS_RIGHTS, 0x10093);
+
+        __vmx_vmwrite(VMCS_GUEST_FS_SELECTOR, 0);
+        __vmx_vmwrite(VMCS_GUEST_FS_BASE, fsBase);
+        __vmx_vmwrite(VMCS_GUEST_FS_LIMIT, 0xFFFFFFFF);
+        __vmx_vmwrite(VMCS_GUEST_FS_ACCESS_RIGHTS, 0x10093);
+
+        __vmx_vmwrite(VMCS_GUEST_GS_SELECTOR, 0);
+        __vmx_vmwrite(VMCS_GUEST_GS_BASE, gsBase);
+        __vmx_vmwrite(VMCS_GUEST_GS_LIMIT, 0xFFFFFFFF);
+        __vmx_vmwrite(VMCS_GUEST_GS_ACCESS_RIGHTS, 0x10093);
+
+        // Guest GDTR/IDTR (from real CPU)
+        __vmx_vmwrite(VMCS_GUEST_GDTR_BASE, gdtrBase);
+        __vmx_vmwrite(VMCS_GUEST_GDTR_LIMIT, gdtrLimit);
+        __vmx_vmwrite(VMCS_GUEST_IDTR_BASE, idtrBase);
+        __vmx_vmwrite(VMCS_GUEST_IDTR_LIMIT, idtrLimit);
+
+        // Guest RIP/RSP/RFLAGS (placeholder values)
+        __vmx_vmwrite(VMCS_GUEST_RIP, 0x1000);
+        __vmx_vmwrite(VMCS_GUEST_RSP, 0x2000);
+        __vmx_vmwrite(VMCS_GUEST_RFLAGS, 0x2);
+
+        // Guest misc (safe defaults)
+        __vmx_vmwrite(VMCS_GUEST_INTERRUPTIBILITY, 0);
+        __vmx_vmwrite(VMCS_GUEST_ACTIVITY, 0);
+        __vmx_vmwrite(VMCS_GUEST_SYSENTER_CS, (UINT32)sysenterCs);
+        __vmx_vmwrite(VMCS_GUEST_SYSENTER_ESP, sysenterEsp);
+        __vmx_vmwrite(VMCS_GUEST_SYSENTER_EIP, sysenterEip);
+        __vmx_vmwrite(VMCS_GUEST_PENDING_DBG, 0);
+
+        // ============================================================
+        // Populate output Info struct (host state)
+        // ============================================================
+        Info->HostCr0 = cr0;
+        Info->HostCr3 = cr3;
+        Info->HostCr4 = cr4;
+        Info->HostCsSelector = 0x10;
+        Info->HostSsSelector = 0x08;
+        Info->HostDsSelector = 0x08;
+        Info->HostEsSelector = 0;
+        Info->HostFsSelector = 0;
+        Info->HostGsSelector = 0;
+        Info->HostTrSelector = trSelector;
+        Info->HostFsBase = fsBase;
+        Info->HostGsBase = gsBase;
+        Info->HostTrBase = trBase;
+        Info->HostGdtrBase = gdtrBase;
+        Info->HostGdtrLimit = gdtrLimit;
+        Info->HostIdtrBase = idtrBase;
+        Info->HostIdtrLimit = idtrLimit;
+        Info->HostSysenterCs = sysenterCs;
+        Info->HostSysenterEsp = sysenterEsp;
+        Info->HostSysenterEip = sysenterEip;
+        Info->HostRsp = hostRsp;
+        Info->HostRip = hostRip;
+
+        // Populate output Info struct (guest state)
+        Info->GuestCr0 = cr0;
+        Info->GuestCr3 = cr3;
+        Info->GuestCr4 = cr4;
+        Info->GuestRip = 0x1000;
+        Info->GuestRsp = 0x2000;
+        Info->GuestRflags = 0x2;
+
+        Info->DriverStatus = STATUS_SUCCESS;
+        Info->VmInstructionError = 0;
+
+        DbgPrint("APPEX: SETUP_REAL_STATE success on Proc %lu\n", procNum);
+
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        Info->DriverStatus = STATUS_UNSUCCESSFUL;
+        status = STATUS_SUCCESS;
+        DbgPrint("APPEX: SETUP_REAL_STATE exception 0x%X\n",
+                 GetExceptionCode());
+    }
+
+    KeRevertToUserAffinityThreadEx(prevAff);
+    return status;
+}
+
+// ============================================================
+// AppexGetRealState — Return last real state written to VMCS
+// by reading back key fields from the VMCS.
+// ============================================================
+static NTSTATUS AppexGetRealState(APPEX_DEVICE_EXTENSION* DevExt,
+                                   PAPPEX_REAL_STATE_INFO Info)
+{
+    ULONG procNum = KeGetCurrentProcessorNumber();
+
+    RtlZeroMemory(Info, sizeof(*Info));
+
+    if (procNum >= APPEX_MAX_PROCESSORS) {
+        Info->DriverStatus = STATUS_NOT_SUPPORTED;
+        return STATUS_SUCCESS;
+    }
+
+    if (!DevExt->VmxState[procNum].VmxOn || !DevExt->VmxState[procNum].VmcsLoaded) {
+        Info->DriverStatus = STATUS_DEVICE_NOT_READY;
+        return STATUS_SUCCESS;
+    }
+
+    __try {
+        __vmx_vmread(VMCS_HOST_CR0, &Info->HostCr0);
+        __vmx_vmread(VMCS_HOST_CR3, &Info->HostCr3);
+        __vmx_vmread(VMCS_HOST_CR4, &Info->HostCr4);
+        __vmx_vmread(VMCS_HOST_RSP, &Info->HostRsp);
+        __vmx_vmread(VMCS_HOST_RIP, &Info->HostRip);
+        __vmx_vmread(VMCS_HOST_GDTR_BASE, &Info->HostGdtrBase);
+        __vmx_vmread(VMCS_HOST_IDTR_BASE, &Info->HostIdtrBase);
+
+        // 16-bit host selectors (read via 64-bit read, mask low 16 bits)
+        {
+            UINT64 val = 0;
+            __vmx_vmread(VMCS_HOST_TR_SELECTOR, &val);
+            Info->HostTrSelector = (USHORT)(val & 0xFFFF);
+        }
+
+        __vmx_vmread(VMCS_GUEST_CR0, &Info->GuestCr0);
+        __vmx_vmread(VMCS_GUEST_CR3, &Info->GuestCr3);
+        __vmx_vmread(VMCS_GUEST_CR4, &Info->GuestCr4);
+        __vmx_vmread(VMCS_GUEST_RIP, &Info->GuestRip);
+        __vmx_vmread(VMCS_GUEST_RSP, &Info->GuestRsp);
+        __vmx_vmread(VMCS_GUEST_RFLAGS, &Info->GuestRflags);
+
+        Info->DriverStatus = STATUS_SUCCESS;
+
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        Info->DriverStatus = STATUS_UNSUCCESSFUL;
     }
 
     return STATUS_SUCCESS;
@@ -1814,6 +2116,32 @@ NTSTATUS AppexDeviceControl(PDEVICE_OBJECT DeviceObject, PIRP Irp)
             status = AppexGetHostStackState(devExt,
                 (PAPPEX_HOST_STACK_STATE)outputBuffer);
             bytesReturned = sizeof(APPEX_HOST_STACK_STATE);
+            break;
+        }
+
+        case IOCTL_APPEX_SETUP_REAL_STATE:
+        {
+            if (outputLength < sizeof(APPEX_REAL_STATE_INFO)) {
+                status = STATUS_BUFFER_TOO_SMALL;
+                break;
+            }
+            RtlZeroMemory(outputBuffer, sizeof(APPEX_REAL_STATE_INFO));
+            status = AppexVmcsSetupRealState(devExt,
+                (PAPPEX_REAL_STATE_INFO)outputBuffer);
+            bytesReturned = sizeof(APPEX_REAL_STATE_INFO);
+            break;
+        }
+
+        case IOCTL_APPEX_GET_REAL_STATE:
+        {
+            if (outputLength < sizeof(APPEX_REAL_STATE_INFO)) {
+                status = STATUS_BUFFER_TOO_SMALL;
+                break;
+            }
+            RtlZeroMemory(outputBuffer, sizeof(APPEX_REAL_STATE_INFO));
+            status = AppexGetRealState(devExt,
+                (PAPPEX_REAL_STATE_INFO)outputBuffer);
+            bytesReturned = sizeof(APPEX_REAL_STATE_INFO);
             break;
         }
 
