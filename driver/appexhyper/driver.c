@@ -28,12 +28,101 @@ NTSTATUS AppexDetectCpuCapabilities(OUT PAPPEX_CPU_CAPABILITIES Caps);
 
 // VMCS field encodings
 #define VMCS_VM_INSTRUCTION_ERROR   0x00004400
+#define VMCS_VM_EXIT_REASON         0x00004402
+#define VMCS_VM_EXIT_INSTRUCTION_LEN 0x00004404
 #define VMCS_PIN_BASED_CTLS         0x00004000
 #define VMCS_CPU_BASED_CTLS         0x00004002
 #define VMCS_CPU_BASED_CTLS2        0x00004004
 #define VMCS_EXIT_CTLS              0x0000400C
 #define VMCS_ENTRY_CTLS             0x00004012
 #define VMCS_GUEST_VMCS_LINK_PTR    0x00002800
+
+// VMCS guest state (16-bit, access=0 = full)
+#define VMCS_GUEST_ES_SELECTOR      0x00000800
+#define VMCS_GUEST_CS_SELECTOR      0x00000802
+#define VMCS_GUEST_SS_SELECTOR      0x00000804
+#define VMCS_GUEST_DS_SELECTOR      0x00000806
+#define VMCS_GUEST_FS_SELECTOR      0x00000808
+#define VMCS_GUEST_GS_SELECTOR      0x0000080A
+#define VMCS_GUEST_LDTR_SELECTOR    0x0000080C
+#define VMCS_GUEST_TR_SELECTOR      0x0000080E
+
+// VMCS host state (16-bit, access=0 = full)
+#define VMCS_HOST_CS_SELECTOR       0x00000C02
+#define VMCS_HOST_SS_SELECTOR       0x00000C04
+#define VMCS_HOST_DS_SELECTOR       0x00000C06
+#define VMCS_HOST_ES_SELECTOR       0x00000C00
+#define VMCS_HOST_FS_SELECTOR       0x00000C08
+#define VMCS_HOST_GS_SELECTOR       0x00000C0A
+#define VMCS_HOST_TR_SELECTOR       0x00000C0C
+
+// VMCS guest state (32-bit: limit, access rights)
+#define VMCS_GUEST_ES_LIMIT         0x00004800
+#define VMCS_GUEST_CS_LIMIT         0x00004802
+#define VMCS_GUEST_SS_LIMIT         0x00004804
+#define VMCS_GUEST_DS_LIMIT         0x00004806
+#define VMCS_GUEST_FS_LIMIT         0x00004808
+#define VMCS_GUEST_GS_LIMIT         0x0000480A
+#define VMCS_GUEST_LDTR_LIMIT       0x0000480C
+#define VMCS_GUEST_TR_LIMIT         0x0000480E
+#define VMCS_GUEST_GDTR_LIMIT       0x00004810
+#define VMCS_GUEST_IDTR_LIMIT       0x00004812
+#define VMCS_GUEST_ES_ACCESS_RIGHTS 0x00004814
+#define VMCS_GUEST_CS_ACCESS_RIGHTS 0x00004816
+#define VMCS_GUEST_SS_ACCESS_RIGHTS 0x00004818
+#define VMCS_GUEST_DS_ACCESS_RIGHTS 0x0000481A
+#define VMCS_GUEST_FS_ACCESS_RIGHTS 0x0000481C
+#define VMCS_GUEST_GS_ACCESS_RIGHTS 0x0000481E
+#define VMCS_GUEST_LDTR_ACCESS_RIGHTS 0x00004820
+#define VMCS_GUEST_TR_ACCESS_RIGHTS 0x00004822
+#define VMCS_GUEST_INTERRUPTIBILITY 0x00004824
+#define VMCS_GUEST_ACTIVITY         0x00004826
+#define VMCS_GUEST_SYSENTER_CS      0x0000482A
+
+// VMCS guest state (64-bit)
+#define VMCS_GUEST_CR0              0x00006800
+#define VMCS_GUEST_CR3              0x00006802
+#define VMCS_GUEST_CR4              0x00006804
+#define VMCS_GUEST_ES_BASE          0x00006806
+#define VMCS_GUEST_CS_BASE          0x00006808
+#define VMCS_GUEST_SS_BASE          0x0000680A
+#define VMCS_GUEST_DS_BASE          0x0000680C
+#define VMCS_GUEST_FS_BASE          0x0000680E
+#define VMCS_GUEST_GS_BASE          0x00006810
+#define VMCS_GUEST_LDTR_BASE        0x00006812
+#define VMCS_GUEST_TR_BASE          0x00006814
+#define VMCS_GUEST_GDTR_BASE        0x00006816
+#define VMCS_GUEST_IDTR_BASE        0x00006818
+#define VMCS_GUEST_RSP              0x0000681C
+#define VMCS_GUEST_RIP              0x0000681E
+#define VMCS_GUEST_RFLAGS           0x00006820
+#define VMCS_GUEST_PENDING_DBG      0x00006822
+#define VMCS_GUEST_SYSENTER_ESP     0x00006824
+#define VMCS_GUEST_SYSENTER_EIP     0x00006826
+
+// VMCS host state (64-bit)
+#define VMCS_HOST_CR0               0x00006C00
+#define VMCS_HOST_CR3               0x00006C02
+#define VMCS_HOST_CR4               0x00006C04
+#define VMCS_HOST_FS_BASE           0x00006C06
+#define VMCS_HOST_GS_BASE           0x00006C08
+#define VMCS_HOST_TR_BASE           0x00006C0A
+#define VMCS_HOST_GDTR_BASE         0x00006C0C
+#define VMCS_HOST_IDTR_BASE         0x00006C0E
+#define VMCS_HOST_SYSENTER_ESP      0x00006C10
+#define VMCS_HOST_SYSENTER_EIP      0x00006C12
+#define VMCS_HOST_RSP               0x00006C14
+#define VMCS_HOST_RIP               0x00006C16
+
+// VMCS host state (32-bit)
+#define VMCS_HOST_SYSENTER_CS       0x00004C00
+
+// Additional MSRs
+#define IA32_SYSENTER_CS            0x00000174
+#define IA32_SYSENTER_ESP           0x00000175
+#define IA32_SYSENTER_EIP           0x00000176
+#define IA32_EFER                   0xC0000080
+#define IA32_PAT                    0x00000277
 
 typedef struct _APPEX_VMX_PROC_STATE {
     BOOLEAN VmxOn;
@@ -78,6 +167,8 @@ static NTSTATUS AppexVmcsSetupControls(APPEX_DEVICE_EXTENSION* DevExt,
                                         PAPPEX_VMCS_CONTROLS Controls);
 static NTSTATUS AppexGetVmcsControls(APPEX_DEVICE_EXTENSION* DevExt,
                                       PAPPEX_VMCS_CONTROLS Controls);
+static NTSTATUS AppexVmcsStateTest(APPEX_DEVICE_EXTENSION* DevExt,
+                                    PAPPEX_VMCS_STATE_TEST Test);
 static VOID     AppexCleanupAllVmx(APPEX_DEVICE_EXTENSION* DevExt);
 
 NTSTATUS DriverEntry(PDRIVER_OBJECT DriverObject, PUNICODE_STRING RegistryPath)
@@ -660,6 +751,87 @@ static NTSTATUS AppexGetVmcsControls(APPEX_DEVICE_EXTENSION* DevExt,
 }
 
 // ============================================================
+// AppexVmcsStateTest — Fase 4.4A: validate VMCS Host/Guest state
+// fields using only VMWRITE + VMREAD (no VMLAUNCH).
+//
+// For each slot: VMWRITE(FieldEncoding, WriteValue),
+// VMREAD(FieldEncoding) → ReadbackValue, compare.
+// If mismatch, Status=UNSUCCESSFUL.
+//
+// Safe because VMCS is loaded but no VM entry is attempted.
+// ============================================================
+static NTSTATUS AppexVmcsStateTest(APPEX_DEVICE_EXTENSION* DevExt,
+                                    PAPPEX_VMCS_STATE_TEST Test)
+{
+    ULONG procNum = KeGetCurrentProcessorNumber();
+    NTSTATUS status = STATUS_SUCCESS;
+
+    if (procNum >= APPEX_MAX_PROCESSORS) {
+        Test->DriverStatus = STATUS_NOT_SUPPORTED;
+        return STATUS_SUCCESS;
+    }
+    if (!DevExt->VmxState[procNum].VmxOn) {
+        Test->DriverStatus = STATUS_DEVICE_NOT_READY;
+        return STATUS_SUCCESS;
+    }
+    if (!DevExt->VmxState[procNum].VmcsLoaded) {
+        Test->DriverStatus = STATUS_NOT_FOUND;
+        return STATUS_SUCCESS;
+    }
+
+    Test->DriverStatus = STATUS_SUCCESS;
+    Test->VmInstructionError = 0;
+
+    for (ULONG i = 0; i < Test->SlotCount && i < APPEX_VMCS_STATE_TEST_MAX_SLOTS; i++) {
+        PAPPEX_VMCS_STATE_SLOT slot = &Test->Slots[i];
+        UINT32 fieldEnc = slot->FieldEncoding;
+        UINT64 writeVal = slot->WriteValue;
+        UINT64 readVal = 0;
+        unsigned char st;
+
+        slot->ReadbackValue = 0;
+        slot->Status = STATUS_SUCCESS;
+        slot->VmInstructionError = 0;
+
+        // VMWRITE
+        st = __vmx_vmwrite(fieldEnc, writeVal);
+        if (st != 0) {
+            UINT64 err = 0;
+            __vmx_vmread(VMCS_VM_INSTRUCTION_ERROR, &err);
+            slot->VmInstructionError = (UINT32)err;
+            slot->Status = STATUS_UNSUCCESSFUL;
+            DbgPrint("APPEX: VMCS_STATE_TEST[%u] VMWRITE field=0x%04X val=0x%llX failed, err=%llu\n",
+                     i, fieldEnc, writeVal, err);
+            Test->VmInstructionError = slot->VmInstructionError;
+            continue;
+        }
+
+        // VMREAD verify
+        st = __vmx_vmread(fieldEnc, &readVal);
+        if (st != 0) {
+            UINT64 err = 0;
+            __vmx_vmread(VMCS_VM_INSTRUCTION_ERROR, &err);
+            slot->VmInstructionError = (UINT32)err;
+            slot->Status = STATUS_UNSUCCESSFUL;
+            DbgPrint("APPEX: VMCS_STATE_TEST[%u] VMREAD field=0x%04X failed, err=%llu\n",
+                     i, fieldEnc, err);
+            Test->VmInstructionError = slot->VmInstructionError;
+            continue;
+        }
+
+        slot->ReadbackValue = readVal;
+
+        if (readVal != writeVal) {
+            slot->Status = STATUS_UNSUCCESSFUL;
+            DbgPrint("APPEX: VMCS_STATE_TEST[%u] mismatch: field=0x%04X wrote 0x%llX read 0x%llX\n",
+                     i, fieldEnc, writeVal, readVal);
+        }
+    }
+
+    return status;
+}
+
+// ============================================================
 // AppexAllocateVmcsRegion — Allocate and prepare a VMCS region
 // ============================================================
 static NTSTATUS AppexAllocateVmcsRegion(APPEX_DEVICE_EXTENSION* DevExt,
@@ -946,109 +1118,140 @@ static NTSTATUS AppexGetVmcsState(APPEX_DEVICE_EXTENSION* DevExt,
 
 // ============================================================
 // AppexVmcsWriteField — Safe single-field VMWRITE + VMREAD verify
-// Does NOT write host state, guest state, or execute VMLAUNCH.
-// Writes 1 field, reads back, stores in Readback.
+// Scans all processors for VmxOn+VmcsLoaded, binds affinity,
+// executes VMWRITE + VMREAD, restores affinity.
 // ============================================================
 static NTSTATUS AppexVmcsWriteField(APPEX_DEVICE_EXTENSION* DevExt,
                                      PAPPEX_VMCS_FIELD_RW Access)
 {
-    ULONG procNum = KeGetCurrentProcessorNumber();
+    KIRQL oldIrql;
+    ULONG targetProc = APPEX_MAX_PROCESSORS;
+    ULONG_PTR prevAff = 0;
     unsigned char st;
-
-    if (procNum >= APPEX_MAX_PROCESSORS) {
-        Access->Status = STATUS_NOT_SUPPORTED;
-        return STATUS_SUCCESS;
-    }
-
-    if (!DevExt->VmxState[procNum].VmxOn) {
-        Access->Status = STATUS_DEVICE_NOT_READY;
-        return STATUS_SUCCESS;
-    }
-    if (!DevExt->VmxState[procNum].VmcsLoaded) {
-        Access->Status = STATUS_NOT_FOUND;
-        return STATUS_SUCCESS;
-    }
-
-    DbgPrint("APPEX: VMCS_WRITE_FIELD Proc %lu, Field=0x%llX, Value=0x%llX\n",
-             procNum, Access->Field, Access->Value);
 
     Access->Readback = 0;
     Access->VmInstructionError = 0;
 
-    st = __vmx_vmwrite(Access->Field, Access->Value);
-    if (st != 0) {
-        UINT64 errVal = 0;
-        __vmx_vmread(VMCS_VM_INSTRUCTION_ERROR, &errVal);
-        Access->VmInstructionError = (UINT32)errVal;
-        Access->Status = STATUS_UNSUCCESSFUL;
-        DbgPrint("APPEX: VMWRITE failed, instr_err=%u\n", (UINT32)errVal);
+    // Scan under lock for processor with VMXON + VMCS loaded
+    KeAcquireSpinLock(&DevExt->VmxLock, &oldIrql);
+    for (ULONG i = 0; i < APPEX_MAX_PROCESSORS; i++) {
+        if (DevExt->VmxState[i].VmxOn && DevExt->VmxState[i].VmcsLoaded) {
+            targetProc = i;
+            break;
+        }
+    }
+    if (targetProc >= APPEX_MAX_PROCESSORS) {
+        KeReleaseSpinLock(&DevExt->VmxLock, oldIrql);
+        Access->Status = STATUS_DEVICE_NOT_READY;
         return STATUS_SUCCESS;
     }
+    // Pin while still under lock
+    prevAff = KeSetSystemAffinityThreadEx((KAFFINITY)(1ULL << targetProc));
+    KeReleaseSpinLock(&DevExt->VmxLock, oldIrql);
 
-    st = __vmx_vmread(Access->Field, &Access->Readback);
-    if (st != 0) {
-        UINT64 errVal = 0;
-        __vmx_vmread(VMCS_VM_INSTRUCTION_ERROR, &errVal);
-        Access->VmInstructionError = (UINT32)errVal;
+    DbgPrint("APPEX: VMCS_WRITE_FIELD on Proc %lu, Field=0x%llX, Value=0x%llX\n",
+             targetProc, Access->Field, Access->Value);
+
+    __try {
+        st = __vmx_vmwrite(Access->Field, Access->Value);
+        if (st != 0) {
+            UINT64 errVal = 0;
+            __vmx_vmread(VMCS_VM_INSTRUCTION_ERROR, &errVal);
+            Access->VmInstructionError = (UINT32)errVal;
+            Access->Status = STATUS_UNSUCCESSFUL;
+            DbgPrint("APPEX: VMWRITE failed, instr_err=%u\n", (UINT32)errVal);
+            __leave;
+        }
+
+        st = __vmx_vmread(Access->Field, &Access->Readback);
+        if (st != 0) {
+            UINT64 errVal = 0;
+            __vmx_vmread(VMCS_VM_INSTRUCTION_ERROR, &errVal);
+            Access->VmInstructionError = (UINT32)errVal;
+            Access->Status = STATUS_UNSUCCESSFUL;
+            DbgPrint("APPEX: VMREAD verify failed, instr_err=%u\n", (UINT32)errVal);
+            __leave;
+        }
+
+        if (Access->Readback != Access->Value) {
+            Access->Status = STATUS_UNSUCCESSFUL;
+            DbgPrint("APPEX: VMWRITE verify mismatch: wrote 0x%llX, read 0x%llX\n",
+                     Access->Value, Access->Readback);
+            __leave;
+        }
+
+        Access->Status = STATUS_SUCCESS;
+        DbgPrint("APPEX: VMCS_WRITE_FIELD success on Proc %lu\n", targetProc);
+
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
         Access->Status = STATUS_UNSUCCESSFUL;
-        DbgPrint("APPEX: VMREAD verify failed, instr_err=%u\n", (UINT32)errVal);
-        return STATUS_SUCCESS;
+        DbgPrint("APPEX: VMCS_WRITE_FIELD exception on Proc %lu\n", targetProc);
     }
 
-    if (Access->Readback != Access->Value) {
-        Access->Status = STATUS_UNSUCCESSFUL;
-        DbgPrint("APPEX: VMWRITE verify mismatch: wrote 0x%llX, read 0x%llX\n",
-                 Access->Value, Access->Readback);
-        return STATUS_SUCCESS;
-    }
-
-    Access->Status = STATUS_SUCCESS;
-    DbgPrint("APPEX: VMCS_WRITE_FIELD success on Proc %lu\n", procNum);
+    KeRevertToUserAffinityThreadEx(prevAff);
     return STATUS_SUCCESS;
 }
 
 // ============================================================
 // AppexVmcsReadField — Safe single-field VMREAD
+// Scans for VMXON+VmcsLoaded, binds affinity, reads, restores.
 // Stores result in Readback (not Value).
 // ============================================================
 static NTSTATUS AppexVmcsReadField(APPEX_DEVICE_EXTENSION* DevExt,
                                     PAPPEX_VMCS_FIELD_RW Access)
 {
-    ULONG procNum = KeGetCurrentProcessorNumber();
+    KIRQL oldIrql;
+    ULONG targetProc = APPEX_MAX_PROCESSORS;
+    ULONG_PTR prevAff = 0;
     unsigned char st;
-
-    if (procNum >= APPEX_MAX_PROCESSORS) {
-        Access->Status = STATUS_NOT_SUPPORTED;
-        return STATUS_SUCCESS;
-    }
-
-    if (!DevExt->VmxState[procNum].VmxOn) {
-        Access->Status = STATUS_DEVICE_NOT_READY;
-        return STATUS_SUCCESS;
-    }
-    if (!DevExt->VmxState[procNum].VmcsLoaded) {
-        Access->Status = STATUS_NOT_FOUND;
-        return STATUS_SUCCESS;
-    }
-
-    DbgPrint("APPEX: VMCS_READ_FIELD Proc %lu, Field=0x%llX\n",
-             procNum, Access->Field);
 
     Access->Readback = 0;
     Access->VmInstructionError = 0;
 
-    st = __vmx_vmread(Access->Field, &Access->Readback);
-    if (st != 0) {
-        UINT64 errVal = 0;
-        __vmx_vmread(VMCS_VM_INSTRUCTION_ERROR, &errVal);
-        Access->VmInstructionError = (UINT32)errVal;
+    // Scan under lock for processor with VMXON + VMCS loaded
+    KeAcquireSpinLock(&DevExt->VmxLock, &oldIrql);
+    for (ULONG i = 0; i < APPEX_MAX_PROCESSORS; i++) {
+        if (DevExt->VmxState[i].VmxOn && DevExt->VmxState[i].VmcsLoaded) {
+            targetProc = i;
+            break;
+        }
+    }
+    if (targetProc >= APPEX_MAX_PROCESSORS) {
+        KeReleaseSpinLock(&DevExt->VmxLock, oldIrql);
         Access->Value = 0;
-        Access->Status = STATUS_UNSUCCESSFUL;
+        Access->Status = STATUS_DEVICE_NOT_READY;
         return STATUS_SUCCESS;
     }
+    // Pin while still under lock
+    prevAff = KeSetSystemAffinityThreadEx((KAFFINITY)(1ULL << targetProc));
+    KeReleaseSpinLock(&DevExt->VmxLock, oldIrql);
 
-    Access->Value = Access->Readback;
-    Access->Status = STATUS_SUCCESS;
+    DbgPrint("APPEX: VMCS_READ_FIELD on Proc %lu, Field=0x%llX\n",
+             targetProc, Access->Field);
+
+    __try {
+        st = __vmx_vmread(Access->Field, &Access->Readback);
+        if (st != 0) {
+            UINT64 errVal = 0;
+            __vmx_vmread(VMCS_VM_INSTRUCTION_ERROR, &errVal);
+            Access->VmInstructionError = (UINT32)errVal;
+            Access->Value = 0;
+            Access->Status = STATUS_UNSUCCESSFUL;
+            DbgPrint("APPEX: VMREAD failed, instr_err=%u\n", (UINT32)errVal);
+            __leave;
+        }
+
+        Access->Value = Access->Readback;
+        Access->Status = STATUS_SUCCESS;
+        DbgPrint("APPEX: VMCS_READ_FIELD success on Proc %lu\n", targetProc);
+
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        Access->Value = 0;
+        Access->Status = STATUS_UNSUCCESSFUL;
+        DbgPrint("APPEX: VMCS_READ_FIELD exception on Proc %lu\n", targetProc);
+    }
+
+    KeRevertToUserAffinityThreadEx(prevAff);
     return STATUS_SUCCESS;
 }
 
@@ -1404,6 +1607,23 @@ NTSTATUS AppexDeviceControl(PDEVICE_OBJECT DeviceObject, PIRP Irp)
             status = AppexGetVmcsControls(devExt,
                 (PAPPEX_VMCS_CONTROLS)outputBuffer);
             bytesReturned = sizeof(APPEX_VMCS_CONTROLS);
+            break;
+        }
+
+        case IOCTL_APPEX_VMCS_STATE_TEST:
+        {
+            if (inputLength < sizeof(APPEX_VMCS_STATE_TEST)) {
+                status = STATUS_BUFFER_TOO_SMALL;
+                break;
+            }
+            if (outputLength < sizeof(APPEX_VMCS_STATE_TEST)) {
+                status = STATUS_BUFFER_TOO_SMALL;
+                break;
+            }
+            RtlCopyMemory(outputBuffer, inputBuffer, sizeof(APPEX_VMCS_STATE_TEST));
+            status = AppexVmcsStateTest(devExt,
+                (PAPPEX_VMCS_STATE_TEST)outputBuffer);
+            bytesReturned = sizeof(APPEX_VMCS_STATE_TEST);
             break;
         }
 

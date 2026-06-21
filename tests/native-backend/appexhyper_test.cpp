@@ -12,7 +12,8 @@
 //   8. VMXOFF without VMXON
 //  9. VMCS LOAD / UNLOAD cycle
 //  10. VMCS safe single-field write/read
-// 11. VMCS controls setup (Fase 4.3)
+//  11. VMCS controls setup (Fase 4.3)
+// 12. VMCS Host/Guest state validation — VMWRITE/VMREAD apenas (Fase 4.4A)
 //
 // Build (MSVC): cl /EHsc appexhyper_test.cpp
 // Build (MinGW): g++ -o appexhyper_test.exe appexhyper_test.cpp -std=c++20 -O2 -m64 -lntdll
@@ -51,6 +52,8 @@ typedef LONG NTSTATUS;
 // Fase 4.3: VMCS controls setup
 #define IOCTL_APPEX_VMCS_SETUP_CONTROLS   CTL_CODE(FILE_DEVICE_UNKNOWN, 0x81A, METHOD_BUFFERED, FILE_ANY_ACCESS)
 #define IOCTL_APPEX_GET_VMCS_CONTROLS     CTL_CODE(FILE_DEVICE_UNKNOWN, 0x81B, METHOD_BUFFERED, FILE_ANY_ACCESS)
+// Fase 4.4A: VMCS Host/Guest State validation (VMREAD/VMWRITE apenas)
+#define IOCTL_APPEX_VMCS_STATE_TEST       CTL_CODE(FILE_DEVICE_UNKNOWN, 0x81C, METHOD_BUFFERED, FILE_ANY_ACCESS)
 
 // VMCS field encoding for VMCS_GUEST_VMCS_LINK_PTR
 #define VMCS_LINK_POINTER             0x2800ULL
@@ -143,6 +146,25 @@ typedef struct _APPEX_VMCS_CONTROLS {
     UINT32  VmInstructionError;
     UINT32  Reserved;
 } APPEX_VMCS_CONTROLS;
+
+typedef struct _APPEX_VMCS_STATE_SLOT {
+    UINT32  FieldEncoding;
+    UINT32  Reserved;
+    UINT64  WriteValue;
+    UINT64  ReadbackValue;
+    LONG    Status;
+    UINT32  VmInstructionError;
+} APPEX_VMCS_STATE_SLOT;
+
+enum { APPEX_VMCS_STATE_TEST_MAX_SLOTS = 40 };
+
+typedef struct _APPEX_VMCS_STATE_TEST {
+    UINT32  SlotCount;
+    UINT32  Reserved;
+    LONG    DriverStatus;
+    UINT32  VmInstructionError;
+    APPEX_VMCS_STATE_SLOT Slots[APPEX_VMCS_STATE_TEST_MAX_SLOTS];
+} APPEX_VMCS_STATE_TEST;
 
 static int g_tests = 0;
 static int g_passed = 0;
@@ -967,6 +989,160 @@ int main() {
         DeviceIoControl(hDriver, IOCTL_APPEX_VMXOFF,
             NULL, 0, &result, sizeof(result), &bytesRet, NULL);
         TEST("VMXOFF after controls test", result == STATUS_SUCCESS);
+    }
+
+    printf("\n");
+
+    // ============================================================
+    // Test 12: VMCS Host/Guest State validation (Fase 4.4A)
+    // Valida todos os campos de host/guest state com VMWRITE+VMREAD
+    // seguros. Sem VMLAUNCH, sem alocacao de guest, sem fake TSS.
+    // ============================================================
+    printf("[12] VMCS Host/Guest state validation...\n\n");
+
+    ForceCleanup(hDriver);
+
+    // 12.1: VMXON + VMCS_LOAD + SETUP_CONTROLS
+    {
+        NTSTATUS result;
+        DWORD bytesRet = 0;
+        DeviceIoControl(hDriver, IOCTL_APPEX_VMXON,
+            NULL, 0, &result, sizeof(result), &bytesRet, NULL);
+        TEST("VMXON for state test", result == STATUS_SUCCESS);
+    }
+    {
+        NTSTATUS result;
+        DWORD bytesRet = 0;
+        DeviceIoControl(hDriver, IOCTL_APPEX_VMCS_LOAD,
+            NULL, 0, &result, sizeof(result), &bytesRet, NULL);
+        TEST("VMCS_LOAD for state test", result == STATUS_SUCCESS);
+    }
+    {
+        APPEX_VMCS_CONTROLS ctls = {};
+        DWORD bytesRet = 0;
+        ctls.PinBasedCtls = 0;
+        ctls.CpuBasedCtls = 0;
+        ctls.CpuBasedCtls2 = 0;
+        ctls.ExitCtls = 0;
+        ctls.EntryCtls = 0;
+        ctls.LinkPointer = 0xFFFFFFFFFFFFFFFFULL;
+        DeviceIoControl(hDriver, IOCTL_APPEX_VMCS_SETUP_CONTROLS,
+            &ctls, sizeof(ctls),
+            &ctls, sizeof(ctls),
+            &bytesRet, NULL);
+        TEST("SETUP_CONTROLS for state test", ctls.Status == 0);
+    }
+
+    // 12.2: State test — write known patterns to host/guest fields
+    {
+        APPEX_VMCS_STATE_TEST st = {};
+        DWORD bytesRet = 0;
+        int slot = 0;
+
+#define ADD_SLOT(enc, val) \
+    do { \
+        st.Slots[slot].FieldEncoding = enc; \
+        st.Slots[slot].WriteValue = (UINT64)(val); \
+        slot++; \
+    } while(0)
+
+        // --- Guest state (16-bit selectors, access=0 full) ---
+        ADD_SLOT(0x00000802, 0x0010);   // GUEST_CS_SELECTOR = 0x10
+        ADD_SLOT(0x00000804, 0x0008);   // GUEST_SS_SELECTOR = 0x08
+        ADD_SLOT(0x00000806, 0x0008);   // GUEST_DS_SELECTOR = 0x08
+        ADD_SLOT(0x00000800, 0x0000);   // GUEST_ES_SELECTOR = 0
+        ADD_SLOT(0x00000808, 0x0000);   // GUEST_FS_SELECTOR = 0
+        ADD_SLOT(0x0000080A, 0x0000);   // GUEST_GS_SELECTOR = 0
+        ADD_SLOT(0x0000080C, 0x0000);   // GUEST_LDTR_SELECTOR = 0
+        ADD_SLOT(0x0000080E, 0x0000);   // GUEST_TR_SELECTOR = 0
+
+        // --- Guest state (32-bit limits) ---
+        ADD_SLOT(0x00004802, 0xFFFFFFFF);  // GUEST_CS_LIMIT
+        ADD_SLOT(0x00004804, 0xFFFFFFFF);  // GUEST_SS_LIMIT
+        ADD_SLOT(0x00004806, 0xFFFFFFFF);  // GUEST_DS_LIMIT
+        ADD_SLOT(0x00004800, 0xFFFFFFFF);  // GUEST_ES_LIMIT
+        ADD_SLOT(0x00004824, 0x00000000);  // GUEST_INTERRUPTIBILITY = 0
+        ADD_SLOT(0x00004826, 0x00000000);  // GUEST_ACTIVITY = 0
+
+        // --- Guest state (32-bit access rights) ---
+        ADD_SLOT(0x00004816, 0x0000209B);  // GUEST_CS_ACCESS_RIGHTS (64-bit ring 0 code)
+        ADD_SLOT(0x00004818, 0x00002093);  // GUEST_SS_ACCESS_RIGHTS (ring 0 data)
+        ADD_SLOT(0x0000481A, 0x00002093);  // GUEST_DS_ACCESS_RIGHTS
+        ADD_SLOT(0x00004814, 0x00010093);  // GUEST_ES_ACCESS_RIGHTS
+
+        // --- Guest state (64-bit registers) ---
+        ADD_SLOT(0x0000681C, 0x00000000DEAD0000ULL);  // GUEST_RSP (test pattern)
+        ADD_SLOT(0x0000681E, 0x00000000BEEF0000ULL);  // GUEST_RIP (test pattern)
+        ADD_SLOT(0x00006820, 0x0000000000000002ULL);  // GUEST_RFLAGS = 0x2
+        ADD_SLOT(0x00006800, 0x8005003A);              // GUEST_CR0 (common value)
+        ADD_SLOT(0x00006804, 0x0000000000002680ULL);   // GUEST_CR4 (common value)
+
+        // --- Host state (16-bit selectors, access=0 full) ---
+        ADD_SLOT(0x00000C02, 0x0010);   // HOST_CS_SELECTOR = 0x10
+        ADD_SLOT(0x00000C04, 0x0008);   // HOST_SS_SELECTOR = 0x08
+        ADD_SLOT(0x00000C06, 0x0008);   // HOST_DS_SELECTOR = 0x08
+        ADD_SLOT(0x00000C00, 0x0000);   // HOST_ES_SELECTOR = 0
+        ADD_SLOT(0x00000C08, 0x0000);   // HOST_FS_SELECTOR = 0
+        ADD_SLOT(0x00000C0A, 0x0000);   // HOST_GS_SELECTOR = 0
+        ADD_SLOT(0x00000C0C, 0x0028);   // HOST_TR_SELECTOR = 0x28
+
+        // --- Host state (64-bit bases) ---
+        ADD_SLOT(0x00006C06, 0x0000000012340000ULL);  // HOST_FS_BASE (test pattern)
+        ADD_SLOT(0x00006C08, 0x0000000056780000ULL);  // HOST_GS_BASE (test pattern)
+        ADD_SLOT(0x00006C0A, 0x00000000ABCD0000ULL);  // HOST_TR_BASE (test pattern)
+        ADD_SLOT(0x00006C0C, 0x00000000DEAD0000ULL);  // HOST_GDTR_BASE
+        ADD_SLOT(0x00006C0E, 0x00000000BEEF0000ULL);  // HOST_IDTR_BASE
+        ADD_SLOT(0x00006C14, 0x00000000CAFE0000ULL);  // HOST_RSP
+        ADD_SLOT(0x00006C16, 0x00000000FADE0000ULL);  // HOST_RIP
+
+#undef ADD_SLOT
+
+        st.SlotCount = slot;
+
+        BOOL testOk = DeviceIoControl(hDriver, IOCTL_APPEX_VMCS_STATE_TEST,
+            &st, sizeof(st),
+            &st, sizeof(st),
+            &bytesRet, NULL);
+        TEST("VMCS_STATE_TEST DeviceIoControl", testOk);
+        if (testOk) {
+            printf("      DriverStatus=0x%08lX  VmInstructionError=%u\n",
+                   st.DriverStatus, st.VmInstructionError);
+            TEST("VMCS_STATE_TEST overall success",
+                 st.DriverStatus == 0 || st.DriverStatus == 0xC0000001L);
+
+            int passed = 0, failed = 0;
+            for (int i = 0; i < slot; i++) {
+                APPEX_VMCS_STATE_SLOT* s = &st.Slots[i];
+                if (s->Status == 0) {
+                    passed++;
+                } else {
+                    failed++;
+                    printf("      [%d] field=0x%04X wrote 0x%llX read 0x%llX "
+                           "Status=0x%08lX Err=%u\n",
+                           i, s->FieldEncoding, s->WriteValue,
+                           s->ReadbackValue, s->Status, s->VmInstructionError);
+                }
+            }
+            printf("      Fields: %d total, %d passed, %d failed\n",
+                   slot, passed, failed);
+            TEST("All host/guest state fields round-trip", failed == 0);
+        }
+    }
+
+    // 12.3: VMCS_UNLOAD + VMXOFF
+    {
+        NTSTATUS result;
+        DWORD bytesRet = 0;
+        DeviceIoControl(hDriver, IOCTL_APPEX_VMCS_UNLOAD,
+            NULL, 0, &result, sizeof(result), &bytesRet, NULL);
+        TEST("VMCS_UNLOAD after state test", result == STATUS_SUCCESS);
+    }
+    {
+        NTSTATUS result;
+        DWORD bytesRet = 0;
+        DeviceIoControl(hDriver, IOCTL_APPEX_VMXOFF,
+            NULL, 0, &result, sizeof(result), &bytesRet, NULL);
+        TEST("VMXOFF after state test", result == STATUS_SUCCESS);
     }
 
     printf("\n");

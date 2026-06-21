@@ -26,6 +26,8 @@ extern "C" {
 // Fase 4.3: VMCS controls setup and get
 #define IOCTL_APPEX_VMCS_SETUP_CONTROLS   CTL_CODE(FILE_DEVICE_UNKNOWN, 0x81A, METHOD_BUFFERED, FILE_ANY_ACCESS)
 #define IOCTL_APPEX_GET_VMCS_CONTROLS     CTL_CODE(FILE_DEVICE_UNKNOWN, 0x81B, METHOD_BUFFERED, FILE_ANY_ACCESS)
+// Fase 4.4A: VMCS Host/Guest State validation (VMREAD/VMWRITE apenas, sem VMLAUNCH)
+#define IOCTL_APPEX_VMCS_STATE_TEST       CTL_CODE(FILE_DEVICE_UNKNOWN, 0x81C, METHOD_BUFFERED, FILE_ANY_ACCESS)
 
 // Driver version
 #define APPEX_DRIVER_VERSION_MAJOR 0
@@ -140,6 +142,28 @@ typedef struct _APPEX_VMCS_CONTROLS {
     UINT32  Reserved;
 } APPEX_VMCS_CONTROLS;
 typedef APPEX_VMCS_CONTROLS *PAPPEX_VMCS_CONTROLS;
+
+// Fase 4.4A: teste de estado Host/Guest VMCS (VMWRITE + VMREAD, sem VMLAUNCH)
+typedef struct _APPEX_VMCS_STATE_SLOT {
+    UINT32  FieldEncoding;
+    UINT32  Reserved;      // padding
+    UINT64  WriteValue;
+    UINT64  ReadbackValue;
+    NTSTATUS Status;        // STATUS_SUCCESS se write+read ok e match
+    UINT32  VmInstructionError;
+} APPEX_VMCS_STATE_SLOT;
+typedef APPEX_VMCS_STATE_SLOT *PAPPEX_VMCS_STATE_SLOT;
+
+#define APPEX_VMCS_STATE_TEST_MAX_SLOTS 40
+
+typedef struct _APPEX_VMCS_STATE_TEST {
+    UINT32  SlotCount;      // numero de slots preenchidos
+    UINT32  Reserved;
+    NTSTATUS DriverStatus;
+    UINT32  VmInstructionError;
+    APPEX_VMCS_STATE_SLOT Slots[APPEX_VMCS_STATE_TEST_MAX_SLOTS];
+} APPEX_VMCS_STATE_TEST;
+typedef APPEX_VMCS_STATE_TEST *PAPPEX_VMCS_STATE_TEST;
 
 #ifdef __cplusplus
 }
