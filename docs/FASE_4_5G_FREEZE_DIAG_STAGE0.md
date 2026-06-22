@@ -122,27 +122,72 @@ User-mode                  Driver C                    ASM
 
 ## Build/sign status
 
+### Bloqueio pre-runtime confirmado
+
+Antes de rodar o Stage0, a execucao foi bloqueada corretamente por duas pre-condicoes falhas:
+
+- Hash autorizado antigo esperado: `38E071C11AD822DE7845E64D6F5B8B74B63191A7AADAC885BE3C12B5F432B6E0`
+- Hash encontrado em `C:\APPEXTest\appexhyper.sys`: `1AECF68BFE91BC9D4F3786EF486916CEEAD4D18307B1DD1C199FDE2C659FE233`
+- Assinatura encontrada: `CN=AppexHyperTest`
+- Thumbprint encontrado: `0F492204BBB15B52565FC1EBAE19B82D241E841E`
+- Status da assinatura encontrada: `UnknownError`
+- Motivo: cadeia terminando em raiz nao confiavel pelo trust provider
+
+Nenhum runtime foi executado nesse estado: sem `sc start APPEXHyper`, sem Stage0, sem SAFE e sem Test 17 antigo.
+
+### Correcao aplicada em build/sign/deploy
+
+1. Confirmada a arvore de source Stage0:
+   - `AppexVmexitStage0StubAsm`
+   - `IOCTL_APPEX_VMLAUNCH_TEST_STAGE0`
+   - `g_SafeStageMarker`
+   - `g_SafeStageVmxoffStatus`
+   - `Stage0Executed`
+2. Recompilado o driver com `ml64`, `cl /W4` e `link`.
+3. Recompilado o teste user-mode `vmx_stage0_test.cpp`.
+4. Assinado o `.sys` final com certificado de teste de maquina ja confiado.
+5. Validada assinatura antes do deploy.
+6. Copiado o binario assinado para `C:\APPEXTest\appexhyper.sys`.
+7. Confirmado que o servico continua apontando para esse caminho e permanece `STOPPED`.
+
 ### Build
 ```
-msbuild appexhyper.vcxproj /p:Configuration=Release /p:Platform=x64
+ml64.exe /Fo x64\Release\vmx_helpers.obj /c vmx_helpers.asm
+cl.exe /W4 /O2 /GS- ... driver.c
+cl.exe /W4 /O2 /GS- ... cpuid.c
+link.exe /OUT:x64\Release\appexhyper.sys ... ntoskrnl.lib hal.lib
 ```
 
 ### Status
-- Driver build: OK
-- Test build: OK
-- Assinatura: OK
+- Driver build: OK, 0 errors, 0 warnings
+- Stage0 user-mode test build: OK
+- Stage0 user-mode test warnings: C4533 existentes por `goto` cruzando inicializacao; nao alterado nesta fase
+- Test signing do Windows: `Yes`
+- Assinatura: OK, `Status: Valid`
+- Verificacao `signtool verify /pa`: OK, 0 warnings, 0 errors
 - Driver copiado para `C:\APPEXTest\appexhyper.sys`
 
-### Hash do driver
+### Hash do driver unsigned apos rebuild
 ```
-SHA256: 38E071C11AD822DE7845E64D6F5B8B74B63191A7AADAC885BE3C12B5F432B6E0
+SHA256: A5271B29E63B675426F761D7DFD22E1AE62A71E060D144686CD2A21E459AFC51
+```
+
+### Novo hash autorizado para o proximo Stage0
+```
+SHA256: 279C78282756B1BBDAC4F6232FCE50E0A33B5967E639404FB52D0E110FDDC237
 ```
 
 ### Assinatura
 ```
-Status: valid (test certificate, trusted only with testsigning ON)
-Certificado: CN=AppexHyperTest
-Thumbprint: 0F492204BBB15B52565FC1EBAE19B82D241E841E
+Status: Valid
+StatusMessage: Assinatura verificada.
+Certificado: CN=APPEX Test Driver 2
+Issuer: CN=APPEX Test Driver 2
+Thumbprint: 58936F9FB35A1D605B8E108628DEC0D22FC13761
+Serial: 6BDD2263F88B89B34A15C9645FC88C82
+Validade: 2026-06-18 03:13:48 ate 2027-06-18 03:33:48
+Cadeia confiavel: sim, certificado presente em LocalMachine\Root e LocalMachine\TrustedPublisher
+Arquivo assinado corretamente: sim
 ```
 
 ## Servico antes/depois
@@ -168,9 +213,12 @@ STATE: STOPPED
 - Assinatura do driver
 - Copia do driver assinado para `C:\APPEXTest\appexhyper.sys`
 - Consulta do servico para confirmar `STOPPED`
+- Verificacao de assinatura com `Get-AuthenticodeSignature`
+- Verificacao de assinatura com `signtool verify /pa`
 
 ## Testes NAO executados
 
+- Nenhum `sc start APPEXHyper`
 - Nenhum carregamento do driver
 - Nenhum Stage0 runtime
 - Nenhum VMLAUNCH
