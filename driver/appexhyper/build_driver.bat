@@ -78,6 +78,9 @@ if errorlevel 1 pause && exit /b %errorlevel%
 cl.exe %CLFLAGS% /Iinc /I"%INCKM%" /I"%INCSH%" /I"%INCUM%" appex_full_vmcs_smoke.c
 if errorlevel 1 pause && exit /b %errorlevel%
 
+cl.exe %CLFLAGS% /Iinc /I"%INCKM%" /I"%INCSH%" /I"%INCUM%" appex_eptp_invept_smoke.c
+if errorlevel 1 pause && exit /b %errorlevel%
+
 REM Move .obj files to build directory
 move /Y driver.obj "%BLD%\"
 move /Y cpuid.obj "%BLD%\"
@@ -93,9 +96,10 @@ move /Y appex_ept.obj "%BLD%\"
 move /Y appex_vmxon.obj "%BLD%\"
 move /Y appex_vmcs_smoke.obj "%BLD%\"
 move /Y appex_full_vmcs_smoke.obj "%BLD%\"
+move /Y appex_eptp_invept_smoke.obj "%BLD%\"
 
 echo [3/4] Linking appexhyper.sys...
-link.exe /OUT:"%BLD%\appexhyper.sys" /NOLOGO /SUBSYSTEM:NATIVE /DRIVER /ENTRY:DriverEntry /MACHINE:AMD64 /DEBUG /PDB:"%BLD%\appexhyper.pdb" /MAP:"%BLD%\appexhyper.map" "%BLD%\driver.obj" "%BLD%\cpuid.obj" "%BLD%\appex_vcpu.obj" "%BLD%\appex_vmcs.obj" "%BLD%\appex_vmexit.obj" "%BLD%\appex_stage0.obj" "%BLD%\appex_aehd_adapter.obj" "%BLD%\appex_cpuid.obj" "%BLD%\appex_msr.obj" "%BLD%\appex_guest_memory.obj" "%BLD%\appex_ept.obj" "%BLD%\appex_vmxon.obj" "%BLD%\appex_vmcs_smoke.obj" "%BLD%\appex_full_vmcs_smoke.obj" "%BLD%\vmx_helpers.obj" /LIBPATH:"%WLIB%" ntoskrnl.lib hal.lib
+link.exe /OUT:"%BLD%\appexhyper.sys" /NOLOGO /SUBSYSTEM:NATIVE /DRIVER /ENTRY:DriverEntry /MACHINE:AMD64 /DEBUG /PDB:"%BLD%\appexhyper.pdb" /MAP:"%BLD%\appexhyper.map" "%BLD%\driver.obj" "%BLD%\cpuid.obj" "%BLD%\appex_vcpu.obj" "%BLD%\appex_vmcs.obj" "%BLD%\appex_vmexit.obj" "%BLD%\appex_stage0.obj" "%BLD%\appex_aehd_adapter.obj" "%BLD%\appex_cpuid.obj" "%BLD%\appex_msr.obj" "%BLD%\appex_guest_memory.obj" "%BLD%\appex_ept.obj" "%BLD%\appex_vmxon.obj" "%BLD%\appex_vmcs_smoke.obj" "%BLD%\appex_full_vmcs_smoke.obj" "%BLD%\appex_eptp_invept_smoke.obj" "%BLD%\vmx_helpers.obj" /LIBPATH:"%WLIB%" ntoskrnl.lib hal.lib
 if errorlevel 1 pause && exit /b %errorlevel%
 
 echo [4/4] Copying output...

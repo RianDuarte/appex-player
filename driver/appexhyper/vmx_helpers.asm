@@ -730,4 +730,26 @@ AppexVmexitStage2AdvanceRipStubAsm PROC
     jmp QWORD PTR [g_VmlaunchContRip]
 AppexVmexitStage2AdvanceRipStubAsm ENDP
 
+;==============================================================================
+; UCHAR AppexAsmInvept(ULONG64 Type, PVOID Descriptor)
+;
+; Executes INVEPT <type>, <descriptor>.
+; RCX = Type (0 = single-context, 1 = all-contexts)
+; RDX = Pointer to 16-byte INVEPT descriptor (EPTP + reserved)
+;
+; Return AL:
+;   0 = success (ZF=0, CF=0)
+;   1 = VMfailValid (ZF=1)
+;   2 = VMfailInvalid (CF=1)
+;==============================================================================
+AppexAsmInvept PROC
+    invept rcx, oword ptr [rdx]
+    setz al
+    setc dl
+    movzx eax, al
+    shl dl, 1
+    or al, dl
+    ret
+AppexAsmInvept ENDP
+
 END
