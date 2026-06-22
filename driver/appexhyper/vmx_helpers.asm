@@ -9,6 +9,18 @@ EXTERN g_SafeStageVmxoffStatus:QWORD
 .CODE
 
 ;==============================================================================
+; AppexGuestCpuidCodeAsm - executable guest smoke-test code in driver .text.
+; Guest should VMEXIT on CPUID before reaching HLT. The infinite jump is a
+; last-resort fallback if neither exit happens.
+;==============================================================================
+AppexGuestCpuidCodeAsm PROC
+    cpuid
+    hlt
+@@:
+    jmp @B
+AppexGuestCpuidCodeAsm ENDP
+
+;==============================================================================
 ; AppexAsmReadGdtr — Read GDTR via SGDT
 ; RCX = pointer to APPEX_DTR (USHORT Limit + UINT64 Base)
 ; Stores: 2-byte limit at [rcx], 8-byte base at [rcx+2]

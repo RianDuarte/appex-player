@@ -49,6 +49,8 @@ extern "C" {
 #define IOCTL_APPEX_VMLAUNCH_TEST_STAGE0  CTL_CODE(FILE_DEVICE_UNKNOWN, 0x82B, METHOD_BUFFERED, FILE_ANY_ACCESS)
 // Fase 4.5H: HOST STATE audit only. No VMLAUNCH, no VMRESUME, no guest entry.
 #define IOCTL_APPEX_HOST_STATE_AUDIT_NO_LAUNCH CTL_CODE(FILE_DEVICE_UNKNOWN, 0x82C, METHOD_BUFFERED, FILE_ANY_ACCESS)
+// Fase 4.5I: guest code executable-source audit. No VMLAUNCH, no VMRESUME.
+#define IOCTL_APPEX_GUEST_CODE_EXEC_AUDIT_NO_LAUNCH CTL_CODE(FILE_DEVICE_UNKNOWN, 0x82D, METHOD_BUFFERED, FILE_ANY_ACCESS)
 #define IOCTL_APPEX_FREE_GUEST_REGIONS    CTL_CODE(FILE_DEVICE_UNKNOWN, 0x826, METHOD_BUFFERED, FILE_ANY_ACCESS)
 #define IOCTL_APPEX_GET_GUEST_REGIONS     CTL_CODE(FILE_DEVICE_UNKNOWN, 0x827, METHOD_BUFFERED, FILE_ANY_ACCESS)
 
@@ -361,6 +363,47 @@ typedef struct _APPEX_HOST_STATE_AUDIT {
 } APPEX_HOST_STATE_AUDIT;
 typedef APPEX_HOST_STATE_AUDIT *PAPPEX_HOST_STATE_AUDIT;
 
+// Fase 4.5I: guest code executable audit without VMLAUNCH.
+#define APPEX_GUEST_CODE_SOURCE_NONE        0U
+#define APPEX_GUEST_CODE_SOURCE_POOL_NX     1U
+#define APPEX_GUEST_CODE_SOURCE_DRIVER_TEXT 2U
+
+typedef struct _APPEX_GUEST_CODE_EXEC_AUDIT {
+    NTSTATUS DriverStatus;
+    UINT32  VmInstructionError;
+    UINT32  TargetProcessor;
+    UINT32  CurrentSource;
+    UINT32  PreviousSource;
+    UINT32  IsCurrentPoolNx;
+    UINT32  IsCurrentDriverText;
+    UINT32  IsExecutableForHostCr3;
+    UINT32  Reserved0;
+
+    UINT64  CurrentGuestCodeVa;
+    UINT64  CurrentGuestCodePa;
+    UINT64  CurrentGuestCodeSize;
+    UINT64  CurrentGuestCodeAlignment;
+    UINT64  CurrentGuestCodeBytes;
+
+    UINT64  PreviousPoolCodeVa;
+    UINT64  PreviousPoolCodePa;
+    UINT64  PreviousPoolCodeSize;
+    UINT64  PreviousPoolCodeAlignment;
+    UINT64  PreviousPoolCodeBytes;
+
+    UINT64  DriverTextStubVa;
+    UINT64  DriverTextStubPa;
+    UINT64  DriverTextStubBytes;
+    UINT64  DriverImageBase;
+    UINT64  DriverImageSize;
+    UINT32  StubInsideDriverImage;
+    UINT32  Reserved1;
+
+    UINT64  ExceptionBitmap;
+    UINT64  GuestCr3EqualsHostCr3Risk;
+} APPEX_GUEST_CODE_EXEC_AUDIT;
+typedef APPEX_GUEST_CODE_EXEC_AUDIT *PAPPEX_GUEST_CODE_EXEC_AUDIT;
+
 // Fase 4.5E.1: Diagnostico de controles VMCS
 #define APPEX_DUMP_CONTROL_COUNT 5
 
@@ -459,6 +502,7 @@ void AppexAsmReadLdtr(PUSHORT Selector);
 void AppexVmexitStubAsm(void);  // HOST_RIP target for VMEXIT
 void AppexVmexitSafeStubAsm(void);  // safe diagnostic HOST_RIP target
 void AppexVmexitStage0StubAsm(void);  // Fase 4.5G: VMEXIT minimo absoluto
+void AppexGuestCpuidCodeAsm(void);  // Fase 4.5I: guest code in executable driver .text
 UCHAR AppexVmlaunchSafeEnterAsm(void);  // safe ASM VMLAUNCH trampoline
 UCHAR AppexAsmVmxOffStatus(void);
 // VMLAUNCH handler (chamado pelo ASM stub apos VMEXIT)

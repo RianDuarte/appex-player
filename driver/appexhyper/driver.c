@@ -41,9 +41,10 @@ NTSTATUS AppexDetectCpuCapabilities(OUT PAPPEX_CPU_CAPABILITIES Caps);
 #define VMCS_VM_EXIT_REASON         0x00004402
 #define VMCS_EXIT_QUALIFICATION     0x00004404
 #define VMCS_VM_EXIT_INSTRUCTION_LEN 0x0000440E
+#define VMCS_EXCEPTION_BITMAP       0x00004004
 #define VMCS_PIN_BASED_CTLS         0x00004000
 #define VMCS_CPU_BASED_CTLS         0x00004002
-#define VMCS_CPU_BASED_CTLS2        0x00004004
+#define VMCS_CPU_BASED_CTLS2        0x0000401E
 #define VMCS_EXIT_CTLS              0x0000400C
 #define VMCS_ENTRY_CTLS             0x00004012
 #define VMCS_GUEST_VMCS_LINK_PTR    0x00002800
@@ -131,6 +132,12 @@ NTSTATUS AppexDetectCpuCapabilities(OUT PAPPEX_CPU_CAPABILITIES Caps);
 // Fase 4.5D: guest regions sizes
 #define APPEX_GUEST_CODE_SIZE PAGE_SIZE
 #define APPEX_GUEST_STACK_SIZE (PAGE_SIZE * 2)
+#define APPEX_GUEST_TEXT_CODE_SIZE 16U
+#define APPEX_DIAG_EXCEPTION_BITMAP \
+    ((1ULL << 0)  | (1ULL << 1)  | (1ULL << 3)  | (1ULL << 4)  | \
+     (1ULL << 5)  | (1ULL << 6)  | (1ULL << 8)  | (1ULL << 10) | \
+     (1ULL << 11) | (1ULL << 12) | (1ULL << 13) | (1ULL << 14) | \
+     (1ULL << 17) | (1ULL << 18))
 
 // Additional MSRs
 #define IA32_SYSENTER_CS            0x00000174
@@ -161,8 +168,12 @@ typedef struct _APPEX_VMX_PROC_STATE {
     // Fase 4.5B: host stack
     PVOID   HostStackAllocation;  // non-paged pool allocation
     // Fase 4.5D: guest regions
-    PVOID   GuestCodeAllocation;  // guest CPUID smoke-test code
+    PVOID   GuestCodeAllocation;  // active guest CPUID code source
     PVOID   GuestStackAllocation; // guest stack
+    UINT32  GuestCodeSource;
+    UINT32  GuestCodeSize;
+    PVOID   PreviousGuestPoolCodeAllocation;
+    UINT64  PreviousGuestPoolCodePa;
     // Fase 4.5E: VMLAUNCH result buffer
     PAPPEX_VMLAUNCH_RESULT VmlaunchResult;  // written by AppexVmExitStub
     // Fase 4.5G: guard — Stage0 executed exactly once
@@ -206,6 +217,7 @@ static NTSTATUS AppexVmcsReadField(APPEX_DEVICE_EXTENSION* DevExt,
 static UINT64   AppexAdjustVmxControls(UINT64 Desired, UINT64 MsrValue);
 static NTSTATUS AppexVmcsSetupControls(APPEX_DEVICE_EXTENSION* DevExt,
                                         PAPPEX_VMCS_CONTROLS Controls);
+static VOID     AppexWriteDiagnosticExceptionBitmap(void);
 static NTSTATUS AppexGetVmcsControls(APPEX_DEVICE_EXTENSION* DevExt,
                                       PAPPEX_VMCS_CONTROLS Controls);
 static NTSTATUS AppexVmcsStateTest(APPEX_DEVICE_EXTENSION* DevExt,
@@ -223,6 +235,8 @@ static NTSTATUS AppexGetRealState(APPEX_DEVICE_EXTENSION* DevExt,
                                    PAPPEX_REAL_STATE_INFO Info);
 static NTSTATUS AppexHostStateAuditNoLaunch(APPEX_DEVICE_EXTENSION* DevExt,
                                             PAPPEX_HOST_STATE_AUDIT Audit);
+static NTSTATUS AppexGuestCodeExecAuditNoLaunch(APPEX_DEVICE_EXTENSION* DevExt,
+                                                PAPPEX_GUEST_CODE_EXEC_AUDIT Audit);
 static NTSTATUS AppexAllocGuestRegions(APPEX_DEVICE_EXTENSION* DevExt,
                                         PAPPEX_GUEST_REGION_STATE Output);
 static NTSTATUS AppexFreeGuestRegions(APPEX_DEVICE_EXTENSION* DevExt);
@@ -791,6 +805,7 @@ static NTSTATUS AppexVmcsSetupControls(APPEX_DEVICE_EXTENSION* DevExt,
     VMCS_SET_VERIFY_DIAG(VMCS_CPU_BASED_CTLS2, CpuBasedCtls2, IA32_VMX_PROCBASED_CTLS2, "PROC2");
     VMCS_SET_VERIFY_DIAG(VMCS_EXIT_CTLS, ExitCtls, exitMsr, "EXIT");
     VMCS_SET_VERIFY_DIAG(VMCS_ENTRY_CTLS, EntryCtls, entryMsr, "ENTRY");
+    AppexWriteDiagnosticExceptionBitmap();
 
     // VMCS link pointer (must be 0xFFFFFFFFFFFFFFFF for no-shadow)
     {
@@ -1443,6 +1458,15 @@ static BOOLEAN AppexValidatePauseGuestRequiresExiting(
     UCHAR b1 = 0;
     UCHAR b2 = 0;
 
+    if (TargetProc < APPEX_MAX_PROCESSORS &&
+        DevExt->VmxState[TargetProc].GuestCodeSource == APPEX_GUEST_CODE_SOURCE_POOL_NX) {
+        Result->DriverStatus = STATUS_NOT_SUPPORTED;
+        Result->VmlaunchStatus = 1;
+        DbgPrint("APPEX: %s abort: guest code in NonPagedPoolNx is not executable with host CR3\n",
+                 PathName);
+        return FALSE;
+    }
+
     __vmx_vmread(VMCS_GUEST_RIP, &guestRip);
 
     for (ULONG i = 0; i < APPEX_MAX_PROCESSORS; i++) {
@@ -1495,6 +1519,28 @@ static BOOLEAN AppexValidatePauseGuestRequiresExiting(
     }
 
     return TRUE;
+}
+
+static UINT64 AppexReadGuestCodeBytes(PVOID Code)
+{
+    UINT64 bytes = 0;
+    __try {
+        for (ULONG i = 0; i < 8; i++) {
+            bytes |= ((UINT64)*((volatile UCHAR*)Code + i)) << (i * 8);
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        bytes = 0;
+    }
+    return bytes;
+}
+
+static VOID AppexWriteDiagnosticExceptionBitmap(void)
+{
+    unsigned char st = __vmx_vmwrite(VMCS_EXCEPTION_BITMAP, APPEX_DIAG_EXCEPTION_BITMAP);
+    UINT64 rb = 0;
+    __vmx_vmread(VMCS_EXCEPTION_BITMAP, &rb);
+    DbgPrint("APPEX: EXCEPTION_BITMAP diagnostic requested=0x%llX vmwrite_st=%u readback=0x%llX\n",
+             (UINT64)APPEX_DIAG_EXCEPTION_BITMAP, st, rb);
 }
 
 __declspec(noinline) static VOID AppexVmLaunchHelper(
@@ -2492,6 +2538,9 @@ static NTSTATUS AppexVmcsSetupRealState(APPEX_DEVICE_EXTENSION* DevExt,
                 }
             }
             if (guestRip == 0) {
+                guestRip = (UINT64)AppexGuestCpuidCodeAsm;
+            }
+            if (guestRip == 0) {
                 Info->DriverStatus = STATUS_DEVICE_NOT_READY;
                 DbgPrint("APPEX: REAL_STATE — GuestCodeAllocation not found on any CPU\n");
                 __leave;
@@ -2505,6 +2554,13 @@ static NTSTATUS AppexVmcsSetupRealState(APPEX_DEVICE_EXTENSION* DevExt,
             VMWRITE_NR(VMCS_GUEST_RSP, guestRsp);
             Info->GuestRip = guestRip;
             Info->GuestRsp = guestRsp;
+            {
+                PHYSICAL_ADDRESS guestCodePa = MmGetPhysicalAddress((PVOID)guestRip);
+                DbgPrint("APPEX: REAL_STATE GUEST_CODE_EXEC VA=0x%llX PA=0x%llX source=driver_text bytes64=0x%llX\n",
+                         guestRip,
+                         (UINT64)guestCodePa.QuadPart,
+                         AppexReadGuestCodeBytes((PVOID)guestRip));
+            }
         }
         VMWRITE_NR(VMCS_GUEST_RFLAGS, 0x2);
 
@@ -2913,6 +2969,85 @@ static NTSTATUS AppexHostStateAuditNoLaunch(APPEX_DEVICE_EXTENSION* DevExt,
     return status;
 }
 
+static NTSTATUS AppexGuestCodeExecAuditNoLaunch(APPEX_DEVICE_EXTENSION* DevExt,
+                                                PAPPEX_GUEST_CODE_EXEC_AUDIT Audit)
+{
+    ULONG targetProc = KeGetCurrentProcessorNumber();
+    PVOID stubVa = (PVOID)AppexGuestCpuidCodeAsm;
+    PHYSICAL_ADDRESS stubPa;
+    PDRIVER_OBJECT driverObject = NULL;
+    UINT64 imageBase = 0;
+    UINT64 imageSize = 0;
+
+    RtlZeroMemory(Audit, sizeof(*Audit));
+    Audit->DriverStatus = STATUS_SUCCESS;
+    Audit->TargetProcessor = targetProc;
+
+    if (targetProc >= APPEX_MAX_PROCESSORS) {
+        Audit->DriverStatus = STATUS_NOT_SUPPORTED;
+        return STATUS_SUCCESS;
+    }
+
+    __try {
+        stubPa = MmGetPhysicalAddress(stubVa);
+
+        if (DevExt && DevExt->DeviceObject) {
+            driverObject = DevExt->DeviceObject->DriverObject;
+        }
+        if (driverObject) {
+            imageBase = (UINT64)driverObject->DriverStart;
+            imageSize = (UINT64)driverObject->DriverSize;
+        }
+
+        Audit->CurrentSource = APPEX_GUEST_CODE_SOURCE_DRIVER_TEXT;
+        Audit->PreviousSource = APPEX_GUEST_CODE_SOURCE_POOL_NX;
+        Audit->IsCurrentPoolNx = 0;
+        Audit->IsCurrentDriverText = 1;
+        Audit->IsExecutableForHostCr3 = 1;
+
+        Audit->CurrentGuestCodeVa = (UINT64)stubVa;
+        Audit->CurrentGuestCodePa = (UINT64)stubPa.QuadPart;
+        Audit->CurrentGuestCodeSize = APPEX_GUEST_TEXT_CODE_SIZE;
+        Audit->CurrentGuestCodeAlignment = ((UINT64)stubVa & 0xFULL);
+        Audit->CurrentGuestCodeBytes = AppexReadGuestCodeBytes(stubVa);
+
+        Audit->PreviousPoolCodeVa = 0;
+        Audit->PreviousPoolCodePa = 0;
+        Audit->PreviousPoolCodeSize = APPEX_GUEST_CODE_SIZE;
+        Audit->PreviousPoolCodeAlignment = 0;
+        Audit->PreviousPoolCodeBytes = 0x0000000000F4A20FULL; // CPUID; HLT from the old pool template
+
+        Audit->DriverTextStubVa = (UINT64)stubVa;
+        Audit->DriverTextStubPa = (UINT64)stubPa.QuadPart;
+        Audit->DriverTextStubBytes = Audit->CurrentGuestCodeBytes;
+        Audit->DriverImageBase = imageBase;
+        Audit->DriverImageSize = imageSize;
+        Audit->StubInsideDriverImage =
+            (imageBase != 0 &&
+             imageSize != 0 &&
+             (UINT64)stubVa >= imageBase &&
+             (UINT64)stubVa < imageBase + imageSize) ? 1U : 0U;
+
+        Audit->ExceptionBitmap = APPEX_DIAG_EXCEPTION_BITMAP;
+        Audit->GuestCr3EqualsHostCr3Risk = 1;
+
+        DbgPrint("APPEX: GUEST_CODE_EXEC_AUDIT_NO_LAUNCH current=driver_text VA=0x%llX PA=0x%llX "
+                 "bytes64=0x%llX image=[0x%llX..0x%llX) exception_bitmap=0x%llX no_vmlaunch=1\n",
+                 Audit->CurrentGuestCodeVa,
+                 Audit->CurrentGuestCodePa,
+                 Audit->CurrentGuestCodeBytes,
+                 Audit->DriverImageBase,
+                 Audit->DriverImageBase + Audit->DriverImageSize,
+                 Audit->ExceptionBitmap);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        Audit->DriverStatus = STATUS_UNSUCCESSFUL;
+        DbgPrint("APPEX: GUEST_CODE_EXEC_AUDIT_NO_LAUNCH exception 0x%X\n",
+                 GetExceptionCode());
+    }
+
+    return STATUS_SUCCESS;
+}
+
 static NTSTATUS AppexGetRealState(APPEX_DEVICE_EXTENSION* DevExt,
                                    PAPPEX_REAL_STATE_INFO Info)
 {
@@ -2987,16 +3122,18 @@ static NTSTATUS AppexGetRealState(APPEX_DEVICE_EXTENSION* DevExt,
 }
 
 // ============================================================
-// AppexAllocGuestRegions - Fase 4.5D: allocate guest CPUID code
-// (1 page) and guest stack (2 pages) in non-paged pool.
-// Writes CPUID (0F A2) as the Stage0 smoke-test VMEXIT trigger.
+// AppexAllocGuestRegions - Fase 4.5D/4.5I.
+// Guest code now points to AppexGuestCpuidCodeAsm in executable driver .text.
+// Only the guest stack is allocated in non-paged pool.
 // ============================================================
 
 static NTSTATUS AppexAllocGuestRegions(APPEX_DEVICE_EXTENSION* DevExt,
                                         PAPPEX_GUEST_REGION_STATE Output)
 {
     ULONG procNum = KeGetCurrentProcessorNumber();
-    PVOID codeAlloc = NULL, stackAlloc = NULL;
+    PVOID codeAlloc = (PVOID)AppexGuestCpuidCodeAsm;
+    PVOID stackAlloc = NULL;
+    PHYSICAL_ADDRESS codePa;
 
     RtlZeroMemory(Output, sizeof(*Output));
 
@@ -3007,32 +3144,32 @@ static NTSTATUS AppexAllocGuestRegions(APPEX_DEVICE_EXTENSION* DevExt,
 
     // Free existing allocations first
     if (DevExt->VmxState[procNum].GuestCodeAllocation) {
-        ExFreePoolWithTag(DevExt->VmxState[procNum].GuestCodeAllocation, 'DCOG');
+        if (DevExt->VmxState[procNum].GuestCodeSource == APPEX_GUEST_CODE_SOURCE_POOL_NX) {
+            ExFreePoolWithTag(DevExt->VmxState[procNum].GuestCodeAllocation, 'DCOG');
+        }
         DevExt->VmxState[procNum].GuestCodeAllocation = NULL;
+    }
+    if (DevExt->VmxState[procNum].PreviousGuestPoolCodeAllocation) {
+        ExFreePoolWithTag(DevExt->VmxState[procNum].PreviousGuestPoolCodeAllocation, 'DCOG');
+        DevExt->VmxState[procNum].PreviousGuestPoolCodeAllocation = NULL;
+        DevExt->VmxState[procNum].PreviousGuestPoolCodePa = 0;
     }
     if (DevExt->VmxState[procNum].GuestStackAllocation) {
         ExFreePoolWithTag(DevExt->VmxState[procNum].GuestStackAllocation, 'KTSG');
         DevExt->VmxState[procNum].GuestStackAllocation = NULL;
     }
 
-    // Allocate guest code page
-    codeAlloc = ExAllocatePool2(POOL_FLAG_NON_PAGED, APPEX_GUEST_CODE_SIZE, 'DCOG');
-    if (!codeAlloc) {
-        Output->Status = STATUS_INSUFFICIENT_RESOURCES;
-        return STATUS_SUCCESS;
-    }
-    // CPUID instruction (0F A2), followed by HLT fallback (F4).
-    RtlZeroMemory(codeAlloc, APPEX_GUEST_CODE_SIZE);
-    *(volatile UCHAR*)codeAlloc = 0x0F;
-    *((volatile UCHAR*)codeAlloc + 1) = 0xA2;
-    *((volatile UCHAR*)codeAlloc + 2) = 0xF4;
+    codePa = MmGetPhysicalAddress(codeAlloc);
     DevExt->VmxState[procNum].GuestCodeAllocation = codeAlloc;
+    DevExt->VmxState[procNum].GuestCodeSource = APPEX_GUEST_CODE_SOURCE_DRIVER_TEXT;
+    DevExt->VmxState[procNum].GuestCodeSize = APPEX_GUEST_TEXT_CODE_SIZE;
 
     // Allocate guest stack
     stackAlloc = ExAllocatePool2(POOL_FLAG_NON_PAGED, APPEX_GUEST_STACK_SIZE, 'KTSG');
     if (!stackAlloc) {
-        ExFreePoolWithTag(codeAlloc, 'DCOG');
         DevExt->VmxState[procNum].GuestCodeAllocation = NULL;
+        DevExt->VmxState[procNum].GuestCodeSource = APPEX_GUEST_CODE_SOURCE_NONE;
+        DevExt->VmxState[procNum].GuestCodeSize = 0;
         Output->Status = STATUS_INSUFFICIENT_RESOURCES;
         return STATUS_SUCCESS;
     }
@@ -3046,12 +3183,11 @@ static NTSTATUS AppexAllocGuestRegions(APPEX_DEVICE_EXTENSION* DevExt,
     Output->StackSize = APPEX_GUEST_STACK_SIZE;
     Output->Status = STATUS_SUCCESS;
 
-    DbgPrint("APPEX: ALLOC_GUEST_REGIONS Proc %lu, code=%p bytes=%02X %02X %02X (CPUID; HLT fallback) stack=%p\n",
+    DbgPrint("APPEX: ALLOC_GUEST_REGIONS Proc %lu, code=%p PA=0x%llX source=driver_text bytes64=0x%llX stack=%p\n",
              procNum,
              codeAlloc,
-             *(volatile UCHAR*)codeAlloc,
-             *((volatile UCHAR*)codeAlloc + 1),
-             *((volatile UCHAR*)codeAlloc + 2),
+             (UINT64)codePa.QuadPart,
+             AppexReadGuestCodeBytes(codeAlloc),
              stackAlloc);
     return STATUS_SUCCESS;
 }
@@ -3065,8 +3201,17 @@ static NTSTATUS AppexFreeGuestRegions(APPEX_DEVICE_EXTENSION* DevExt)
     // Scan all processors for guest regions
     for (ULONG i = 0; i < APPEX_MAX_PROCESSORS; i++) {
         if (DevExt->VmxState[i].GuestCodeAllocation) {
-            ExFreePoolWithTag(DevExt->VmxState[i].GuestCodeAllocation, 'DCOG');
+            if (DevExt->VmxState[i].GuestCodeSource == APPEX_GUEST_CODE_SOURCE_POOL_NX) {
+                ExFreePoolWithTag(DevExt->VmxState[i].GuestCodeAllocation, 'DCOG');
+            }
             DevExt->VmxState[i].GuestCodeAllocation = NULL;
+            DevExt->VmxState[i].GuestCodeSource = APPEX_GUEST_CODE_SOURCE_NONE;
+            DevExt->VmxState[i].GuestCodeSize = 0;
+        }
+        if (DevExt->VmxState[i].PreviousGuestPoolCodeAllocation) {
+            ExFreePoolWithTag(DevExt->VmxState[i].PreviousGuestPoolCodeAllocation, 'DCOG');
+            DevExt->VmxState[i].PreviousGuestPoolCodeAllocation = NULL;
+            DevExt->VmxState[i].PreviousGuestPoolCodePa = 0;
         }
         if (DevExt->VmxState[i].GuestStackAllocation) {
             ExFreePoolWithTag(DevExt->VmxState[i].GuestStackAllocation, 'KTSG');
@@ -3096,7 +3241,7 @@ static NTSTATUS AppexGetGuestRegions(APPEX_DEVICE_EXTENSION* DevExt,
             Output->GuestCodeRip = (UINT64)codeAlloc;
             Output->GuestStackBase = (UINT64)stackAlloc;
             Output->GuestStackTop = ((UINT64)stackAlloc + APPEX_GUEST_STACK_SIZE) & ~(UINT64)0xF;
-            Output->CodeSize = APPEX_GUEST_CODE_SIZE;
+            Output->CodeSize = DevExt->VmxState[i].GuestCodeSize;
             Output->StackSize = APPEX_GUEST_STACK_SIZE;
             return STATUS_SUCCESS;
         }
@@ -3598,16 +3743,27 @@ static VOID AppexCleanupAllVmx(APPEX_DEVICE_EXTENSION* DevExt)
         // Step 4: Free host stack + guest regions (always, independent of VMX)
         {
             PVOID hsAlloc = NULL, gcAlloc = NULL, gsAlloc = NULL;
+            PVOID prevGcAlloc = NULL;
+            UINT32 gcSource = APPEX_GUEST_CODE_SOURCE_NONE;
             KeAcquireSpinLock(&DevExt->VmxLock, &oldIrql);
             hsAlloc = DevExt->VmxState[i].HostStackAllocation;
             DevExt->VmxState[i].HostStackAllocation = NULL;
             gcAlloc = DevExt->VmxState[i].GuestCodeAllocation;
+            gcSource = DevExt->VmxState[i].GuestCodeSource;
             DevExt->VmxState[i].GuestCodeAllocation = NULL;
+            DevExt->VmxState[i].GuestCodeSource = APPEX_GUEST_CODE_SOURCE_NONE;
+            DevExt->VmxState[i].GuestCodeSize = 0;
+            prevGcAlloc = DevExt->VmxState[i].PreviousGuestPoolCodeAllocation;
+            DevExt->VmxState[i].PreviousGuestPoolCodeAllocation = NULL;
+            DevExt->VmxState[i].PreviousGuestPoolCodePa = 0;
             gsAlloc = DevExt->VmxState[i].GuestStackAllocation;
             DevExt->VmxState[i].GuestStackAllocation = NULL;
             KeReleaseSpinLock(&DevExt->VmxLock, oldIrql);
             if (hsAlloc) ExFreePoolWithTag(hsAlloc, 'KCAH');
-            if (gcAlloc) ExFreePoolWithTag(gcAlloc, 'DCOG');
+            if (gcAlloc && gcSource == APPEX_GUEST_CODE_SOURCE_POOL_NX) {
+                ExFreePoolWithTag(gcAlloc, 'DCOG');
+            }
+            if (prevGcAlloc) ExFreePoolWithTag(prevGcAlloc, 'DCOG');
             if (gsAlloc) ExFreePoolWithTag(gsAlloc, 'KTSG');
         }
 
@@ -3998,6 +4154,19 @@ NTSTATUS AppexDeviceControl(PDEVICE_OBJECT DeviceObject, PIRP Irp)
             status = AppexHostStateAuditNoLaunch(devExt,
                 (PAPPEX_HOST_STATE_AUDIT)outputBuffer);
             bytesReturned = sizeof(APPEX_HOST_STATE_AUDIT);
+            break;
+        }
+
+        case IOCTL_APPEX_GUEST_CODE_EXEC_AUDIT_NO_LAUNCH:
+        {
+            if (outputLength < sizeof(APPEX_GUEST_CODE_EXEC_AUDIT)) {
+                status = STATUS_BUFFER_TOO_SMALL;
+                break;
+            }
+            RtlZeroMemory(outputBuffer, sizeof(APPEX_GUEST_CODE_EXEC_AUDIT));
+            status = AppexGuestCodeExecAuditNoLaunch(devExt,
+                (PAPPEX_GUEST_CODE_EXEC_AUDIT)outputBuffer);
+            bytesReturned = sizeof(APPEX_GUEST_CODE_EXEC_AUDIT);
             break;
         }
 
