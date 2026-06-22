@@ -176,3 +176,49 @@ Stage0 runtime: NAO EXECUTADO
 SAFE antigo/Test17/Stage1: NAO EXECUTADO
 VMLAUNCH/VMRESUME nesta fase: NAO EXECUTADO
 ```
+
+## Resultado do teste seguro de leitura
+
+Execucao autorizada em 2026-06-22:
+
+```text
+Teste executado: build\native-backend\stage0_breadcrumb_read_test.exe
+Log salvo em: logs\stage0_breadcrumb_read_20260622_025624.log
+Exit code: 0
+IOCTL returned: TRUE
+GetLastError: 0
+Bytes returned: 64
+Resultado: PASS
+```
+
+Valores retornados:
+
+```text
+Breadcrumb:   0x0000000000000000 (UNKNOWN/inicial)
+LastCpu:      0x00000000FFFFFFFF
+LaunchStatus: 0x00000000FFFFFFFF
+VmxoffStatus: 0x00000000FFFFFFFF
+HostRip:      0x0000000000000000
+HostRsp:      0x0000000000000000
+GuestRip:     0x0000000000000000
+GuestRsp:     0x0000000000000000
+```
+
+Interpretacao:
+
+```text
+O driver foi carregado, mas Stage0 ainda nao foi executado nesta instancia.
+Os valores 0/0xFFFFFFFF sao o estado inicial esperado dos globals.
+```
+
+Confirmacao operacional:
+
+```text
+Stage0: NAO EXECUTADO
+SAFE antigo: NAO EXECUTADO
+Test17 antigo: NAO EXECUTADO
+Stage1: NAO EXECUTADO
+VMLAUNCH: NAO EXECUTADO
+VMRESUME: NAO EXECUTADO
+APPEXHyper status final: STOPPED
+```
