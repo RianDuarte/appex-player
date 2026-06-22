@@ -15,6 +15,7 @@
 #include "inc/appex_ept.h"
 #include "inc/appex_vmxon.h"
 #include "inc/appex_vmcs_smoke.h"
+#include "inc/appex_full_vmcs_smoke.h"
 
 
 DRIVER_INITIALIZE DriverEntry;
@@ -250,6 +251,8 @@ static NTSTATUS AppexVmxonSmokeNoLaunchWrapper(APPEX_DEVICE_EXTENSION* DevExt,
                                                 PAPPEX_VMXON_SMOKE_TEST_RESULT Result);
 static NTSTATUS AppexVmcsSmokeNoLaunchWrapper(APPEX_DEVICE_EXTENSION* DevExt,
                                                PAPPEX_VMCS_SMOKE_TEST_RESULT Result);
+static NTSTATUS AppexFullVmcsSetupSmokeNoLaunchWrapper(APPEX_DEVICE_EXTENSION* DevExt,
+                                                        PAPPEX_FULL_VMCS_SETUP_SMOKE_RESULT Result);
 static VOID     AppexSyncVcpuCoreFromLegacy(APPEX_DEVICE_EXTENSION* DevExt);
 
 NTSTATUS DriverEntry(PDRIVER_OBJECT DriverObject, PUNICODE_STRING RegistryPath)
@@ -1330,6 +1333,44 @@ static NTSTATUS AppexVmcsSmokeNoLaunchWrapper(
         if (vcpuAfter.AnyLaunched) {
             Result->FailureMask |= APPEX_VMCS_SMOKE_FAIL_ACCIDENTAL_LAUNCH;
         }
+    }
+
+    return status;
+}
+
+static NTSTATUS AppexFullVmcsSetupSmokeNoLaunchWrapper(
+    APPEX_DEVICE_EXTENSION* DevExt,
+    PAPPEX_FULL_VMCS_SETUP_SMOKE_RESULT Result)
+{
+    NTSTATUS status;
+
+    if (!DevExt || !Result) return STATUS_INVALID_PARAMETER;
+
+    // Query vCPU state before full VMCS setup
+    {
+        APPEX_VCPU_QUERY_STATE vcpuBefore;
+        RtlZeroMemory(&vcpuBefore, sizeof(vcpuBefore));
+        AppexQueryVcpuStateNoLaunch(DevExt, &vcpuBefore);
+    }
+
+    status = AppexFullVmcsSetupSmokeNoLaunch(Result);
+
+    // Query vCPU state after, set residual failure bits
+    {
+        APPEX_VCPU_QUERY_STATE vcpuAfter;
+        RtlZeroMemory(&vcpuAfter, sizeof(vcpuAfter));
+        AppexQueryVcpuStateNoLaunch(DevExt, &vcpuAfter);
+        if (vcpuAfter.AnyVmxOn) {
+            Result->FailureMask |= APPEX_FULL_VMCS_SMOKE_FAIL_RESIDUAL_VMXON;
+        }
+        if (vcpuAfter.AnyLaunched) {
+            Result->FailureMask |= APPEX_FULL_VMCS_SMOKE_FAIL_RESIDUAL_LAUNCHED;
+        }
+    }
+
+    // If VmInstructionError is non-zero, set the VMERROR failure bit
+    if (Result->VmInstructionError != 0) {
+        Result->FailureMask |= APPEX_FULL_VMCS_SMOKE_FAIL_VMERROR;
     }
 
     return status;
@@ -5258,6 +5299,22 @@ NTSTATUS AppexDeviceControl(PDEVICE_OBJECT DeviceObject, PIRP Irp)
             status = AppexVmcsSmokeNoLaunchWrapper(devExt,
                 (PAPPEX_VMCS_SMOKE_TEST_RESULT)outputBuffer);
             bytesReturned = sizeof(APPEX_VMCS_SMOKE_TEST_RESULT);
+            break;
+        }
+
+        case IOCTL_APPEX_FULL_VMCS_SETUP_SMOKE_NO_LAUNCH:
+        {
+            status = AppexGetBufferedOutput(Irp,
+                                            irpSp,
+                                            sizeof(APPEX_FULL_VMCS_SETUP_SMOKE_RESULT),
+                                            &outputBuffer);
+            if (!NT_SUCCESS(status)) {
+                break;
+            }
+            RtlZeroMemory(outputBuffer, sizeof(APPEX_FULL_VMCS_SETUP_SMOKE_RESULT));
+            status = AppexFullVmcsSetupSmokeNoLaunchWrapper(devExt,
+                (PAPPEX_FULL_VMCS_SETUP_SMOKE_RESULT)outputBuffer);
+            bytesReturned = sizeof(APPEX_FULL_VMCS_SETUP_SMOKE_RESULT);
             break;
         }
 
