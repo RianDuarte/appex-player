@@ -251,13 +251,16 @@ static NTSTATUS AppexVmLaunchStage0ModeTest(APPEX_DEVICE_EXTENSION* DevExt,
                                             PAPPEX_VMLAUNCH_RESULT Result,
                                             UINT64 hostRip,
                                             BOOLEAN NoVmxoffInStub,
+                                            BOOLEAN RestoreStateInStub,
                                             const char* PathName);
 static NTSTATUS AppexVmLaunchStage0Test(APPEX_DEVICE_EXTENSION* DevExt,
                                          PAPPEX_VMLAUNCH_RESULT Result);
 static NTSTATUS AppexVmLaunchStage0ANoVmxoffTest(APPEX_DEVICE_EXTENSION* DevExt,
                                                  PAPPEX_VMLAUNCH_RESULT Result);
 static NTSTATUS AppexVmLaunchStage0BVmxoffTest(APPEX_DEVICE_EXTENSION* DevExt,
-                                                PAPPEX_VMLAUNCH_RESULT Result);
+                                               PAPPEX_VMLAUNCH_RESULT Result);
+static NTSTATUS AppexVmLaunchStage0CRestoreStateTest(APPEX_DEVICE_EXTENSION* DevExt,
+                                                     PAPPEX_VMLAUNCH_RESULT Result);
 static NTSTATUS AppexVmcsDumpControls(APPEX_DEVICE_EXTENSION* DevExt,
                                        PAPPEX_VMCS_DUMP_RESULT Dump);
 static BOOLEAN  AppexValidateVmcsEntryState(APPEX_DEVICE_EXTENSION* DevExt,
@@ -1134,6 +1137,12 @@ volatile UINT64 g_Stage0HostRip = 0;
 volatile UINT64 g_Stage0HostRsp = 0;
 volatile UINT64 g_Stage0GuestRip = 0;
 volatile UINT64 g_Stage0GuestRsp = 0;
+volatile UINT64 g_VmlaunchSavedCr8 = 0;
+volatile UINT64 g_VmlaunchSavedRflags = 0;
+volatile UINT64 g_VmlaunchCr8BeforeReturn = 0;
+volatile UINT64 g_VmlaunchCr8AfterRestore = 0;
+volatile UINT64 g_VmlaunchRflagsBeforeRestore = 0;
+volatile UINT64 g_VmlaunchRflagsAfterRestore = 0;
 
 static VOID AppexStage0CopyBreadcrumbs(PAPPEX_STAGE0_BREADCRUMBS Breadcrumbs)
 {
@@ -1156,6 +1165,41 @@ static NTSTATUS AppexStage0ReadBreadcrumbs(PAPPEX_STAGE0_BREADCRUMBS Breadcrumbs
     RtlZeroMemory(Breadcrumbs, sizeof(*Breadcrumbs));
     AppexStage0CopyBreadcrumbs(Breadcrumbs);
     return STATUS_SUCCESS;
+}
+
+static VOID AppexCopyLaunchHostState(PAPPEX_VMLAUNCH_RESULT Result)
+{
+    if (!Result) {
+        return;
+    }
+
+    Result->SavedCr8 = g_VmlaunchSavedCr8;
+    Result->Cr8BeforeReturn = g_VmlaunchCr8BeforeReturn;
+    Result->Cr8AfterRestore = g_VmlaunchCr8AfterRestore;
+    Result->SavedRflags = g_VmlaunchSavedRflags;
+    Result->RflagsBeforeRestore = g_VmlaunchRflagsBeforeRestore;
+    Result->RflagsAfterRestore = g_VmlaunchRflagsAfterRestore;
+}
+
+static VOID AppexGuardCr8BeforeComplete(PAPPEX_VMLAUNCH_RESULT Result)
+{
+    UINT64 savedCr8 = g_VmlaunchSavedCr8;
+    UINT64 currentCr8 = __readcr8();
+
+    if (Result) {
+        Result->CurrentCr8InC = currentCr8;
+        Result->Cr8GuardFixed = 0;
+    }
+
+    if (currentCr8 != savedCr8) {
+        __writecr8(savedCr8);
+        if (Result) {
+            Result->Cr8GuardFixed = 1;
+            Result->CurrentCr8InC = __readcr8();
+        }
+    }
+
+    g_Stage0Breadcrumb = BC_STAGE0_SAFE_TO_COMPLETE_IRP;
 }
 
 // ============================================================
@@ -1759,6 +1803,7 @@ __declspec(noinline) static VOID AppexVmLaunchStage0Helper(
     ULONG targetProc,
     UINT64 hostRip,
     BOOLEAN NoVmxoffInStub,
+    BOOLEAN RestoreStateInStub,
     const char* PathName)
 {
     PVOID hostStack = DevExt->VmxState[targetProc].HostStackAllocation;
@@ -1799,6 +1844,12 @@ __declspec(noinline) static VOID AppexVmLaunchStage0Helper(
     // Reset Stage0 globals before VMLAUNCH
     g_SafeStageMarker = 0;
     g_SafeStageVmxoffStatus = 0xFFFFFFFFULL;
+    g_VmlaunchSavedCr8 = 0;
+    g_VmlaunchSavedRflags = 0;
+    g_VmlaunchCr8BeforeReturn = 0;
+    g_VmlaunchCr8AfterRestore = 0;
+    g_VmlaunchRflagsBeforeRestore = 0;
+    g_VmlaunchRflagsAfterRestore = 0;
 
     g_VmlaunchResultPtr = Result;
     g_VmlaunchOrigRsp = 0;
@@ -1875,6 +1926,14 @@ __declspec(noinline) static VOID AppexVmLaunchStage0Helper(
             DevExt->VmxState[targetProc].VmcsLoaded = FALSE;
         }
         g_Stage0Breadcrumb = BC_STAGE0_RETURN_TO_C;
+    } else if (RestoreStateInStub) {
+        DevExt->VmxState[targetProc].SafeVmxoffStatus = g_SafeStageVmxoffStatus;
+        DevExt->VmxState[targetProc].ArmedSafeExit = FALSE;
+        if (g_SafeStageVmxoffStatus == 0) {
+            DevExt->VmxState[targetProc].VmxOn = FALSE;
+            DevExt->VmxState[targetProc].VmcsLoaded = FALSE;
+        }
+        g_Stage0Breadcrumb = BC_STAGE0_RETURN_TO_C;
     } else if (NoVmxoffInStub) {
         UINT64 vmxoffStatus = AppexAsmVmxOffStatus();
         g_Stage0VmxoffStatus = vmxoffStatus;
@@ -1899,6 +1958,9 @@ __declspec(noinline) static VOID AppexVmLaunchStage0Helper(
         g_Stage0Breadcrumb = BC_STAGE0_RETURN_TO_C;
     }
 
+    AppexCopyLaunchHostState(Result);
+    AppexGuardCr8BeforeComplete(Result);
+    AppexCopyLaunchHostState(Result);
     AppexStage0CopyBreadcrumbs(&Result->Stage0Breadcrumbs);
 }
 
@@ -2091,6 +2153,7 @@ static NTSTATUS AppexVmLaunchStage0Test(APPEX_DEVICE_EXTENSION* DevExt,
                                        Result,
                                        (UINT64)AppexVmexitStage0StubAsm,
                                        FALSE,
+                                       FALSE,
                                        "STAGE0_CPUID");
 }
 
@@ -2101,6 +2164,7 @@ static NTSTATUS AppexVmLaunchStage0ANoVmxoffTest(APPEX_DEVICE_EXTENSION* DevExt,
                                        Result,
                                        (UINT64)AppexVmexitStage0ANoVmxoffStubAsm,
                                        TRUE,
+                                       FALSE,
                                        "STAGE0A_NO_VMXOFF");
 }
 
@@ -2111,7 +2175,19 @@ static NTSTATUS AppexVmLaunchStage0BVmxoffTest(APPEX_DEVICE_EXTENSION* DevExt,
                                        Result,
                                        (UINT64)AppexVmexitStage0BVmxoffStubAsm,
                                        FALSE,
+                                       FALSE,
                                        "STAGE0B_VMXOFF");
+}
+
+static NTSTATUS AppexVmLaunchStage0CRestoreStateTest(APPEX_DEVICE_EXTENSION* DevExt,
+                                                     PAPPEX_VMLAUNCH_RESULT Result)
+{
+    return AppexVmLaunchStage0ModeTest(DevExt,
+                                       Result,
+                                       (UINT64)AppexVmexitStage0CRestoreStateStubAsm,
+                                       FALSE,
+                                       TRUE,
+                                       "STAGE0C_RESTORE_CR8_RFLAGS");
 }
 
 // ============================================================
@@ -2218,6 +2294,7 @@ static NTSTATUS AppexVmLaunchStage0ModeTest(APPEX_DEVICE_EXTENSION* DevExt,
                                              PAPPEX_VMLAUNCH_RESULT Result,
                                              UINT64 hostRip,
                                              BOOLEAN NoVmxoffInStub,
+                                             BOOLEAN RestoreStateInStub,
                                              const char* PathName)
 {
     KIRQL oldIrql;
@@ -2295,6 +2372,7 @@ static NTSTATUS AppexVmLaunchStage0ModeTest(APPEX_DEVICE_EXTENSION* DevExt,
                               targetProc,
                               hostRip,
                               NoVmxoffInStub,
+                              RestoreStateInStub,
                               PathName);
 
     // Stage0 ASM stub writes ONLY globals (g_SafeStageMarker, g_SafeStageVmxoffStatus).
@@ -4420,12 +4498,20 @@ NTSTATUS AppexDeviceControl(PDEVICE_OBJECT DeviceObject, PIRP Irp)
 
         case IOCTL_APPEX_VMLAUNCH_TEST_STAGE0B_VMXOFF_IN_STUB:
         {
+            DbgPrint("APPEX: Stage0B disabled after IRQL_NOT_LESS_OR_EQUAL; use Stage0C with CR8/RFLAGS restore\n");
+            status = STATUS_NOT_SUPPORTED;
+            bytesReturned = 0;
+            break;
+        }
+
+        case IOCTL_APPEX_VMLAUNCH_TEST_STAGE0C_RESTORE_CR8_RFLAGS:
+        {
             if (outputLength < sizeof(APPEX_VMLAUNCH_RESULT)) {
                 status = STATUS_BUFFER_TOO_SMALL;
                 break;
             }
             RtlZeroMemory(outputBuffer, sizeof(APPEX_VMLAUNCH_RESULT));
-            status = AppexVmLaunchStage0BVmxoffTest(devExt,
+            status = AppexVmLaunchStage0CRestoreStateTest(devExt,
                 (PAPPEX_VMLAUNCH_RESULT)outputBuffer);
             bytesReturned = sizeof(APPEX_VMLAUNCH_RESULT);
             break;

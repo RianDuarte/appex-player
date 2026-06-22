@@ -7,6 +7,12 @@ EXTERN g_SafeStageMarker:QWORD
 EXTERN g_SafeStageVmxoffStatus:QWORD
 EXTERN g_Stage0Breadcrumb:QWORD
 EXTERN g_Stage0VmxoffStatus:QWORD
+EXTERN g_VmlaunchSavedCr8:QWORD
+EXTERN g_VmlaunchSavedRflags:QWORD
+EXTERN g_VmlaunchCr8BeforeReturn:QWORD
+EXTERN g_VmlaunchCr8AfterRestore:QWORD
+EXTERN g_VmlaunchRflagsBeforeRestore:QWORD
+EXTERN g_VmlaunchRflagsAfterRestore:QWORD
 
 .CODE
 
@@ -157,6 +163,14 @@ AppexVmlaunchSafeEnterAsm PROC
     mov QWORD PTR [g_VmlaunchOrigRsp], rsp
     mov rax, OFFSET AppexVmlaunchSafeAfterVmexit
     mov QWORD PTR [g_VmlaunchContRip], rax
+
+    mov rax, cr8
+    mov QWORD PTR [g_VmlaunchSavedCr8], rax
+    pushfq
+    pop rax
+    mov QWORD PTR [g_VmlaunchSavedRflags], rax
+    mov rax, 0B000000Bh
+    mov QWORD PTR [g_Stage0Breadcrumb], rax
 
     vmlaunch
 
@@ -377,5 +391,67 @@ AppexVmexitStage0BVmxoffStubAsm PROC
     ; Step 6: Jump to continuation (AppexVmlaunchSafeAfterVmexit)
     jmp QWORD PTR [g_VmlaunchContRip]
 AppexVmexitStage0BVmxoffStubAsm ENDP
+
+;==============================================================================
+; AppexVmexitStage0CRestoreStateStubAsm - Fase 4.5M diagnostic stub.
+; VMXOFF + CR4.VMXE clear + CR8/RFLAGS restore entirely in ASM before C runs.
+;
+; NO VMREAD, NO call C, NO DbgPrint, NO VMRESUME.
+;==============================================================================
+AppexVmexitStage0CRestoreStateStubAsm PROC
+    ; CPU reached HOST_RIP after VMEXIT.
+    mov rax, 0B0000006h
+    mov QWORD PTR [g_Stage0Breadcrumb], rax
+
+    ; Stage0 success marker.
+    mov rax, 0E1000001h
+    mov QWORD PTR [g_SafeStageMarker], rax
+
+    ; VMXOFF inline.
+    vmxoff
+    setz al
+    setc dl
+    movzx eax, al
+    shl dl, 1
+    or al, dl
+    movzx eax, al
+    mov QWORD PTR [g_SafeStageVmxoffStatus], rax
+    mov QWORD PTR [g_Stage0VmxoffStatus], rax
+
+    ; Clear CR4.VMXE (bit 13).
+    mov rax, cr4
+    mov rcx, 0FFFFFFFFFFFFDFFFh
+    and rax, rcx
+    mov cr4, rax
+
+    ; Capture and restore CR8 before returning to C.
+    mov rax, cr8
+    mov QWORD PTR [g_VmlaunchCr8BeforeReturn], rax
+    mov rax, QWORD PTR [g_VmlaunchSavedCr8]
+    mov cr8, rax
+    mov rax, cr8
+    mov QWORD PTR [g_VmlaunchCr8AfterRestore], rax
+    mov rcx, 0B000000Ch
+    mov QWORD PTR [g_Stage0Breadcrumb], rcx
+
+    ; Capture and restore RFLAGS before returning to C.
+    pushfq
+    pop rax
+    mov QWORD PTR [g_VmlaunchRflagsBeforeRestore], rax
+    mov rax, QWORD PTR [g_VmlaunchSavedRflags]
+    push rax
+    popfq
+    pushfq
+    pop rax
+    mov QWORD PTR [g_VmlaunchRflagsAfterRestore], rax
+    mov rcx, 0B000000Dh
+    mov QWORD PTR [g_Stage0Breadcrumb], rcx
+
+    mov rcx, 0B0000007h
+    mov QWORD PTR [g_Stage0Breadcrumb], rcx
+
+    mov rsp, QWORD PTR [g_VmlaunchOrigRsp]
+    jmp QWORD PTR [g_VmlaunchContRip]
+AppexVmexitStage0CRestoreStateStubAsm ENDP
 
 END

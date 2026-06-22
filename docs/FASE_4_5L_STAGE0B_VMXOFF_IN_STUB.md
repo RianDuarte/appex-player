@@ -160,3 +160,63 @@ Binary path: \??\C:\APPEXTest\appexhyper.sys
 Runtime Stage0B: NAO EXECUTADO
 VMLAUNCH/VMRESUME nesta fase: NAO EXECUTADO
 ```
+
+## Runtime BSOD
+
+Status atualizado em 2026-06-22: **Runtime BSOD**.
+
+Dump coletado:
+
+```text
+Origem: C:\Windows\Minidump\062226-9078-01.dmp
+Copia: C:\APPEXTest\crash_dumps\062226-9078-01.dmp
+Analise: C:\APPEXTest\crash_dumps\stage0b_cdb_analysis.txt
+MEMORY.DMP: ausente
+```
+
+Resumo WinDbg/cdb:
+
+```text
+Bugcheck: IRQL_NOT_LESS_OR_EQUAL (0xA)
+Arg1: 0x000000BE5513FA50 - endereco referenciado
+Arg2: 0x00000000000000FF - IRQL reportado pelo bugcheck
+Arg3: 0x0000000000000000 - leitura
+Arg4: 0xFFFFF8071102CFD3 - nt!memcpy+0x113
+Processo: vmx_stage0b_vm
+Fault bucket: AV_appexhyper!unknown_function
+Modulo APPEX na stack: appexhyper.sys, appexhyper+0x234e
+!irql: debugger saved IRQL for processor 0xa -- 1 (APC_LEVEL)
+```
+
+Stack relevante:
+
+```text
+nt!KeBugCheckEx
+nt!KiBugCheckDispatch
+nt!KiPageFault
+nt!memcpy+0x113
+nt!IopProcessBufferedIoCompletion+0x8c
+nt!IopCompleteRequest+0x92
+nt!KiDeliverApc
+nt!KiExitDispatcher
+nt!KeInsertQueueApc
+nt!IopfCompleteRequest+0x44a
+nt!IofCompleteRequest+0x17
+appexhyper+0x234e
+```
+
+Conclusao:
+
+```text
+O crash voltou a ocorrer durante a conclusao do IOCTL, no caminho
+IofCompleteRequest/IopProcessBufferedIoCompletion/memcpy, com Arg2=0xFF.
+Isso reforca a hipotese de retorno ao IO manager com estado host corrompido,
+especialmente CR8/IRQL e/ou RFLAGS apos VMEXIT/VMXOFF.
+```
+
+Decisao:
+
+```text
+Stage0B foi desativado em runtime.
+Novo caminho recomendado: Stage0C com restauracao explicita de CR8/RFLAGS no ASM.
+```

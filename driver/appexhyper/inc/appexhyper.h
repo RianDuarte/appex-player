@@ -57,6 +57,8 @@ extern "C" {
 #define IOCTL_APPEX_VMLAUNCH_TEST_STAGE0A_NO_VMXOFF_IN_STUB CTL_CODE(FILE_DEVICE_UNKNOWN, 0x82F, METHOD_BUFFERED, FILE_ANY_ACCESS)
 // Fase 4.5L: Stage0B CPUID smoke test; VMXOFF + CR4.VMXE clear entirely in stub ASM.
 #define IOCTL_APPEX_VMLAUNCH_TEST_STAGE0B_VMXOFF_IN_STUB CTL_CODE(FILE_DEVICE_UNKNOWN, 0x830, METHOD_BUFFERED, FILE_ANY_ACCESS)
+// Fase 4.5M: Stage0C CPUID smoke test; stub restores CR8/RFLAGS before returning to C.
+#define IOCTL_APPEX_VMLAUNCH_TEST_STAGE0C_RESTORE_CR8_RFLAGS CTL_CODE(FILE_DEVICE_UNKNOWN, 0x831, METHOD_BUFFERED, FILE_ANY_ACCESS)
 #define IOCTL_APPEX_FREE_GUEST_REGIONS    CTL_CODE(FILE_DEVICE_UNKNOWN, 0x826, METHOD_BUFFERED, FILE_ANY_ACCESS)
 #define IOCTL_APPEX_GET_GUEST_REGIONS     CTL_CODE(FILE_DEVICE_UNKNOWN, 0x827, METHOD_BUFFERED, FILE_ANY_ACCESS)
 
@@ -421,6 +423,10 @@ typedef APPEX_GUEST_CODE_EXEC_AUDIT *PAPPEX_GUEST_CODE_EXEC_AUDIT;
 #define BC_STAGE0_AFTER_TRAMPOLINE   0xB0000008ULL
 #define BC_STAGE0_RETURN_TO_C        0xB0000009ULL
 #define BC_STAGE0_VMXOFF_SKIPPED     0xB000000AULL
+#define BC_STAGE0_CR8_SAVED          0xB000000BULL
+#define BC_STAGE0_CR8_RESTORED       0xB000000CULL
+#define BC_STAGE0_RFLAGS_RESTORED    0xB000000DULL
+#define BC_STAGE0_SAFE_TO_COMPLETE_IRP 0xB000000EULL
 #define BC_STAGE0_FAIL_BEFORE_ENTRY  0xB00000F1ULL
 
 typedef struct _APPEX_STAGE0_BREADCRUMBS {
@@ -482,6 +488,14 @@ typedef struct _APPEX_VMLAUNCH_RESULT {
     UINT64  VmxoffStatus;
     UINT32  Reserved;
     APPEX_STAGE0_BREADCRUMBS Stage0Breadcrumbs;
+    UINT64  SavedCr8;
+    UINT64  Cr8BeforeReturn;
+    UINT64  Cr8AfterRestore;
+    UINT64  CurrentCr8InC;
+    UINT64  SavedRflags;
+    UINT64  RflagsBeforeRestore;
+    UINT64  RflagsAfterRestore;
+    UINT64  Cr8GuardFixed;
 } APPEX_VMLAUNCH_RESULT;
 typedef APPEX_VMLAUNCH_RESULT *PAPPEX_VMLAUNCH_RESULT;
 
@@ -536,6 +550,7 @@ void AppexVmexitSafeStubAsm(void);  // safe diagnostic HOST_RIP target
 void AppexVmexitStage0StubAsm(void);  // Fase 4.5G: VMEXIT minimo absoluto
 void AppexVmexitStage0ANoVmxoffStubAsm(void);  // Fase 4.5K: VMEXIT stub without VMXOFF
 void AppexVmexitStage0BVmxoffStubAsm(void);    // Fase 4.5L: VMEXIT stub with VMXOFF + CR4.VMXE clear
+void AppexVmexitStage0CRestoreStateStubAsm(void); // Fase 4.5M: VMEXIT stub restores CR8/RFLAGS
 void AppexGuestCpuidCodeAsm(void);  // Fase 4.5I: guest code in executable driver .text
 UCHAR AppexVmlaunchSafeEnterAsm(void);  // safe ASM VMLAUNCH trampoline
 UCHAR AppexAsmVmxOffStatus(void);
@@ -553,6 +568,12 @@ extern volatile UINT64 g_Stage0HostRip;
 extern volatile UINT64 g_Stage0HostRsp;
 extern volatile UINT64 g_Stage0GuestRip;
 extern volatile UINT64 g_Stage0GuestRsp;
+extern volatile UINT64 g_VmlaunchSavedCr8;
+extern volatile UINT64 g_VmlaunchSavedRflags;
+extern volatile UINT64 g_VmlaunchCr8BeforeReturn;
+extern volatile UINT64 g_VmlaunchCr8AfterRestore;
+extern volatile UINT64 g_VmlaunchRflagsBeforeRestore;
+extern volatile UINT64 g_VmlaunchRflagsAfterRestore;
 
 #ifdef __cplusplus
 }
