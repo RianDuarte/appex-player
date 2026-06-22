@@ -326,4 +326,56 @@ AppexVmexitStage0ANoVmxoffStubAsm PROC
     jmp QWORD PTR [g_VmlaunchContRip]
 AppexVmexitStage0ANoVmxoffStubAsm ENDP
 
+;==============================================================================
+; AppexVmexitStage0BVmxoffStubAsm - Fase 4.5L diagnostic stub.
+; Minimal VMEXIT path with VMXOFF and CR4.VMXE clear entirely in ASM.
+; No C code executes while CPU is still in VMX root operation.
+;
+; Steps:
+;   1. Write success marker (g_SafeStageMarker = 0xE1000001)
+;   2. VMXOFF inline
+;   3. Save VMXOFF status
+;   4. Clear CR4.VMXE (bit 13)
+;   5. Restore RSP from g_VmlaunchOrigRsp
+;   6. Jump to g_VmlaunchContRip
+;
+; NO VMREAD, NO call C, NO DbgPrint, NO VMRESUME.
+;==============================================================================
+AppexVmexitStage0BVmxoffStubAsm PROC
+    ; CPU reached HOST_RIP after VMEXIT.
+    mov rax, 0B0000006h
+    mov QWORD PTR [g_Stage0Breadcrumb], rax
+
+    ; Step 1: success marker
+    mov rax, 0E1000001h
+    mov QWORD PTR [g_SafeStageMarker], rax
+
+    ; Step 2: VMXOFF inline
+    vmxoff
+    setz al
+    setc dl
+    movzx eax, al
+    shl dl, 1
+    or al, dl
+    movzx eax, al
+
+    ; Step 3: Save VMXOFF status
+    mov QWORD PTR [g_SafeStageVmxoffStatus], rax
+    mov QWORD PTR [g_Stage0VmxoffStatus], rax
+    mov rcx, 0B0000007h
+    mov QWORD PTR [g_Stage0Breadcrumb], rcx
+
+    ; Step 4: Clear CR4.VMXE (bit 13)
+    mov rax, cr4
+    mov rcx, 0FFFFFFFFFFFFDFFFh
+    and rax, rcx
+    mov cr4, rax
+
+    ; Step 5: Restore original RSP
+    mov rsp, QWORD PTR [g_VmlaunchOrigRsp]
+
+    ; Step 6: Jump to continuation (AppexVmlaunchSafeAfterVmexit)
+    jmp QWORD PTR [g_VmlaunchContRip]
+AppexVmexitStage0BVmxoffStubAsm ENDP
+
 END

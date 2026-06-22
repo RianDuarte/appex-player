@@ -256,6 +256,8 @@ static NTSTATUS AppexVmLaunchStage0Test(APPEX_DEVICE_EXTENSION* DevExt,
                                          PAPPEX_VMLAUNCH_RESULT Result);
 static NTSTATUS AppexVmLaunchStage0ANoVmxoffTest(APPEX_DEVICE_EXTENSION* DevExt,
                                                  PAPPEX_VMLAUNCH_RESULT Result);
+static NTSTATUS AppexVmLaunchStage0BVmxoffTest(APPEX_DEVICE_EXTENSION* DevExt,
+                                                PAPPEX_VMLAUNCH_RESULT Result);
 static NTSTATUS AppexVmcsDumpControls(APPEX_DEVICE_EXTENSION* DevExt,
                                        PAPPEX_VMCS_DUMP_RESULT Dump);
 static BOOLEAN  AppexValidateVmcsEntryState(APPEX_DEVICE_EXTENSION* DevExt,
@@ -2100,6 +2102,16 @@ static NTSTATUS AppexVmLaunchStage0ANoVmxoffTest(APPEX_DEVICE_EXTENSION* DevExt,
                                        (UINT64)AppexVmexitStage0ANoVmxoffStubAsm,
                                        TRUE,
                                        "STAGE0A_NO_VMXOFF");
+}
+
+static NTSTATUS AppexVmLaunchStage0BVmxoffTest(APPEX_DEVICE_EXTENSION* DevExt,
+                                                PAPPEX_VMLAUNCH_RESULT Result)
+{
+    return AppexVmLaunchStage0ModeTest(DevExt,
+                                       Result,
+                                       (UINT64)AppexVmexitStage0BVmxoffStubAsm,
+                                       FALSE,
+                                       "STAGE0B_VMXOFF");
 }
 
 // ============================================================
@@ -4387,14 +4399,9 @@ NTSTATUS AppexDeviceControl(PDEVICE_OBJECT DeviceObject, PIRP Irp)
 
         case IOCTL_APPEX_VMLAUNCH_TEST_STAGE0A_NO_VMXOFF_IN_STUB:
         {
-            if (outputLength < sizeof(APPEX_VMLAUNCH_RESULT)) {
-                status = STATUS_BUFFER_TOO_SMALL;
-                break;
-            }
-            RtlZeroMemory(outputBuffer, sizeof(APPEX_VMLAUNCH_RESULT));
-            status = AppexVmLaunchStage0ANoVmxoffTest(devExt,
-                (PAPPEX_VMLAUNCH_RESULT)outputBuffer);
-            bytesReturned = sizeof(APPEX_VMLAUNCH_RESULT);
+            DbgPrint("APPEX: Stage0A disabled after IRQL_NOT_LESS_OR_EQUAL BSOD "
+                     "(IRQL=0xFF in nt!memcpy during IOCTL completion)\n");
+            status = STATUS_NOT_SUPPORTED;
             break;
         }
 
@@ -4408,6 +4415,19 @@ NTSTATUS AppexDeviceControl(PDEVICE_OBJECT DeviceObject, PIRP Irp)
             status = AppexVmcsDumpControls(devExt,
                 (PAPPEX_VMCS_DUMP_RESULT)outputBuffer);
             bytesReturned = sizeof(APPEX_VMCS_DUMP_RESULT);
+            break;
+        }
+
+        case IOCTL_APPEX_VMLAUNCH_TEST_STAGE0B_VMXOFF_IN_STUB:
+        {
+            if (outputLength < sizeof(APPEX_VMLAUNCH_RESULT)) {
+                status = STATUS_BUFFER_TOO_SMALL;
+                break;
+            }
+            RtlZeroMemory(outputBuffer, sizeof(APPEX_VMLAUNCH_RESULT));
+            status = AppexVmLaunchStage0BVmxoffTest(devExt,
+                (PAPPEX_VMLAUNCH_RESULT)outputBuffer);
+            bytesReturned = sizeof(APPEX_VMLAUNCH_RESULT);
             break;
         }
 

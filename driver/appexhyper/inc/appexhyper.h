@@ -55,6 +55,8 @@ extern "C" {
 #define IOCTL_APPEX_STAGE0_READ_BREADCRUMBS CTL_CODE(FILE_DEVICE_UNKNOWN, 0x82E, METHOD_BUFFERED, FILE_ANY_ACCESS)
 // Fase 4.5K: Stage0A CPUID smoke test; VMXOFF runs in C after trampoline return.
 #define IOCTL_APPEX_VMLAUNCH_TEST_STAGE0A_NO_VMXOFF_IN_STUB CTL_CODE(FILE_DEVICE_UNKNOWN, 0x82F, METHOD_BUFFERED, FILE_ANY_ACCESS)
+// Fase 4.5L: Stage0B CPUID smoke test; VMXOFF + CR4.VMXE clear entirely in stub ASM.
+#define IOCTL_APPEX_VMLAUNCH_TEST_STAGE0B_VMXOFF_IN_STUB CTL_CODE(FILE_DEVICE_UNKNOWN, 0x830, METHOD_BUFFERED, FILE_ANY_ACCESS)
 #define IOCTL_APPEX_FREE_GUEST_REGIONS    CTL_CODE(FILE_DEVICE_UNKNOWN, 0x826, METHOD_BUFFERED, FILE_ANY_ACCESS)
 #define IOCTL_APPEX_GET_GUEST_REGIONS     CTL_CODE(FILE_DEVICE_UNKNOWN, 0x827, METHOD_BUFFERED, FILE_ANY_ACCESS)
 
@@ -533,6 +535,7 @@ void AppexVmexitStubAsm(void);  // HOST_RIP target for VMEXIT
 void AppexVmexitSafeStubAsm(void);  // safe diagnostic HOST_RIP target
 void AppexVmexitStage0StubAsm(void);  // Fase 4.5G: VMEXIT minimo absoluto
 void AppexVmexitStage0ANoVmxoffStubAsm(void);  // Fase 4.5K: VMEXIT stub without VMXOFF
+void AppexVmexitStage0BVmxoffStubAsm(void);    // Fase 4.5L: VMEXIT stub with VMXOFF + CR4.VMXE clear
 void AppexGuestCpuidCodeAsm(void);  // Fase 4.5I: guest code in executable driver .text
 UCHAR AppexVmlaunchSafeEnterAsm(void);  // safe ASM VMLAUNCH trampoline
 UCHAR AppexAsmVmxOffStatus(void);
