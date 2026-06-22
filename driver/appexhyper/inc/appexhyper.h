@@ -53,6 +53,8 @@ extern "C" {
 #define IOCTL_APPEX_GUEST_CODE_EXEC_AUDIT_NO_LAUNCH CTL_CODE(FILE_DEVICE_UNKNOWN, 0x82D, METHOD_BUFFERED, FILE_ANY_ACCESS)
 // Fase 4.5J: read Stage0 breadcrumbs only. No VMXON, no VMLAUNCH, no VMRESUME.
 #define IOCTL_APPEX_STAGE0_READ_BREADCRUMBS CTL_CODE(FILE_DEVICE_UNKNOWN, 0x82E, METHOD_BUFFERED, FILE_ANY_ACCESS)
+// Fase 4.5K: Stage0A CPUID smoke test; VMXOFF runs in C after trampoline return.
+#define IOCTL_APPEX_VMLAUNCH_TEST_STAGE0A_NO_VMXOFF_IN_STUB CTL_CODE(FILE_DEVICE_UNKNOWN, 0x82F, METHOD_BUFFERED, FILE_ANY_ACCESS)
 #define IOCTL_APPEX_FREE_GUEST_REGIONS    CTL_CODE(FILE_DEVICE_UNKNOWN, 0x826, METHOD_BUFFERED, FILE_ANY_ACCESS)
 #define IOCTL_APPEX_GET_GUEST_REGIONS     CTL_CODE(FILE_DEVICE_UNKNOWN, 0x827, METHOD_BUFFERED, FILE_ANY_ACCESS)
 
@@ -416,6 +418,7 @@ typedef APPEX_GUEST_CODE_EXEC_AUDIT *PAPPEX_GUEST_CODE_EXEC_AUDIT;
 #define BC_STAGE0_AFTER_VMXOFF       0xB0000007ULL
 #define BC_STAGE0_AFTER_TRAMPOLINE   0xB0000008ULL
 #define BC_STAGE0_RETURN_TO_C        0xB0000009ULL
+#define BC_STAGE0_VMXOFF_SKIPPED     0xB000000AULL
 #define BC_STAGE0_FAIL_BEFORE_ENTRY  0xB00000F1ULL
 
 typedef struct _APPEX_STAGE0_BREADCRUMBS {
@@ -529,6 +532,7 @@ void AppexAsmReadLdtr(PUSHORT Selector);
 void AppexVmexitStubAsm(void);  // HOST_RIP target for VMEXIT
 void AppexVmexitSafeStubAsm(void);  // safe diagnostic HOST_RIP target
 void AppexVmexitStage0StubAsm(void);  // Fase 4.5G: VMEXIT minimo absoluto
+void AppexVmexitStage0ANoVmxoffStubAsm(void);  // Fase 4.5K: VMEXIT stub without VMXOFF
 void AppexGuestCpuidCodeAsm(void);  // Fase 4.5I: guest code in executable driver .text
 UCHAR AppexVmlaunchSafeEnterAsm(void);  // safe ASM VMLAUNCH trampoline
 UCHAR AppexAsmVmxOffStatus(void);

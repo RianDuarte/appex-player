@@ -302,4 +302,28 @@ AppexVmexitStage0StubAsm PROC
     jmp QWORD PTR [g_VmlaunchContRip]
 AppexVmexitStage0StubAsm ENDP
 
+;==============================================================================
+; AppexVmexitStage0ANoVmxoffStubAsm - Fase 4.5K diagnostic stub.
+; Minimal VMEXIT path without VMXOFF. The CPU remains in VMX root operation
+; until C executes AppexAsmVmxOffStatus after the trampoline returns.
+;
+; NO VMXOFF, NO VMREAD, NO call C, NO DbgPrint, NO VMRESUME.
+;==============================================================================
+AppexVmexitStage0ANoVmxoffStubAsm PROC
+    ; CPU reached HOST_RIP after VMEXIT.
+    mov rax, 0B0000006h
+    mov QWORD PTR [g_Stage0Breadcrumb], rax
+
+    ; Preserve the original Stage0 success marker.
+    mov rax, 0E1000001h
+    mov QWORD PTR [g_SafeStageMarker], rax
+
+    ; Stage0A intentionally skips VMXOFF in the VMEXIT stub.
+    mov rax, 0B000000Ah
+    mov QWORD PTR [g_Stage0Breadcrumb], rax
+
+    mov rsp, QWORD PTR [g_VmlaunchOrigRsp]
+    jmp QWORD PTR [g_VmlaunchContRip]
+AppexVmexitStage0ANoVmxoffStubAsm ENDP
+
 END

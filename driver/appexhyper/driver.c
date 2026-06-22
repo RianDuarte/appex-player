@@ -247,8 +247,15 @@ NTSTATUS AppexVmLaunchTest(APPEX_DEVICE_EXTENSION* DevExt,
                             PAPPEX_VMLAUNCH_RESULT Result);
 static NTSTATUS AppexVmLaunchSafeTest(APPEX_DEVICE_EXTENSION* DevExt,
                                        PAPPEX_VMLAUNCH_RESULT Result);
+static NTSTATUS AppexVmLaunchStage0ModeTest(APPEX_DEVICE_EXTENSION* DevExt,
+                                            PAPPEX_VMLAUNCH_RESULT Result,
+                                            UINT64 hostRip,
+                                            BOOLEAN NoVmxoffInStub,
+                                            const char* PathName);
 static NTSTATUS AppexVmLaunchStage0Test(APPEX_DEVICE_EXTENSION* DevExt,
                                          PAPPEX_VMLAUNCH_RESULT Result);
+static NTSTATUS AppexVmLaunchStage0ANoVmxoffTest(APPEX_DEVICE_EXTENSION* DevExt,
+                                                 PAPPEX_VMLAUNCH_RESULT Result);
 static NTSTATUS AppexVmcsDumpControls(APPEX_DEVICE_EXTENSION* DevExt,
                                        PAPPEX_VMCS_DUMP_RESULT Dump);
 static BOOLEAN  AppexValidateVmcsEntryState(APPEX_DEVICE_EXTENSION* DevExt,
@@ -1747,7 +1754,10 @@ __declspec(noinline) static VOID AppexVmLaunchSafeHelper(
 __declspec(noinline) static VOID AppexVmLaunchStage0Helper(
     APPEX_DEVICE_EXTENSION* DevExt,
     PAPPEX_VMLAUNCH_RESULT Result,
-    ULONG targetProc)
+    ULONG targetProc,
+    UINT64 hostRip,
+    BOOLEAN NoVmxoffInStub,
+    const char* PathName)
 {
     PVOID hostStack = DevExt->VmxState[targetProc].HostStackAllocation;
     UINT64 hostStackEnd;
@@ -1759,7 +1769,7 @@ __declspec(noinline) static VOID AppexVmLaunchStage0Helper(
         Result->VmlaunchStatus = 1;
         g_Stage0Breadcrumb = BC_STAGE0_FAIL_BEFORE_ENTRY;
         AppexStage0CopyBreadcrumbs(&Result->Stage0Breadcrumbs);
-        DbgPrint("APPEX: STAGE0_CPUID blocked - ArmedSafeExit not active\n");
+        DbgPrint("APPEX: %s blocked - ArmedSafeExit not active\n", PathName);
         return;
     }
 
@@ -1776,11 +1786,11 @@ __declspec(noinline) static VOID AppexVmLaunchStage0Helper(
         Result->DriverStatus = STATUS_DATATYPE_MISALIGNMENT;
         Result->VmlaunchStatus = 1;
         g_Stage0HostRsp = hostStackEnd;
-        g_Stage0HostRip = (UINT64)AppexVmexitStage0StubAsm;
+        g_Stage0HostRip = hostRip;
         g_Stage0Breadcrumb = BC_STAGE0_FAIL_BEFORE_ENTRY;
         AppexStage0CopyBreadcrumbs(&Result->Stage0Breadcrumbs);
-        DbgPrint("APPEX: STAGE0_CPUID abort - HOST_RSP alignment=%llX hostStack=%p\n",
-                 hostStackEnd & 0xFULL, hostStack);
+        DbgPrint("APPEX: %s abort - HOST_RSP alignment=%llX hostStack=%p\n",
+                 PathName, hostStackEnd & 0xFULL, hostStack);
         return;
     }
 
@@ -1797,9 +1807,9 @@ __declspec(noinline) static VOID AppexVmLaunchStage0Helper(
     __vmx_vmread(VMCS_GUEST_RIP, &Result->GuestRipBefore);
     __vmx_vmread(VMCS_GUEST_RSP, &Result->GuestRspBefore);
 
-    // Set HOST_RIP = Stage0 stub (minimal ASM, no C call)
+    // Set HOST_RIP = selected Stage0 stub (minimal ASM, no C call)
     __vmx_vmwrite(VMCS_HOST_RSP, hostStackEnd);
-    __vmx_vmwrite(VMCS_HOST_RIP, (UINT64)AppexVmexitStage0StubAsm);
+    __vmx_vmwrite(VMCS_HOST_RIP, hostRip);
 
     {
         UINT64 guestRip = 0, guestRsp = 0;
@@ -1814,23 +1824,23 @@ __declspec(noinline) static VOID AppexVmLaunchStage0Helper(
         g_Stage0GuestRip = guestRip;
         g_Stage0GuestRsp = guestRsp;
         g_Stage0Breadcrumb = BC_STAGE0_GUEST_READY;
-        DbgPrint("APPEX: STAGE0_CPUID pre-check GuestRIP=0x%llX GuestRSP=0x%llX\n",
-                 guestRip, guestRsp);
-        DbgPrint("APPEX: STAGE0_CPUID pre-check HOST_RSP_requested=0x%llX HOST_RSP_readback=0x%llX\n",
-                 hostStackEnd, hostRspDbg);
-        DbgPrint("APPEX: STAGE0_CPUID pre-check HOST_RSP_alignment=0x%llX\n",
-                 hostStackEnd & 0xFULL);
-        DbgPrint("APPEX: STAGE0_CPUID pre-check HOST_RIP_requested=0x%llX HOST_RIP_readback=0x%llX "
+        DbgPrint("APPEX: %s pre-check GuestRIP=0x%llX GuestRSP=0x%llX\n",
+                 PathName, guestRip, guestRsp);
+        DbgPrint("APPEX: %s pre-check HOST_RSP_requested=0x%llX HOST_RSP_readback=0x%llX\n",
+                 PathName, hostStackEnd, hostRspDbg);
+        DbgPrint("APPEX: %s pre-check HOST_RSP_alignment=0x%llX\n",
+                 PathName, hostStackEnd & 0xFULL);
+        DbgPrint("APPEX: %s pre-check HOST_RIP_requested=0x%llX HOST_RIP_readback=0x%llX "
                  "Stage0Stub=0x%llX SafeEnterAsm=0x%llX\n",
-                 (UINT64)AppexVmexitStage0StubAsm, hostRipDbg,
-                 (UINT64)AppexVmexitStage0StubAsm, (UINT64)AppexVmlaunchSafeEnterAsm);
-        DbgPrint("APPEX: STAGE0_CPUID pre-enter g_VmlaunchOrigRsp=0x%llX g_VmlaunchContRip=0x%llX\n",
-                 g_VmlaunchOrigRsp, g_VmlaunchContRip);
+                 PathName, hostRip, hostRipDbg,
+                 hostRip, (UINT64)AppexVmlaunchSafeEnterAsm);
+        DbgPrint("APPEX: %s pre-enter g_VmlaunchOrigRsp=0x%llX g_VmlaunchContRip=0x%llX\n",
+                 PathName, g_VmlaunchOrigRsp, g_VmlaunchContRip);
     }
 
     // Validate VMCS entry state before VMLAUNCH (DbgPrint only, never modifies)
     (void)AppexValidateVmcsEntryState(DevExt, targetProc);
-    if (!AppexValidatePauseGuestRequiresExiting(DevExt, targetProc, Result, "STAGE0_CPUID")) {
+    if (!AppexValidatePauseGuestRequiresExiting(DevExt, targetProc, Result, PathName)) {
         g_Stage0Breadcrumb = BC_STAGE0_FAIL_BEFORE_ENTRY;
         AppexStage0CopyBreadcrumbs(&Result->Stage0Breadcrumbs);
         return;
@@ -1841,9 +1851,8 @@ __declspec(noinline) static VOID AppexVmLaunchStage0Helper(
     g_Stage0Breadcrumb = BC_STAGE0_BEFORE_VMLAUNCH;
     st = AppexVmlaunchSafeEnterAsm();
     g_Stage0LaunchStatus = st;
-    g_Stage0Breadcrumb = BC_STAGE0_RETURN_TO_C;
-    DbgPrint("APPEX: STAGE0_CPUID returned status=%u g_VmlaunchOrigRsp=0x%llX g_VmlaunchContRip=0x%llX\n",
-             st, g_VmlaunchOrigRsp, g_VmlaunchContRip);
+    DbgPrint("APPEX: %s returned status=%u g_VmlaunchOrigRsp=0x%llX g_VmlaunchContRip=0x%llX\n",
+             PathName, st, g_VmlaunchOrigRsp, g_VmlaunchContRip);
 
     // Read Stage0 globals after return
     Result->VmlaunchStatus = st;
@@ -1863,6 +1872,19 @@ __declspec(noinline) static VOID AppexVmLaunchStage0Helper(
             DevExt->VmxState[targetProc].VmxOn = FALSE;
             DevExt->VmxState[targetProc].VmcsLoaded = FALSE;
         }
+        g_Stage0Breadcrumb = BC_STAGE0_RETURN_TO_C;
+    } else if (NoVmxoffInStub) {
+        UINT64 vmxoffStatus = AppexAsmVmxOffStatus();
+        g_Stage0VmxoffStatus = vmxoffStatus;
+        g_SafeStageVmxoffStatus = vmxoffStatus;
+        __writecr4(__readcr4() & ~CR4_VMXE);
+        DevExt->VmxState[targetProc].SafeVmxoffStatus = vmxoffStatus;
+        DevExt->VmxState[targetProc].ArmedSafeExit = FALSE;
+        if (vmxoffStatus == 0) {
+            DevExt->VmxState[targetProc].VmxOn = FALSE;
+            DevExt->VmxState[targetProc].VmcsLoaded = FALSE;
+        }
+        g_Stage0Breadcrumb = BC_STAGE0_RETURN_TO_C;
     } else {
         // Success path: VMEXIT occurred, Stage0 stub did VMXOFF inline
         // The stub does NOT clear CR4.VMXE — do it here
@@ -1872,6 +1894,7 @@ __declspec(noinline) static VOID AppexVmLaunchStage0Helper(
             DevExt->VmxState[targetProc].VmxOn = FALSE;
             DevExt->VmxState[targetProc].VmcsLoaded = FALSE;
         }
+        g_Stage0Breadcrumb = BC_STAGE0_RETURN_TO_C;
     }
 
     AppexStage0CopyBreadcrumbs(&Result->Stage0Breadcrumbs);
@@ -2059,6 +2082,26 @@ NTSTATUS AppexVmLaunchTest(APPEX_DEVICE_EXTENSION* DevExt,
     return STATUS_SUCCESS;
 }
 
+static NTSTATUS AppexVmLaunchStage0Test(APPEX_DEVICE_EXTENSION* DevExt,
+                                         PAPPEX_VMLAUNCH_RESULT Result)
+{
+    return AppexVmLaunchStage0ModeTest(DevExt,
+                                       Result,
+                                       (UINT64)AppexVmexitStage0StubAsm,
+                                       FALSE,
+                                       "STAGE0_CPUID");
+}
+
+static NTSTATUS AppexVmLaunchStage0ANoVmxoffTest(APPEX_DEVICE_EXTENSION* DevExt,
+                                                 PAPPEX_VMLAUNCH_RESULT Result)
+{
+    return AppexVmLaunchStage0ModeTest(DevExt,
+                                       Result,
+                                       (UINT64)AppexVmexitStage0ANoVmxoffStubAsm,
+                                       TRUE,
+                                       "STAGE0A_NO_VMXOFF");
+}
+
 // ============================================================
 // AppexVmLaunchSafeTest — Fase 4.5F: armed first-VMEXIT capture.
 // Uses AppexVmexitSafeStubAsm as HOST_RIP and never VMRESUMEs.
@@ -2159,8 +2202,11 @@ static NTSTATUS AppexVmLaunchSafeTest(APPEX_DEVICE_EXTENSION* DevExt,
 // Uses AppexVmexitStage0StubAsm (no C call, no VMREAD inside VMEXIT).
 // Runs exactly once. After execution, service must be stopped.
 // ============================================================
-static NTSTATUS AppexVmLaunchStage0Test(APPEX_DEVICE_EXTENSION* DevExt,
-                                         PAPPEX_VMLAUNCH_RESULT Result)
+static NTSTATUS AppexVmLaunchStage0ModeTest(APPEX_DEVICE_EXTENSION* DevExt,
+                                             PAPPEX_VMLAUNCH_RESULT Result,
+                                             UINT64 hostRip,
+                                             BOOLEAN NoVmxoffInStub,
+                                             const char* PathName)
 {
     KIRQL oldIrql;
     ULONG_PTR prevAff = 0;
@@ -2180,7 +2226,7 @@ static NTSTATUS AppexVmLaunchStage0Test(APPEX_DEVICE_EXTENSION* DevExt,
         KeReleaseSpinLock(&DevExt->VmxLock, oldIrql);
         Result->DriverStatus = STATUS_DEVICE_NOT_READY;
         g_Stage0Breadcrumb = BC_STAGE0_FAIL_BEFORE_ENTRY;
-        DbgPrint("APPEX: STAGE0_CPUID - no VMX processor found\n");
+        DbgPrint("APPEX: %s - no VMX processor found\n", PathName);
         return STATUS_SUCCESS;
     }
 
@@ -2200,7 +2246,7 @@ static NTSTATUS AppexVmLaunchStage0Test(APPEX_DEVICE_EXTENSION* DevExt,
         Result->DriverStatus = STATUS_ALREADY_COMMITTED;
         g_Stage0Breadcrumb = BC_STAGE0_FAIL_BEFORE_ENTRY;
         AppexStage0CopyBreadcrumbs(&Result->Stage0Breadcrumbs);
-        DbgPrint("APPEX: STAGE0_CPUID - already executed, blocked\n");
+        DbgPrint("APPEX: %s - already executed, blocked\n", PathName);
         return STATUS_SUCCESS;
     }
 
@@ -2217,8 +2263,8 @@ static NTSTATUS AppexVmLaunchStage0Test(APPEX_DEVICE_EXTENSION* DevExt,
             Result->DriverStatus = STATUS_DEVICE_NOT_READY;
             g_Stage0Breadcrumb = BC_STAGE0_FAIL_BEFORE_ENTRY;
             AppexStage0CopyBreadcrumbs(&Result->Stage0Breadcrumbs);
-            DbgPrint("APPEX: STAGE0_CPUID - missing allocation host=%u code=%u stack=%u\n",
-                     foundHostStack ? 1 : 0, foundGuestCode ? 1 : 0, foundGuestStack ? 1 : 0);
+            DbgPrint("APPEX: %s - missing allocation host=%u code=%u stack=%u\n",
+                     PathName, foundHostStack ? 1 : 0, foundGuestCode ? 1 : 0, foundGuestStack ? 1 : 0);
             return STATUS_SUCCESS;
         }
     }
@@ -2232,7 +2278,12 @@ static NTSTATUS AppexVmLaunchStage0Test(APPEX_DEVICE_EXTENSION* DevExt,
     prevAff = KeSetSystemAffinityThreadEx((KAFFINITY)(1ULL << targetProc));
     KeReleaseSpinLock(&DevExt->VmxLock, oldIrql);
 
-    AppexVmLaunchStage0Helper(DevExt, Result, targetProc);
+    AppexVmLaunchStage0Helper(DevExt,
+                              Result,
+                              targetProc,
+                              hostRip,
+                              NoVmxoffInStub,
+                              PathName);
 
     // Stage0 ASM stub writes ONLY globals (g_SafeStageMarker, g_SafeStageVmxoffStatus).
     // It does NOT write per-processor state (no C call inside VMEXIT).
@@ -2259,10 +2310,10 @@ static NTSTATUS AppexVmLaunchStage0Test(APPEX_DEVICE_EXTENSION* DevExt,
 
     Result->DriverStatus = STATUS_SUCCESS;
 
-    DbgPrint("APPEX: STAGE0_CPUID VmlaunchStatus=%llu DidVmlaunchEnter=%u "
+    DbgPrint("APPEX: %s VmlaunchStatus=%llu DidVmlaunchEnter=%u "
              "g_SafeStageMarker=0x%llX g_SafeStageVmxoffStatus=0x%llX "
              "breadcrumb=0x%llX cpu=%llu launch=0x%llX vmxoff=0x%llX\n",
-             Result->VmlaunchStatus, Result->DidVmlaunchEnter,
+             PathName, Result->VmlaunchStatus, Result->DidVmlaunchEnter,
              g_SafeStageMarker, g_SafeStageVmxoffStatus,
              Result->Stage0Breadcrumbs.Breadcrumb,
              Result->Stage0Breadcrumbs.LastCpu,
@@ -4329,6 +4380,19 @@ NTSTATUS AppexDeviceControl(PDEVICE_OBJECT DeviceObject, PIRP Irp)
             }
             RtlZeroMemory(outputBuffer, sizeof(APPEX_VMLAUNCH_RESULT));
             status = AppexVmLaunchStage0Test(devExt,
+                (PAPPEX_VMLAUNCH_RESULT)outputBuffer);
+            bytesReturned = sizeof(APPEX_VMLAUNCH_RESULT);
+            break;
+        }
+
+        case IOCTL_APPEX_VMLAUNCH_TEST_STAGE0A_NO_VMXOFF_IN_STUB:
+        {
+            if (outputLength < sizeof(APPEX_VMLAUNCH_RESULT)) {
+                status = STATUS_BUFFER_TOO_SMALL;
+                break;
+            }
+            RtlZeroMemory(outputBuffer, sizeof(APPEX_VMLAUNCH_RESULT));
+            status = AppexVmLaunchStage0ANoVmxoffTest(devExt,
                 (PAPPEX_VMLAUNCH_RESULT)outputBuffer);
             bytesReturned = sizeof(APPEX_VMLAUNCH_RESULT);
             break;
