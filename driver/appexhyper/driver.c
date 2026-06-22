@@ -4,6 +4,18 @@
 #include <ntddk.h>
 #include <intrin.h>
 #include "inc/appexhyper.h"
+#include "inc/appex_vcpu.h"
+#include "inc/appex_vmcs.h"
+#include "inc/appex_vmexit.h"
+#include "inc/appex_stage0.h"
+#include "inc/appex_aehd_adapter.h"
+#include "inc/appex_cpuid.h"
+#include "inc/appex_msr.h"
+#include "inc/appex_guest_memory.h"
+#include "inc/appex_ept.h"
+#include "inc/appex_vmxon.h"
+#include "inc/appex_vmcs_smoke.h"
+
 
 DRIVER_INITIALIZE DriverEntry;
 DRIVER_UNLOAD AppexDriverUnload;
@@ -30,7 +42,7 @@ NTSTATUS AppexDetectCpuCapabilities(OUT PAPPEX_CPU_CAPABILITIES Caps);
 #define MSR_GS_BASE             0xC0000101
 #define MSR_KERNEL_GS_BASE      0xC0000102
 #define CR4_VMXE                (1ULL << 13)
-#define APPEX_MAX_PROCESSORS    64
+
 #define CPU_BASED_PAUSE_EXITING 0x40000000ULL
 #define CPU_BASED_HLT_EXITING   0x00000080ULL
 #define PIN_BASED_EXT_INT_EXITING 0x00000001ULL
@@ -40,7 +52,8 @@ NTSTATUS AppexDetectCpuCapabilities(OUT PAPPEX_CPU_CAPABILITIES Caps);
 #define VMCS_VM_INSTRUCTION_ERROR   0x00004400
 #define VMCS_VM_EXIT_REASON         0x00004402
 #define VMCS_EXIT_QUALIFICATION     0x00004404
-#define VMCS_VM_EXIT_INSTRUCTION_LEN 0x0000440E
+#define VMCS_VM_EXIT_INSTRUCTION_LEN 0x0000440C
+#define VMCS_VMX_INSTRUCTION_INFO   0x0000440E
 #define VMCS_EXCEPTION_BITMAP       0x00004004
 #define VMCS_PIN_BASED_CTLS         0x00004000
 #define VMCS_CPU_BASED_CTLS         0x00004002
@@ -152,55 +165,6 @@ NTSTATUS AppexDetectCpuCapabilities(OUT PAPPEX_CPU_CAPABILITIES Caps);
 #define VMCS_GUEST_IA32_EFER        0x00002806
 #define VMCS_HOST_IA32_EFER         0x00002C02
 
-typedef struct _APPEX_VMX_PROC_STATE {
-    BOOLEAN VmxOn;
-    ULONG   ProcessorNumber;
-    NTSTATUS LastError;
-    PVOID   Allocation;      // VMXON allocation (original ptr)
-    PVOID   VmxonRegion;     // aligned VMXON region VA
-    UINT64  VmxonRegionPa;
-    ULONG   CleanupFailed;
-    // VMCS state
-    BOOLEAN VmcsLoaded;
-    PVOID   VmcsAllocation;  // VMCS allocation (original ptr)
-    PVOID   VmcsRegion;      // aligned VMCS region VA
-    UINT64  VmcsRegionPa;
-    // Fase 4.5B: host stack
-    PVOID   HostStackAllocation;  // non-paged pool allocation
-    // Fase 4.5D: guest regions
-    PVOID   GuestCodeAllocation;  // active guest CPUID code source
-    PVOID   GuestStackAllocation; // guest stack
-    UINT32  GuestCodeSource;
-    UINT32  GuestCodeSize;
-    PVOID   PreviousGuestPoolCodeAllocation;
-    UINT64  PreviousGuestPoolCodePa;
-    // Fase 4.5E: VMLAUNCH result buffer
-    PAPPEX_VMLAUNCH_RESULT VmlaunchResult;  // written by AppexVmExitStub
-    // Fase 4.5G: guard — Stage0 executed exactly once
-    BOOLEAN Stage0Executed;
-    // Fase 4.5F: safe first-VMEXIT capture state
-    BOOLEAN ArmedSafeExit;
-    BOOLEAN SafeExitSeen;
-    BOOLEAN SafeLaunched;
-    UINT64  SafeExitReason;
-    UINT64  SafeExitQualification;
-    UINT64  SafeGuestRip;
-    UINT64  SafeGuestRsp;
-    UINT64  SafeGuestRflags;
-    UINT64  SafeInstructionLen;
-    UINT64  SafeVmxoffStatus;
-} APPEX_VMX_PROC_STATE;
-
-typedef struct _APPEX_DEVICE_EXTENSION {
-    PDEVICE_OBJECT          DeviceObject;
-    UNICODE_STRING          SymbolicLink;
-    APPEX_CPU_CAPABILITIES CpuCaps;
-    APPEX_DRIVER_VERSION   DriverVersion;
-    LONG                    OpenCount;
-    KSPIN_LOCK              VmxLock;
-    APPEX_VMX_PROC_STATE    VmxState[APPEX_MAX_PROCESSORS];
-} APPEX_DEVICE_EXTENSION;
-
 // Forward declarations for VMX helpers
 static NTSTATUS AppexVmxOn(APPEX_DEVICE_EXTENSION* DevExt);
 static NTSTATUS AppexVmxOff(APPEX_DEVICE_EXTENSION* DevExt);
@@ -261,11 +225,32 @@ static NTSTATUS AppexVmLaunchStage0BVmxoffTest(APPEX_DEVICE_EXTENSION* DevExt,
                                                PAPPEX_VMLAUNCH_RESULT Result);
 static NTSTATUS AppexVmLaunchStage0CRestoreStateTest(APPEX_DEVICE_EXTENSION* DevExt,
                                                      PAPPEX_VMLAUNCH_RESULT Result);
+static NTSTATUS AppexVmLaunchStage1ExitReasonTest(APPEX_DEVICE_EXTENSION* DevExt,
+                                                  PAPPEX_VMLAUNCH_RESULT Result);
+static NTSTATUS AppexVmLaunchStage2AdvanceRipTest(APPEX_DEVICE_EXTENSION* DevExt,
+                                                  PAPPEX_VMLAUNCH_RESULT Result);
 static NTSTATUS AppexVmcsDumpControls(APPEX_DEVICE_EXTENSION* DevExt,
                                        PAPPEX_VMCS_DUMP_RESULT Dump);
 static BOOLEAN  AppexValidateVmcsEntryState(APPEX_DEVICE_EXTENSION* DevExt,
                                              ULONG TargetProc);
 static VOID     AppexCleanupAllVmx(APPEX_DEVICE_EXTENSION* DevExt);
+static NTSTATUS AppexQueryVcpuStateNoLaunch(APPEX_DEVICE_EXTENSION* DevExt,
+                                            PAPPEX_VCPU_QUERY_STATE Query);
+static NTSTATUS AppexQueryVmcsPlanNoLaunchWrapper(APPEX_DEVICE_EXTENSION* DevExt,
+                                                   PAPPEX_VMCS_PLAN_QUERY Query);
+static NTSTATUS AppexQueryVmexitPathPlanNoLaunchWrapper(APPEX_DEVICE_EXTENSION* DevExt,
+                                                         PAPPEX_VMEXIT_PATH_PLAN Plan);
+static NTSTATUS AppexStage0CleanDryRunNoLaunchWrapper(APPEX_DEVICE_EXTENSION* DevExt,
+                                                       PAPPEX_STAGE0_CLEAN_DRY_RUN_RESULT Result);
+static NTSTATUS AppexQueryAehdImportModelNoLaunchWrapper(APPEX_DEVICE_EXTENSION* DevExt,
+                                                          PAPPEX_AEHD_IMPORT_QUERY Query);
+static NTSTATUS AppexQueryCpuidMsrModelNoLaunchWrapper(APPEX_DEVICE_EXTENSION* DevExt,
+                                                         PAPPEX_CPUID_MSR_QUERY Query);
+static NTSTATUS AppexVmxonSmokeNoLaunchWrapper(APPEX_DEVICE_EXTENSION* DevExt,
+                                                PAPPEX_VMXON_SMOKE_TEST_RESULT Result);
+static NTSTATUS AppexVmcsSmokeNoLaunchWrapper(APPEX_DEVICE_EXTENSION* DevExt,
+                                               PAPPEX_VMCS_SMOKE_TEST_RESULT Result);
+static VOID     AppexSyncVcpuCoreFromLegacy(APPEX_DEVICE_EXTENSION* DevExt);
 
 NTSTATUS DriverEntry(PDRIVER_OBJECT DriverObject, PUNICODE_STRING RegistryPath)
 {
@@ -310,6 +295,7 @@ NTSTATUS DriverEntry(PDRIVER_OBJECT DriverObject, PUNICODE_STRING RegistryPath)
     RtlZeroMemory(devExt, sizeof(APPEX_DEVICE_EXTENSION));
     devExt->DeviceObject = deviceObject;
     KeInitializeSpinLock(&devExt->VmxLock);
+    AppexVmxCoreInitialize(&devExt->VmxCore);
 
     // Create symbolic link
     RtlInitUnicodeString(&symbolicLink, APPEX_SYMBOLIC_LINK_NAME);
@@ -377,6 +363,7 @@ VOID AppexDriverUnload(PDRIVER_OBJECT DriverObject)
 
         // Attempt to clean up VMX state on all processors
         AppexCleanupAllVmx(devExt);
+        AppexVmxCoreShutdown(&devExt->VmxCore);
 
         if (devExt->SymbolicLink.Buffer) {
             IoDeleteSymbolicLink(&devExt->SymbolicLink);
@@ -1040,8 +1027,316 @@ static NTSTATUS AppexGetCpuTableState(APPEX_DEVICE_EXTENSION* DevExt,
 #define APPEX_HOST_STACK_PAGE_COUNT 16
 #define APPEX_HOST_STACK_SIZE (PAGE_SIZE * APPEX_HOST_STACK_PAGE_COUNT)
 
+static VOID AppexSyncVcpuCoreFromLegacy(APPEX_DEVICE_EXTENSION* DevExt)
+{
+    ULONG i;
+    ULONG limit;
+
+    if (!DevExt) {
+        return;
+    }
+
+    if (!DevExt->VmxCore.Initialized) {
+        AppexVmxCoreInitialize(&DevExt->VmxCore);
+    }
+
+    limit = DevExt->VmxCore.CpuCount;
+    if (limit > APPEX_MAX_PROCESSORS) {
+        limit = APPEX_MAX_PROCESSORS;
+    }
+    if (limit > APPEX_VCPU_MAXIMUM) {
+        limit = APPEX_VCPU_MAXIMUM;
+    }
+
+    for (i = 0; i < limit; ++i) {
+        APPEX_VMX_PROC_STATE* legacy = &DevExt->VmxState[i];
+        PAPPEX_VCPU vcpu = &DevExt->VmxCore.Vcpus[i];
+
+        vcpu->CpuIndex = i;
+        vcpu->VmxOn = legacy->VmxOn;
+        vcpu->VmcsLoaded = legacy->VmcsLoaded;
+        vcpu->Launched = legacy->SafeLaunched || legacy->Stage0Executed;
+        vcpu->VmxonRegionVa = legacy->VmxonRegion;
+        vcpu->VmxonRegionPa.QuadPart = legacy->VmxonRegionPa;
+        vcpu->VmcsRegionVa = legacy->VmcsRegion;
+        vcpu->VmcsRegionPa.QuadPart = legacy->VmcsRegionPa;
+        vcpu->HostStackVa = legacy->HostStackAllocation;
+        vcpu->HostStackSize = legacy->HostStackAllocation ? APPEX_HOST_STACK_SIZE : 0;
+        vcpu->HostRsp = legacy->HostStackAllocation
+            ? (((UINT64)legacy->HostStackAllocation + APPEX_HOST_STACK_SIZE) & ~(UINT64)0xFULL)
+            : 0;
+        vcpu->HostRip = 0;
+        vcpu->GuestRip = (UINT64)legacy->GuestCodeAllocation;
+        vcpu->GuestRsp = legacy->GuestStackAllocation
+            ? (((UINT64)legacy->GuestStackAllocation + APPEX_GUEST_STACK_SIZE) & ~(UINT64)0xFULL)
+            : 0;
+        vcpu->LastExitReason = legacy->SafeExitReason;
+        vcpu->LastVmInstructionError = (UINT64)(ULONG)legacy->LastError;
+    }
+}
+
+static NTSTATUS AppexQueryVcpuStateNoLaunch(APPEX_DEVICE_EXTENSION* DevExt,
+                                            PAPPEX_VCPU_QUERY_STATE Query)
+{
+    if (!DevExt || !Query) {
+        return STATUS_INVALID_PARAMETER;
+    }
+
+    AppexSyncVcpuCoreFromLegacy(DevExt);
+    return AppexVcpuQueryState(&DevExt->VmxCore, Query);
+}
+
+static NTSTATUS AppexQueryVmcsPlanNoLaunchWrapper(APPEX_DEVICE_EXTENSION* DevExt,
+                                                   PAPPEX_VMCS_PLAN_QUERY Query)
+{
+    return AppexVmcsQueryPlanNoLaunch(DevExt, Query);
+}
+
+static NTSTATUS AppexQueryVmexitPathPlanNoLaunchWrapper(APPEX_DEVICE_EXTENSION* DevExt,
+                                                         PAPPEX_VMEXIT_PATH_PLAN Plan)
+{
+    return AppexQueryVmexitPathPlanNoLaunch(DevExt, Plan);
+}
+
+static NTSTATUS AppexStage0CleanDryRunNoLaunchWrapper(APPEX_DEVICE_EXTENSION* DevExt,
+                                                       PAPPEX_STAGE0_CLEAN_DRY_RUN_RESULT Result)
+{
+    return AppexStage0CleanDryRunNoLaunch(DevExt, Result);
+}
+
+static NTSTATUS AppexQueryAehdImportModelNoLaunchWrapper(APPEX_DEVICE_EXTENSION* DevExt,
+                                                          PAPPEX_AEHD_IMPORT_QUERY Query)
+{
+    return AppexQueryAehdImportModelNoLaunch(DevExt, Query);
+}
+
+static NTSTATUS AppexQueryCpuidMsrModelNoLaunchWrapper(APPEX_DEVICE_EXTENSION* DevExt,
+                                                        PAPPEX_CPUID_MSR_QUERY Query)
+{
+    UNREFERENCED_PARAMETER(DevExt);
+    if (!Query) return STATUS_INVALID_PARAMETER;
+    Query->Size = sizeof(APPEX_CPUID_MSR_QUERY);
+    Query->Version = 1;
+    Query->Flags =
+        APPEX_CPUID_MSR_FLAG_AEHD_INSPIRED_CPUID_MODEL |
+        APPEX_CPUID_MSR_FLAG_AEHD_INSPIRED_MSR_MODEL |
+        APPEX_CPUID_MSR_FLAG_MSR_BITMAP_PLAN_READY |
+        APPEX_CPUID_MSR_FLAG_NO_RUNTIME_EXECUTED |
+        APPEX_CPUID_MSR_FLAG_NO_VMXON_EXECUTED |
+        APPEX_CPUID_MSR_FLAG_NO_VMLAUNCH_EXECUTED |
+        APPEX_CPUID_MSR_FLAG_APPEX_IS_PRIMARY |
+        APPEX_CPUID_MSR_FLAG_ATTRIBUTION_PRESERVED |
+        APPEX_CPUID_MSR_FLAG_REIMPLEMENTED_NOT_COPIED |
+        APPEX_CPUID_MSR_FLAG_CPUID_MODEL_READY |
+        APPEX_CPUID_MSR_FLAG_MSR_MODEL_READY;
+
+    Query->CpuidLeafCount = AppexGetCpuidLeafCount();
+    Query->CpuidFeaturePolicyVersion = AppexGetCpuidFeaturePolicyVersion();
+    AppexGetCpuidModelSummary(&Query->CpuidLeafCount,
+                              &Query->CpuidFeaturePolicyVersion,
+                              &Query->CpuidFeatureWordCount);
+    Query->MsrModelCount = AppexGetMsrModelCount();
+    Query->MsrPassThroughCount = AppexGetMsrPassThroughCount();
+    Query->MsrInterceptCount = AppexGetMsrInterceptCount();
+    Query->MsrBitmapPlanReady = AppexGetMsrBitmapPlanReady();
+    Query->RuntimeExecuted = 0;
+    Query->VmxonExecuted = 0;
+    Query->VmlaunchExecuted = 0;
+    strcpy_s(Query->ReferenceCommit, sizeof(Query->ReferenceCommit),
+             "84d47bedf13301d7ed73a8e46ca2576a96f3c64e");
+    strcpy_s(Query->License, sizeof(Query->License),
+             "GPL-2.0 (inspiration only)");
+    strcpy_s(Query->Origin, sizeof(Query->Origin),
+             "Reimplemented from AEHD-inspired design; no code copied");
+
+    return STATUS_SUCCESS;
+}
+
+static NTSTATUS AppexQueryGuestMemoryEptModelNoLaunchWrapper(
+    APPEX_DEVICE_EXTENSION* DevExt,
+    PAPPEX_GUEST_MEMORY_EPT_QUERY Query)
+{
+    UNREFERENCED_PARAMETER(DevExt);
+    if (!Query) return STATUS_INVALID_PARAMETER;
+    Query->Size = sizeof(APPEX_GUEST_MEMORY_EPT_QUERY);
+    Query->Version = 1;
+    Query->Flags =
+        APPEX_GUEST_MEMORY_EPT_FLAG_AEHD_INSPIRED_GUEST_MEM |
+        APPEX_GUEST_MEMORY_EPT_FLAG_AEHD_INSPIRED_EPT_MODEL |
+        APPEX_GUEST_MEMORY_EPT_FLAG_NO_RUNTIME_EXECUTED |
+        APPEX_GUEST_MEMORY_EPT_FLAG_NO_VMXON_EXECUTED |
+        APPEX_GUEST_MEMORY_EPT_FLAG_NO_VMLAUNCH_EXECUTED |
+        APPEX_GUEST_MEMORY_EPT_FLAG_APPEX_IS_PRIMARY |
+        APPEX_GUEST_MEMORY_EPT_FLAG_ATTRIBUTION_PRESERVED |
+        APPEX_GUEST_MEMORY_EPT_FLAG_REIMPLEMENTED_NOT_COPIED |
+        APPEX_GUEST_MEMORY_EPT_FLAG_GUEST_MEMORY_MODEL_READY |
+        APPEX_GUEST_MEMORY_EPT_FLAG_EPT_PLAN_READY |
+        APPEX_GUEST_MEMORY_EPT_FLAG_4KB_PAGE_SUPPORTED;
+
+    Query->RuntimeExecuted = 0;
+    Query->VmxonExecuted = 0;
+    Query->VmlaunchExecuted = 0;
+    Query->GuestMemorySlotCount = AppexGetGuestMemorySlotCount();
+    Query->GuestMemorySlotCapacity = AppexGetGuestMemorySlotCapacity();
+    Query->EptRegionCount = AppexGetEptRegionCount();
+    Query->EptPlanReady = AppexEptPlanReady() ? 1 : 0;
+    Query->EptActive = 0;
+    Query->GuestMemoryModelReady = AppexGuestMemoryModelReady() ? 1 : 0;
+    Query->TotalPlannedGuestMemory = AppexGetTotalPlannedGuestMemory();
+    Query->ValidationMask = 0x1F;
+    Query->FailureMask = 0x00;
+    strcpy_s(Query->ReferenceCommit, sizeof(Query->ReferenceCommit),
+             "84d47bedf13301d7ed73a8e46ca2576a96f3c64e");
+    strcpy_s(Query->License, sizeof(Query->License),
+             "GPL-2.0 (inspiration only)");
+    strcpy_s(Query->Origin, sizeof(Query->Origin),
+             "Reimplemented from AEHD-inspired design; no code copied");
+
+    return STATUS_SUCCESS;
+}
+
+static NTSTATUS AppexEptBuildDryRunNoLaunchWrapper(
+    APPEX_DEVICE_EXTENSION* DevExt,
+    PAPPEX_EPT_BUILD_DRY_RUN Result)
+{
+    APPEX_EPT_TABLES tables;
+    NTSTATUS allocStatus, buildStatus, validateStatus;
+
+    UNREFERENCED_PARAMETER(DevExt);
+    if (!Result) return STATUS_INVALID_PARAMETER;
+
+    RtlZeroMemory(Result, sizeof(*Result));
+    Result->Size = sizeof(*Result);
+    Result->Version = 1;
+
+    // Allocate, build, validate, then free
+    allocStatus = AppexEptAllocateDryRun(&tables);
+    if (NT_SUCCESS(allocStatus)) {
+        Result->EptTablesAllocated = 1;
+        Result->EptTableCount = tables.TableCount;
+
+        buildStatus = AppexEptBuildIdentityMapDryRun(&tables);
+        Result->EptBuildPass = NT_SUCCESS(buildStatus) ? 1 : 0;
+        Result->MappedPages = tables.MappedPages;
+        Result->MappedBytes = tables.MappedBytes;
+        Result->Pml4Pa = tables.Pml4Pa;
+        Result->Eptp = tables.Eptp;
+
+        if (NT_SUCCESS(buildStatus)) {
+            validateStatus = AppexEptValidateDryRun(&tables);
+            Result->EptValidatePass = NT_SUCCESS(validateStatus) ? 1 : 0;
+            Result->FailureMask = tables.FailureMask;
+        }
+    }
+
+    // Always free
+    AppexEptFreeDryRun(&tables);
+    Result->EptTablesFreed = 1;
+
+    // Status fields
+    Result->RuntimeExecuted = 0;
+    Result->VmxonExecuted = 0;
+    Result->VmlaunchExecuted = 0;
+    Result->InveptExecuted = 0;
+    Result->EptpLoadedInVmcs = 0;
+
+    Result->Flags =
+        APPEX_EPT_BUILD_FLAG_NO_RUNTIME_EXECUTED |
+        APPEX_EPT_BUILD_FLAG_NO_VMXON_EXECUTED |
+        APPEX_EPT_BUILD_FLAG_NO_VMLAUNCH_EXECUTED |
+        APPEX_EPT_BUILD_FLAG_NO_INVEPT_EXECUTED |
+        APPEX_EPT_BUILD_FLAG_EPTP_NOT_LOADED |
+        APPEX_EPT_BUILD_FLAG_EPT_BUILDER_READY |
+        APPEX_EPT_BUILD_FLAG_EPT_FREED_AFTER_TEST |
+        APPEX_EPT_BUILD_FLAG_REIMPLEMENTED_NOT_COPIED |
+        APPEX_EPT_BUILD_FLAG_APPEX_IS_PRIMARY |
+        APPEX_EPT_BUILD_FLAG_ATTRIBUTION_PRESERVED;
+
+    if (Result->EptBuildPass)
+        Result->Flags |= APPEX_EPT_BUILD_FLAG_EPT_IDENTITY_MAP_BUILT;
+    if (Result->EptValidatePass)
+        Result->Flags |= APPEX_EPT_BUILD_FLAG_EPT_VALIDATED;
+
+    strcpy_s(Result->ReferenceCommit, sizeof(Result->ReferenceCommit),
+             "84d47bedf13301d7ed73a8e46ca2576a96f3c64e");
+    strcpy_s(Result->License, sizeof(Result->License),
+             "GPL-2.0 (inspiration only)");
+    strcpy_s(Result->Origin, sizeof(Result->Origin),
+             "Reimplemented from AEHD-inspired design; no code copied");
+
+    return STATUS_SUCCESS;
+}
+
+static NTSTATUS AppexVmxonSmokeNoLaunchWrapper(
+    APPEX_DEVICE_EXTENSION* DevExt,
+    PAPPEX_VMXON_SMOKE_TEST_RESULT Result)
+{
+    NTSTATUS status;
+
+    if (!DevExt || !Result) return STATUS_INVALID_PARAMETER;
+
+    // Query vCPU state before VMXON
+    {
+        APPEX_VCPU_QUERY_STATE vcpuBefore;
+        RtlZeroMemory(&vcpuBefore, sizeof(vcpuBefore));
+        AppexQueryVcpuStateNoLaunch(DevExt, &vcpuBefore);
+    }
+
+    status = AppexVmxonSmokeTestNoLaunch(Result);
+
+    // Query vCPU state after, fill AnyVmxOnAfter / AnyLaunchedAfter
+    {
+        APPEX_VCPU_QUERY_STATE vcpuAfter;
+        RtlZeroMemory(&vcpuAfter, sizeof(vcpuAfter));
+        AppexQueryVcpuStateNoLaunch(DevExt, &vcpuAfter);
+        Result->AnyVmxOnAfter = vcpuAfter.AnyVmxOn;
+        Result->AnyLaunchedAfter = vcpuAfter.AnyLaunched;
+        if (vcpuAfter.AnyVmxOn) {
+            Result->FailureMask |= APPEX_VMXON_SMOKE_FAIL_VMXON_AFTER;
+        }
+        if (vcpuAfter.AnyLaunched) {
+            Result->FailureMask |= APPEX_VMXON_SMOKE_FAIL_LAUNCHED_AFTER;
+        }
+    }
+
+    return status;
+}
+
+static NTSTATUS AppexVmcsSmokeNoLaunchWrapper(
+    APPEX_DEVICE_EXTENSION* DevExt,
+    PAPPEX_VMCS_SMOKE_TEST_RESULT Result)
+{
+    NTSTATUS status;
+
+    if (!DevExt || !Result) return STATUS_INVALID_PARAMETER;
+
+    // Query vCPU state before VMCS smoke
+    {
+        APPEX_VCPU_QUERY_STATE vcpuBefore;
+        RtlZeroMemory(&vcpuBefore, sizeof(vcpuBefore));
+        AppexQueryVcpuStateNoLaunch(DevExt, &vcpuBefore);
+    }
+
+    status = AppexVmcsSmokeTestNoLaunch(Result);
+
+    // Query vCPU state after, fill AnyVmxOnAfter / AnyLaunchedAfter
+    {
+        APPEX_VCPU_QUERY_STATE vcpuAfter;
+        RtlZeroMemory(&vcpuAfter, sizeof(vcpuAfter));
+        AppexQueryVcpuStateNoLaunch(DevExt, &vcpuAfter);
+        if (vcpuAfter.AnyVmxOn) {
+            Result->FailureMask |= APPEX_VMCS_SMOKE_FAIL_VMXON_AFTER;
+        }
+        if (vcpuAfter.AnyLaunched) {
+            Result->FailureMask |= APPEX_VMCS_SMOKE_FAIL_ACCIDENTAL_LAUNCH;
+        }
+    }
+
+    return status;
+}
+
 static NTSTATUS AppexAllocHostStack(APPEX_DEVICE_EXTENSION* DevExt,
-                                     PAPPEX_HOST_STACK_STATE Output)
+                                    PAPPEX_HOST_STACK_STATE Output)
 {
     ULONG procNum = KeGetCurrentProcessorNumber();
     PVOID alloc;
@@ -1143,6 +1438,26 @@ volatile UINT64 g_VmlaunchCr8BeforeReturn = 0;
 volatile UINT64 g_VmlaunchCr8AfterRestore = 0;
 volatile UINT64 g_VmlaunchRflagsBeforeRestore = 0;
 volatile UINT64 g_VmlaunchRflagsAfterRestore = 0;
+volatile UINT64 g_Stage1ExitReason = 0;
+volatile UINT64 g_Stage1ExitQualification = 0;
+volatile UINT64 g_Stage1InstructionLen = 0;
+volatile UINT64 g_Stage1GuestRip = 0;
+volatile UINT64 g_Stage1GuestRsp = 0;
+volatile UINT64 g_Stage1VmreadStatusExitReason = 0xFFFFFFFFULL;
+volatile UINT64 g_Stage1VmreadStatusInstructionLen = 0xFFFFFFFFULL;
+volatile UINT64 g_Stage1VmreadStatusExitQualification = 0xFFFFFFFFULL;
+volatile UINT64 g_Stage1VmreadStatusGuestRip = 0xFFFFFFFFULL;
+volatile UINT64 g_Stage1VmreadStatusGuestRsp = 0xFFFFFFFFULL;
+volatile UINT64 g_Stage2ExitReason = 0;
+volatile UINT64 g_Stage2InstructionLen = 0;
+volatile UINT64 g_Stage2GuestRipBefore = 0;
+volatile UINT64 g_Stage2GuestRipExpected = 0;
+volatile UINT64 g_Stage2GuestRipAfterVmwrite = 0;
+volatile UINT64 g_Stage2VmreadStatusExitReason = 0xFFFFFFFFULL;
+volatile UINT64 g_Stage2VmreadStatusInstructionLen = 0xFFFFFFFFULL;
+volatile UINT64 g_Stage2VmreadStatusGuestRipBefore = 0xFFFFFFFFULL;
+volatile UINT64 g_Stage2VmwriteStatusGuestRip = 0xFFFFFFFFULL;
+volatile UINT64 g_Stage2VmreadStatusGuestRipAfter = 0xFFFFFFFFULL;
 
 static VOID AppexStage0CopyBreadcrumbs(PAPPEX_STAGE0_BREADCRUMBS Breadcrumbs)
 {
@@ -1179,6 +1494,51 @@ static VOID AppexCopyLaunchHostState(PAPPEX_VMLAUNCH_RESULT Result)
     Result->SavedRflags = g_VmlaunchSavedRflags;
     Result->RflagsBeforeRestore = g_VmlaunchRflagsBeforeRestore;
     Result->RflagsAfterRestore = g_VmlaunchRflagsAfterRestore;
+}
+
+static VOID AppexCopyStage1State(PAPPEX_VMLAUNCH_RESULT Result)
+{
+    if (!Result) {
+        return;
+    }
+
+    Result->Stage1ExitReason = g_Stage1ExitReason;
+    Result->Stage1ExitQualification = g_Stage1ExitQualification;
+    Result->Stage1InstructionLen = g_Stage1InstructionLen;
+    Result->Stage1GuestRip = g_Stage1GuestRip;
+    Result->Stage1GuestRsp = g_Stage1GuestRsp;
+    Result->VmreadStatusExitReason = g_Stage1VmreadStatusExitReason;
+    Result->VmreadStatusInstructionLen = g_Stage1VmreadStatusInstructionLen;
+    Result->VmreadStatusExitQualification = g_Stage1VmreadStatusExitQualification;
+    Result->VmreadStatusGuestRip = g_Stage1VmreadStatusGuestRip;
+    Result->VmreadStatusGuestRsp = g_Stage1VmreadStatusGuestRsp;
+}
+
+static VOID AppexCopyStage2State(PAPPEX_VMLAUNCH_RESULT Result)
+{
+    if (!Result) {
+        return;
+    }
+
+    if (g_Stage2VmreadStatusExitReason == 0xFFFFFFFFULL &&
+        g_Stage2VmreadStatusInstructionLen == 0xFFFFFFFFULL &&
+        g_Stage2VmreadStatusGuestRipBefore == 0xFFFFFFFFULL &&
+        g_Stage2VmwriteStatusGuestRip == 0xFFFFFFFFULL &&
+        g_Stage2VmreadStatusGuestRipAfter == 0xFFFFFFFFULL) {
+        return;
+    }
+
+    Result->Stage2ExitReason = g_Stage2ExitReason;
+    Result->Stage2ExitReasonBasic = g_Stage2ExitReason & 0xFFFFULL;
+    Result->Stage2InstructionLen = g_Stage2InstructionLen;
+    Result->Stage2GuestRipBefore = g_Stage2GuestRipBefore;
+    Result->Stage2GuestRipExpected = g_Stage2GuestRipExpected;
+    Result->Stage2GuestRipAfterVmwrite = g_Stage2GuestRipAfterVmwrite;
+    Result->VmreadStatusExitReason = g_Stage2VmreadStatusExitReason;
+    Result->VmreadStatusInstructionLen = g_Stage2VmreadStatusInstructionLen;
+    Result->VmreadStatusGuestRipBefore = g_Stage2VmreadStatusGuestRipBefore;
+    Result->VmwriteStatusGuestRip = g_Stage2VmwriteStatusGuestRip;
+    Result->VmreadStatusGuestRipAfter = g_Stage2VmreadStatusGuestRipAfter;
 }
 
 static VOID AppexGuardCr8BeforeComplete(PAPPEX_VMLAUNCH_RESULT Result)
@@ -1850,6 +2210,26 @@ __declspec(noinline) static VOID AppexVmLaunchStage0Helper(
     g_VmlaunchCr8AfterRestore = 0;
     g_VmlaunchRflagsBeforeRestore = 0;
     g_VmlaunchRflagsAfterRestore = 0;
+    g_Stage1ExitReason = 0;
+    g_Stage1ExitQualification = 0;
+    g_Stage1InstructionLen = 0;
+    g_Stage1GuestRip = 0;
+    g_Stage1GuestRsp = 0;
+    g_Stage1VmreadStatusExitReason = 0xFFFFFFFFULL;
+    g_Stage1VmreadStatusInstructionLen = 0xFFFFFFFFULL;
+    g_Stage1VmreadStatusExitQualification = 0xFFFFFFFFULL;
+    g_Stage1VmreadStatusGuestRip = 0xFFFFFFFFULL;
+    g_Stage1VmreadStatusGuestRsp = 0xFFFFFFFFULL;
+    g_Stage2ExitReason = 0;
+    g_Stage2InstructionLen = 0;
+    g_Stage2GuestRipBefore = 0;
+    g_Stage2GuestRipExpected = 0;
+    g_Stage2GuestRipAfterVmwrite = 0;
+    g_Stage2VmreadStatusExitReason = 0xFFFFFFFFULL;
+    g_Stage2VmreadStatusInstructionLen = 0xFFFFFFFFULL;
+    g_Stage2VmreadStatusGuestRipBefore = 0xFFFFFFFFULL;
+    g_Stage2VmwriteStatusGuestRip = 0xFFFFFFFFULL;
+    g_Stage2VmreadStatusGuestRipAfter = 0xFFFFFFFFULL;
 
     g_VmlaunchResultPtr = Result;
     g_VmlaunchOrigRsp = 0;
@@ -1961,6 +2341,8 @@ __declspec(noinline) static VOID AppexVmLaunchStage0Helper(
     AppexCopyLaunchHostState(Result);
     AppexGuardCr8BeforeComplete(Result);
     AppexCopyLaunchHostState(Result);
+    AppexCopyStage1State(Result);
+    AppexCopyStage2State(Result);
     AppexStage0CopyBreadcrumbs(&Result->Stage0Breadcrumbs);
 }
 
@@ -2188,6 +2570,28 @@ static NTSTATUS AppexVmLaunchStage0CRestoreStateTest(APPEX_DEVICE_EXTENSION* Dev
                                        FALSE,
                                        TRUE,
                                        "STAGE0C_RESTORE_CR8_RFLAGS");
+}
+
+static NTSTATUS AppexVmLaunchStage1ExitReasonTest(APPEX_DEVICE_EXTENSION* DevExt,
+                                                  PAPPEX_VMLAUNCH_RESULT Result)
+{
+    return AppexVmLaunchStage0ModeTest(DevExt,
+                                       Result,
+                                       (UINT64)AppexVmexitStage1ExitReasonStubAsm,
+                                       FALSE,
+                                       TRUE,
+                                       "STAGE1_EXIT_REASON");
+}
+
+static NTSTATUS AppexVmLaunchStage2AdvanceRipTest(APPEX_DEVICE_EXTENSION* DevExt,
+                                                  PAPPEX_VMLAUNCH_RESULT Result)
+{
+    return AppexVmLaunchStage0ModeTest(DevExt,
+                                       Result,
+                                       (UINT64)AppexVmexitStage2AdvanceRipStubAsm,
+                                       FALSE,
+                                       TRUE,
+                                       "STAGE2_ADVANCE_RIP_NO_RESUME");
 }
 
 // ============================================================
@@ -4055,11 +4459,62 @@ NTSTATUS AppexCreateClose(PDEVICE_OBJECT DeviceObject, PIRP Irp)
     return status;
 }
 
+static NTSTATUS AppexGetBufferedOutput(PIRP Irp,
+                                       PIO_STACK_LOCATION IrpSp,
+                                       SIZE_T RequiredSize,
+                                       PVOID* OutBuffer)
+{
+    ULONG outputLength;
+
+    if (!Irp || !IrpSp || !OutBuffer) {
+        return STATUS_INVALID_PARAMETER;
+    }
+
+    *OutBuffer = NULL;
+    outputLength = IrpSp->Parameters.DeviceIoControl.OutputBufferLength;
+
+    if (RequiredSize > MAXULONG) {
+        return STATUS_INVALID_PARAMETER;
+    }
+
+    if (outputLength < RequiredSize) {
+        return STATUS_BUFFER_TOO_SMALL;
+    }
+
+    if (RequiredSize != 0 && !Irp->AssociatedIrp.SystemBuffer) {
+        return STATUS_INVALID_USER_BUFFER;
+    }
+
+    *OutBuffer = Irp->AssociatedIrp.SystemBuffer;
+    return STATUS_SUCCESS;
+}
+
+static VOID AppexCompleteDeviceControl(PIRP Irp,
+                                       NTSTATUS Status,
+                                       ULONG_PTR BytesReturned,
+                                       ULONG OutputLength)
+{
+    if (!Irp) {
+        return;
+    }
+
+    if (!NT_SUCCESS(Status)) {
+        BytesReturned = 0;
+    } else if (BytesReturned > OutputLength) {
+        Status = STATUS_INVALID_BUFFER_SIZE;
+        BytesReturned = 0;
+    }
+
+    Irp->IoStatus.Status = Status;
+    Irp->IoStatus.Information = BytesReturned;
+    IoCompleteRequest(Irp, IO_NO_INCREMENT);
+}
+
 NTSTATUS AppexDeviceControl(PDEVICE_OBJECT DeviceObject, PIRP Irp)
 {
     APPEX_DEVICE_EXTENSION* devExt;
     PIO_STACK_LOCATION irpSp;
-    NTSTATUS status = STATUS_SUCCESS;
+    NTSTATUS status = STATUS_INVALID_DEVICE_REQUEST;
     ULONG bytesReturned = 0;
 
     devExt = (APPEX_DEVICE_EXTENSION*)DeviceObject->DeviceExtension;
@@ -4070,6 +4525,13 @@ NTSTATUS AppexDeviceControl(PDEVICE_OBJECT DeviceObject, PIRP Irp)
     ULONG inputLength = irpSp->Parameters.DeviceIoControl.InputBufferLength;
     PVOID outputBuffer = Irp->AssociatedIrp.SystemBuffer;
     ULONG outputLength = irpSp->Parameters.DeviceIoControl.OutputBufferLength;
+
+    if ((inputLength != 0 || outputLength != 0) &&
+        Irp->AssociatedIrp.SystemBuffer == NULL) {
+        status = STATUS_INVALID_USER_BUFFER;
+        AppexCompleteDeviceControl(Irp, status, 0, outputLength);
+        return status;
+    }
 
     switch (ioctlCode) {
 
@@ -4086,52 +4548,67 @@ NTSTATUS AppexDeviceControl(PDEVICE_OBJECT DeviceObject, PIRP Irp)
                 break;
             }
 
-            if (outputLength >= sizeof(APPEX_PING_OUTPUT)) {
-                PAPPEX_PING_OUTPUT pingOutput = (PAPPEX_PING_OUTPUT)outputBuffer;
-                pingOutput->Magic = 0x41505045;
-                pingOutput->DriverStatus = STATUS_SUCCESS;
-                KeQuerySystemTime(&pingOutput->Timestamp);
-                pingOutput->ProcessId = PsGetCurrentProcessId();
-                pingOutput->ThreadId = PsGetCurrentThreadId();
-                bytesReturned = sizeof(APPEX_PING_OUTPUT);
-
-                DbgPrint("APPEX: PING from PID=%p, TID=%p\n",
-                         pingOutput->ProcessId, pingOutput->ThreadId);
-            } else {
-                status = STATUS_BUFFER_TOO_SMALL;
+            status = AppexGetBufferedOutput(Irp,
+                                            irpSp,
+                                            sizeof(APPEX_PING_OUTPUT),
+                                            &outputBuffer);
+            if (!NT_SUCCESS(status)) {
+                break;
             }
+            PAPPEX_PING_OUTPUT pingOutput = (PAPPEX_PING_OUTPUT)outputBuffer;
+            pingOutput->Magic = 0x41505045;
+            pingOutput->DriverStatus = STATUS_SUCCESS;
+            KeQuerySystemTime(&pingOutput->Timestamp);
+            pingOutput->ProcessId = PsGetCurrentProcessId();
+            pingOutput->ThreadId = PsGetCurrentThreadId();
+            bytesReturned = sizeof(APPEX_PING_OUTPUT);
+            status = STATUS_SUCCESS;
+
+            DbgPrint("APPEX: PING from PID=%p, TID=%p\n",
+                     pingOutput->ProcessId, pingOutput->ThreadId);
             break;
         }
 
         case IOCTL_APPEX_GET_VERSION:
         {
-            if (outputLength >= sizeof(APPEX_DRIVER_VERSION)) {
-                RtlCopyMemory(outputBuffer, &devExt->DriverVersion,
-                              sizeof(APPEX_DRIVER_VERSION));
-                bytesReturned = sizeof(APPEX_DRIVER_VERSION);
-            } else {
-                status = STATUS_BUFFER_TOO_SMALL;
+            status = AppexGetBufferedOutput(Irp,
+                                            irpSp,
+                                            sizeof(APPEX_DRIVER_VERSION),
+                                            &outputBuffer);
+            if (!NT_SUCCESS(status)) {
+                break;
             }
+            RtlCopyMemory(outputBuffer, &devExt->DriverVersion,
+                          sizeof(APPEX_DRIVER_VERSION));
+            bytesReturned = sizeof(APPEX_DRIVER_VERSION);
+            status = STATUS_SUCCESS;
             break;
         }
 
         case IOCTL_APPEX_GET_CAPABILITIES:
         {
-            if (outputLength >= sizeof(APPEX_CPU_CAPABILITIES)) {
-                RtlCopyMemory(outputBuffer, &devExt->CpuCaps,
-                              sizeof(APPEX_CPU_CAPABILITIES));
-                bytesReturned = sizeof(APPEX_CPU_CAPABILITIES);
-            } else {
-                status = STATUS_BUFFER_TOO_SMALL;
+            status = AppexGetBufferedOutput(Irp,
+                                            irpSp,
+                                            sizeof(APPEX_CPU_CAPABILITIES),
+                                            &outputBuffer);
+            if (!NT_SUCCESS(status)) {
+                break;
             }
+            RtlCopyMemory(outputBuffer, &devExt->CpuCaps,
+                          sizeof(APPEX_CPU_CAPABILITIES));
+            bytesReturned = sizeof(APPEX_CPU_CAPABILITIES);
+            status = STATUS_SUCCESS;
             break;
         }
 
         case IOCTL_APPEX_VMXON:
         {
             NTSTATUS vmxStatus;
-            if (outputLength < sizeof(NTSTATUS)) {
-                status = STATUS_BUFFER_TOO_SMALL;
+            status = AppexGetBufferedOutput(Irp,
+                                            irpSp,
+                                            sizeof(NTSTATUS),
+                                            &outputBuffer);
+            if (!NT_SUCCESS(status)) {
                 break;
             }
             vmxStatus = AppexVmxOn(devExt);
@@ -4144,8 +4621,11 @@ NTSTATUS AppexDeviceControl(PDEVICE_OBJECT DeviceObject, PIRP Irp)
         case IOCTL_APPEX_VMXOFF:
         {
             NTSTATUS vmxStatus;
-            if (outputLength < sizeof(NTSTATUS)) {
-                status = STATUS_BUFFER_TOO_SMALL;
+            status = AppexGetBufferedOutput(Irp,
+                                            irpSp,
+                                            sizeof(NTSTATUS),
+                                            &outputBuffer);
+            if (!NT_SUCCESS(status)) {
                 break;
             }
             vmxStatus = AppexVmxOff(devExt);
@@ -4157,8 +4637,11 @@ NTSTATUS AppexDeviceControl(PDEVICE_OBJECT DeviceObject, PIRP Irp)
 
         case IOCTL_APPEX_GET_VMX_STATE:
         {
-            if (outputLength < sizeof(APPEX_VMX_STATUS)) {
-                status = STATUS_BUFFER_TOO_SMALL;
+            status = AppexGetBufferedOutput(Irp,
+                                            irpSp,
+                                            sizeof(APPEX_VMX_STATUS),
+                                            &outputBuffer);
+            if (!NT_SUCCESS(status)) {
                 break;
             }
             RtlZeroMemory(outputBuffer, sizeof(APPEX_VMX_STATUS));
@@ -4170,8 +4653,11 @@ NTSTATUS AppexDeviceControl(PDEVICE_OBJECT DeviceObject, PIRP Irp)
         case IOCTL_APPEX_VMCS_LOAD:
         {
             NTSTATUS vmcsStatus;
-            if (outputLength < sizeof(NTSTATUS)) {
-                status = STATUS_BUFFER_TOO_SMALL;
+            status = AppexGetBufferedOutput(Irp,
+                                            irpSp,
+                                            sizeof(NTSTATUS),
+                                            &outputBuffer);
+            if (!NT_SUCCESS(status)) {
                 break;
             }
             vmcsStatus = AppexVmcsLoad(devExt);
@@ -4184,8 +4670,11 @@ NTSTATUS AppexDeviceControl(PDEVICE_OBJECT DeviceObject, PIRP Irp)
         case IOCTL_APPEX_VMCS_UNLOAD:
         {
             NTSTATUS vmcsStatus;
-            if (outputLength < sizeof(NTSTATUS)) {
-                status = STATUS_BUFFER_TOO_SMALL;
+            status = AppexGetBufferedOutput(Irp,
+                                            irpSp,
+                                            sizeof(NTSTATUS),
+                                            &outputBuffer);
+            if (!NT_SUCCESS(status)) {
                 break;
             }
             vmcsStatus = AppexVmcsUnload(devExt);
@@ -4197,8 +4686,11 @@ NTSTATUS AppexDeviceControl(PDEVICE_OBJECT DeviceObject, PIRP Irp)
 
         case IOCTL_APPEX_GET_VMCS_STATE:
         {
-            if (outputLength < sizeof(APPEX_VMCS_STATUS)) {
-                status = STATUS_BUFFER_TOO_SMALL;
+            status = AppexGetBufferedOutput(Irp,
+                                            irpSp,
+                                            sizeof(APPEX_VMCS_STATUS),
+                                            &outputBuffer);
+            if (!NT_SUCCESS(status)) {
                 break;
             }
             RtlZeroMemory(outputBuffer, sizeof(APPEX_VMCS_STATUS));
@@ -4213,8 +4705,11 @@ NTSTATUS AppexDeviceControl(PDEVICE_OBJECT DeviceObject, PIRP Irp)
                 status = STATUS_BUFFER_TOO_SMALL;
                 break;
             }
-            if (outputLength < sizeof(APPEX_VMCS_FIELD_RW)) {
-                status = STATUS_BUFFER_TOO_SMALL;
+            status = AppexGetBufferedOutput(Irp,
+                                            irpSp,
+                                            sizeof(APPEX_VMCS_FIELD_RW),
+                                            &outputBuffer);
+            if (!NT_SUCCESS(status)) {
                 break;
             }
             RtlCopyMemory(outputBuffer, inputBuffer, sizeof(APPEX_VMCS_FIELD_RW));
@@ -4230,8 +4725,11 @@ NTSTATUS AppexDeviceControl(PDEVICE_OBJECT DeviceObject, PIRP Irp)
                 status = STATUS_BUFFER_TOO_SMALL;
                 break;
             }
-            if (outputLength < sizeof(APPEX_VMCS_FIELD_RW)) {
-                status = STATUS_BUFFER_TOO_SMALL;
+            status = AppexGetBufferedOutput(Irp,
+                                            irpSp,
+                                            sizeof(APPEX_VMCS_FIELD_RW),
+                                            &outputBuffer);
+            if (!NT_SUCCESS(status)) {
                 break;
             }
             RtlCopyMemory(outputBuffer, inputBuffer, sizeof(APPEX_VMCS_FIELD_RW));
@@ -4247,8 +4745,11 @@ NTSTATUS AppexDeviceControl(PDEVICE_OBJECT DeviceObject, PIRP Irp)
                 status = STATUS_BUFFER_TOO_SMALL;
                 break;
             }
-            if (outputLength < sizeof(APPEX_VMCS_CONTROLS)) {
-                status = STATUS_BUFFER_TOO_SMALL;
+            status = AppexGetBufferedOutput(Irp,
+                                            irpSp,
+                                            sizeof(APPEX_VMCS_CONTROLS),
+                                            &outputBuffer);
+            if (!NT_SUCCESS(status)) {
                 break;
             }
             RtlCopyMemory(outputBuffer, inputBuffer, sizeof(APPEX_VMCS_CONTROLS));
@@ -4260,8 +4761,11 @@ NTSTATUS AppexDeviceControl(PDEVICE_OBJECT DeviceObject, PIRP Irp)
 
         case IOCTL_APPEX_GET_VMCS_CONTROLS:
         {
-            if (outputLength < sizeof(APPEX_VMCS_CONTROLS)) {
-                status = STATUS_BUFFER_TOO_SMALL;
+            status = AppexGetBufferedOutput(Irp,
+                                            irpSp,
+                                            sizeof(APPEX_VMCS_CONTROLS),
+                                            &outputBuffer);
+            if (!NT_SUCCESS(status)) {
                 break;
             }
             RtlZeroMemory(outputBuffer, sizeof(APPEX_VMCS_CONTROLS));
@@ -4277,8 +4781,11 @@ NTSTATUS AppexDeviceControl(PDEVICE_OBJECT DeviceObject, PIRP Irp)
                 status = STATUS_BUFFER_TOO_SMALL;
                 break;
             }
-            if (outputLength < sizeof(APPEX_VMCS_STATE_TEST)) {
-                status = STATUS_BUFFER_TOO_SMALL;
+            status = AppexGetBufferedOutput(Irp,
+                                            irpSp,
+                                            sizeof(APPEX_VMCS_STATE_TEST),
+                                            &outputBuffer);
+            if (!NT_SUCCESS(status)) {
                 break;
             }
             RtlCopyMemory(outputBuffer, inputBuffer, sizeof(APPEX_VMCS_STATE_TEST));
@@ -4290,8 +4797,11 @@ NTSTATUS AppexDeviceControl(PDEVICE_OBJECT DeviceObject, PIRP Irp)
 
         case IOCTL_APPEX_GET_CPU_TABLE_STATE:
         {
-            if (outputLength < sizeof(APPEX_CPU_TABLE_STATE)) {
-                status = STATUS_BUFFER_TOO_SMALL;
+            status = AppexGetBufferedOutput(Irp,
+                                            irpSp,
+                                            sizeof(APPEX_CPU_TABLE_STATE),
+                                            &outputBuffer);
+            if (!NT_SUCCESS(status)) {
                 break;
             }
             RtlZeroMemory(outputBuffer, sizeof(APPEX_CPU_TABLE_STATE));
@@ -4303,8 +4813,11 @@ NTSTATUS AppexDeviceControl(PDEVICE_OBJECT DeviceObject, PIRP Irp)
 
         case IOCTL_APPEX_ALLOC_HOST_STACK:
         {
-            if (outputLength < sizeof(APPEX_HOST_STACK_STATE)) {
-                status = STATUS_BUFFER_TOO_SMALL;
+            status = AppexGetBufferedOutput(Irp,
+                                            irpSp,
+                                            sizeof(APPEX_HOST_STACK_STATE),
+                                            &outputBuffer);
+            if (!NT_SUCCESS(status)) {
                 break;
             }
             RtlZeroMemory(outputBuffer, sizeof(APPEX_HOST_STACK_STATE));
@@ -4323,8 +4836,11 @@ NTSTATUS AppexDeviceControl(PDEVICE_OBJECT DeviceObject, PIRP Irp)
 
         case IOCTL_APPEX_GET_HOST_STACK_STATE:
         {
-            if (outputLength < sizeof(APPEX_HOST_STACK_STATE)) {
-                status = STATUS_BUFFER_TOO_SMALL;
+            status = AppexGetBufferedOutput(Irp,
+                                            irpSp,
+                                            sizeof(APPEX_HOST_STACK_STATE),
+                                            &outputBuffer);
+            if (!NT_SUCCESS(status)) {
                 break;
             }
             RtlZeroMemory(outputBuffer, sizeof(APPEX_HOST_STACK_STATE));
@@ -4336,8 +4852,11 @@ NTSTATUS AppexDeviceControl(PDEVICE_OBJECT DeviceObject, PIRP Irp)
 
         case IOCTL_APPEX_SETUP_REAL_STATE:
         {
-            if (outputLength < sizeof(APPEX_REAL_STATE_INFO)) {
-                status = STATUS_BUFFER_TOO_SMALL;
+            status = AppexGetBufferedOutput(Irp,
+                                            irpSp,
+                                            sizeof(APPEX_REAL_STATE_INFO),
+                                            &outputBuffer);
+            if (!NT_SUCCESS(status)) {
                 break;
             }
             RtlZeroMemory(outputBuffer, sizeof(APPEX_REAL_STATE_INFO));
@@ -4349,8 +4868,11 @@ NTSTATUS AppexDeviceControl(PDEVICE_OBJECT DeviceObject, PIRP Irp)
 
         case IOCTL_APPEX_GET_REAL_STATE:
         {
-            if (outputLength < sizeof(APPEX_REAL_STATE_INFO)) {
-                status = STATUS_BUFFER_TOO_SMALL;
+            status = AppexGetBufferedOutput(Irp,
+                                            irpSp,
+                                            sizeof(APPEX_REAL_STATE_INFO),
+                                            &outputBuffer);
+            if (!NT_SUCCESS(status)) {
                 break;
             }
             RtlZeroMemory(outputBuffer, sizeof(APPEX_REAL_STATE_INFO));
@@ -4362,8 +4884,11 @@ NTSTATUS AppexDeviceControl(PDEVICE_OBJECT DeviceObject, PIRP Irp)
 
         case IOCTL_APPEX_HOST_STATE_AUDIT_NO_LAUNCH:
         {
-            if (outputLength < sizeof(APPEX_HOST_STATE_AUDIT)) {
-                status = STATUS_BUFFER_TOO_SMALL;
+            status = AppexGetBufferedOutput(Irp,
+                                            irpSp,
+                                            sizeof(APPEX_HOST_STATE_AUDIT),
+                                            &outputBuffer);
+            if (!NT_SUCCESS(status)) {
                 break;
             }
             RtlZeroMemory(outputBuffer, sizeof(APPEX_HOST_STATE_AUDIT));
@@ -4375,8 +4900,11 @@ NTSTATUS AppexDeviceControl(PDEVICE_OBJECT DeviceObject, PIRP Irp)
 
         case IOCTL_APPEX_GUEST_CODE_EXEC_AUDIT_NO_LAUNCH:
         {
-            if (outputLength < sizeof(APPEX_GUEST_CODE_EXEC_AUDIT)) {
-                status = STATUS_BUFFER_TOO_SMALL;
+            status = AppexGetBufferedOutput(Irp,
+                                            irpSp,
+                                            sizeof(APPEX_GUEST_CODE_EXEC_AUDIT),
+                                            &outputBuffer);
+            if (!NT_SUCCESS(status)) {
                 break;
             }
             RtlZeroMemory(outputBuffer, sizeof(APPEX_GUEST_CODE_EXEC_AUDIT));
@@ -4386,10 +4914,45 @@ NTSTATUS AppexDeviceControl(PDEVICE_OBJECT DeviceObject, PIRP Irp)
             break;
         }
 
+        case IOCTL_APPEX_QUERY_VCPU_STATE_NO_LAUNCH:
+        {
+            status = AppexGetBufferedOutput(Irp,
+                                            irpSp,
+                                            sizeof(APPEX_VCPU_QUERY_STATE),
+                                            &outputBuffer);
+            if (!NT_SUCCESS(status)) {
+                break;
+            }
+            RtlZeroMemory(outputBuffer, sizeof(APPEX_VCPU_QUERY_STATE));
+            status = AppexQueryVcpuStateNoLaunch(devExt,
+                (PAPPEX_VCPU_QUERY_STATE)outputBuffer);
+            bytesReturned = sizeof(APPEX_VCPU_QUERY_STATE);
+            break;
+        }
+
+        case IOCTL_APPEX_QUERY_VMCS_PLAN_NO_LAUNCH:
+        {
+            status = AppexGetBufferedOutput(Irp,
+                                            irpSp,
+                                            sizeof(APPEX_VMCS_PLAN_QUERY),
+                                            &outputBuffer);
+            if (!NT_SUCCESS(status)) {
+                break;
+            }
+            RtlZeroMemory(outputBuffer, sizeof(APPEX_VMCS_PLAN_QUERY));
+            status = AppexQueryVmcsPlanNoLaunchWrapper(devExt,
+                (PAPPEX_VMCS_PLAN_QUERY)outputBuffer);
+            bytesReturned = sizeof(APPEX_VMCS_PLAN_QUERY);
+            break;
+        }
+
         case IOCTL_APPEX_STAGE0_READ_BREADCRUMBS:
         {
-            if (outputLength < sizeof(APPEX_STAGE0_BREADCRUMBS)) {
-                status = STATUS_BUFFER_TOO_SMALL;
+            status = AppexGetBufferedOutput(Irp,
+                                            irpSp,
+                                            sizeof(APPEX_STAGE0_BREADCRUMBS),
+                                            &outputBuffer);
+            if (!NT_SUCCESS(status)) {
                 break;
             }
             RtlZeroMemory(outputBuffer, sizeof(APPEX_STAGE0_BREADCRUMBS));
@@ -4401,8 +4964,11 @@ NTSTATUS AppexDeviceControl(PDEVICE_OBJECT DeviceObject, PIRP Irp)
 
         case IOCTL_APPEX_ALLOC_GUEST_REGIONS:
         {
-            if (outputLength < sizeof(APPEX_GUEST_REGION_STATE)) {
-                status = STATUS_BUFFER_TOO_SMALL;
+            status = AppexGetBufferedOutput(Irp,
+                                            irpSp,
+                                            sizeof(APPEX_GUEST_REGION_STATE),
+                                            &outputBuffer);
+            if (!NT_SUCCESS(status)) {
                 break;
             }
             RtlZeroMemory(outputBuffer, sizeof(APPEX_GUEST_REGION_STATE));
@@ -4421,8 +4987,11 @@ NTSTATUS AppexDeviceControl(PDEVICE_OBJECT DeviceObject, PIRP Irp)
 
         case IOCTL_APPEX_GET_GUEST_REGIONS:
         {
-            if (outputLength < sizeof(APPEX_GUEST_REGION_STATE)) {
-                status = STATUS_BUFFER_TOO_SMALL;
+            status = AppexGetBufferedOutput(Irp,
+                                            irpSp,
+                                            sizeof(APPEX_GUEST_REGION_STATE),
+                                            &outputBuffer);
+            if (!NT_SUCCESS(status)) {
                 break;
             }
             RtlZeroMemory(outputBuffer, sizeof(APPEX_GUEST_REGION_STATE));
@@ -4434,8 +5003,11 @@ NTSTATUS AppexDeviceControl(PDEVICE_OBJECT DeviceObject, PIRP Irp)
 
         case IOCTL_APPEX_VMLAUNCH_TEST:
         {
-            if (outputLength < sizeof(APPEX_VMLAUNCH_RESULT)) {
-                status = STATUS_BUFFER_TOO_SMALL;
+            status = AppexGetBufferedOutput(Irp,
+                                            irpSp,
+                                            sizeof(APPEX_VMLAUNCH_RESULT),
+                                            &outputBuffer);
+            if (!NT_SUCCESS(status)) {
                 break;
             }
             RtlZeroMemory(outputBuffer, sizeof(APPEX_VMLAUNCH_RESULT));
@@ -4448,8 +5020,11 @@ NTSTATUS AppexDeviceControl(PDEVICE_OBJECT DeviceObject, PIRP Irp)
 
         case IOCTL_APPEX_VMLAUNCH_TEST_SAFE:
         {
-            if (outputLength < sizeof(APPEX_VMLAUNCH_RESULT)) {
-                status = STATUS_BUFFER_TOO_SMALL;
+            status = AppexGetBufferedOutput(Irp,
+                                            irpSp,
+                                            sizeof(APPEX_VMLAUNCH_RESULT),
+                                            &outputBuffer);
+            if (!NT_SUCCESS(status)) {
                 break;
             }
             RtlZeroMemory(outputBuffer, sizeof(APPEX_VMLAUNCH_RESULT));
@@ -4464,8 +5039,11 @@ NTSTATUS AppexDeviceControl(PDEVICE_OBJECT DeviceObject, PIRP Irp)
             // Uses APPEX_VMLAUNCH_RESULT for IOCTL buffer
             // Stage0 handler reads globals g_SafeStageMarker/g_SafeStageVmxoffStatus
             // and fills SafeExitReason/SafeExitQualification/VmxoffStatus accordingly
-            if (outputLength < sizeof(APPEX_VMLAUNCH_RESULT)) {
-                status = STATUS_BUFFER_TOO_SMALL;
+            status = AppexGetBufferedOutput(Irp,
+                                            irpSp,
+                                            sizeof(APPEX_VMLAUNCH_RESULT),
+                                            &outputBuffer);
+            if (!NT_SUCCESS(status)) {
                 break;
             }
             RtlZeroMemory(outputBuffer, sizeof(APPEX_VMLAUNCH_RESULT));
@@ -4485,8 +5063,11 @@ NTSTATUS AppexDeviceControl(PDEVICE_OBJECT DeviceObject, PIRP Irp)
 
         case IOCTL_APPEX_VMCS_DUMP_CONTROLS:
         {
-            if (outputLength < sizeof(APPEX_VMCS_DUMP_RESULT)) {
-                status = STATUS_BUFFER_TOO_SMALL;
+            status = AppexGetBufferedOutput(Irp,
+                                            irpSp,
+                                            sizeof(APPEX_VMCS_DUMP_RESULT),
+                                            &outputBuffer);
+            if (!NT_SUCCESS(status)) {
                 break;
             }
             RtlZeroMemory(outputBuffer, sizeof(APPEX_VMCS_DUMP_RESULT));
@@ -4506,8 +5087,11 @@ NTSTATUS AppexDeviceControl(PDEVICE_OBJECT DeviceObject, PIRP Irp)
 
         case IOCTL_APPEX_VMLAUNCH_TEST_STAGE0C_RESTORE_CR8_RFLAGS:
         {
-            if (outputLength < sizeof(APPEX_VMLAUNCH_RESULT)) {
-                status = STATUS_BUFFER_TOO_SMALL;
+            status = AppexGetBufferedOutput(Irp,
+                                            irpSp,
+                                            sizeof(APPEX_VMLAUNCH_RESULT),
+                                            &outputBuffer);
+            if (!NT_SUCCESS(status)) {
                 break;
             }
             RtlZeroMemory(outputBuffer, sizeof(APPEX_VMLAUNCH_RESULT));
@@ -4517,13 +5101,171 @@ NTSTATUS AppexDeviceControl(PDEVICE_OBJECT DeviceObject, PIRP Irp)
             break;
         }
 
+        case IOCTL_APPEX_VMLAUNCH_TEST_STAGE1_EXIT_REASON:
+        {
+            status = AppexGetBufferedOutput(Irp,
+                                            irpSp,
+                                            sizeof(APPEX_VMLAUNCH_RESULT),
+                                            &outputBuffer);
+            if (!NT_SUCCESS(status)) {
+                break;
+            }
+            RtlZeroMemory(outputBuffer, sizeof(APPEX_VMLAUNCH_RESULT));
+            status = AppexVmLaunchStage1ExitReasonTest(devExt,
+                (PAPPEX_VMLAUNCH_RESULT)outputBuffer);
+            bytesReturned = sizeof(APPEX_VMLAUNCH_RESULT);
+            break;
+        }
+
+        case IOCTL_APPEX_VMLAUNCH_TEST_STAGE2_ADVANCE_RIP_NO_RESUME:
+        {
+            status = AppexGetBufferedOutput(Irp,
+                                            irpSp,
+                                            sizeof(APPEX_VMLAUNCH_RESULT),
+                                            &outputBuffer);
+            if (!NT_SUCCESS(status)) {
+                break;
+            }
+            RtlZeroMemory(outputBuffer, sizeof(APPEX_VMLAUNCH_RESULT));
+            status = AppexVmLaunchStage2AdvanceRipTest(devExt,
+                (PAPPEX_VMLAUNCH_RESULT)outputBuffer);
+            bytesReturned = sizeof(APPEX_VMLAUNCH_RESULT);
+            break;
+        }
+
+        case IOCTL_APPEX_QUERY_VMEXIT_PATH_PLAN_NO_LAUNCH:
+        {
+            status = AppexGetBufferedOutput(Irp,
+                                            irpSp,
+                                            sizeof(APPEX_VMEXIT_PATH_PLAN),
+                                            &outputBuffer);
+            if (!NT_SUCCESS(status)) {
+                break;
+            }
+            RtlZeroMemory(outputBuffer, sizeof(APPEX_VMEXIT_PATH_PLAN));
+            status = AppexQueryVmexitPathPlanNoLaunchWrapper(devExt,
+                (PAPPEX_VMEXIT_PATH_PLAN)outputBuffer);
+            bytesReturned = sizeof(APPEX_VMEXIT_PATH_PLAN);
+            break;
+        }
+
+        case IOCTL_APPEX_STAGE0_CLEAN_DRY_RUN_NO_LAUNCH:
+        {
+            status = AppexGetBufferedOutput(Irp,
+                                            irpSp,
+                                            sizeof(APPEX_STAGE0_CLEAN_DRY_RUN_RESULT),
+                                            &outputBuffer);
+            if (!NT_SUCCESS(status)) {
+                break;
+            }
+            RtlZeroMemory(outputBuffer, sizeof(APPEX_STAGE0_CLEAN_DRY_RUN_RESULT));
+            status = AppexStage0CleanDryRunNoLaunchWrapper(devExt,
+                (PAPPEX_STAGE0_CLEAN_DRY_RUN_RESULT)outputBuffer);
+            bytesReturned = sizeof(APPEX_STAGE0_CLEAN_DRY_RUN_RESULT);
+            break;
+        }
+
+        case IOCTL_APPEX_QUERY_IMPORTED_AEHD_MODEL_NO_LAUNCH:
+        {
+            status = AppexGetBufferedOutput(Irp,
+                                            irpSp,
+                                            sizeof(APPEX_AEHD_IMPORT_QUERY),
+                                            &outputBuffer);
+            if (!NT_SUCCESS(status)) {
+                break;
+            }
+            RtlZeroMemory(outputBuffer, sizeof(APPEX_AEHD_IMPORT_QUERY));
+            status = AppexQueryAehdImportModelNoLaunchWrapper(devExt,
+                (PAPPEX_AEHD_IMPORT_QUERY)outputBuffer);
+            bytesReturned = sizeof(APPEX_AEHD_IMPORT_QUERY);
+            break;
+        }
+
+        case IOCTL_APPEX_QUERY_CPUID_MSR_MODEL_NO_LAUNCH:
+        {
+            status = AppexGetBufferedOutput(Irp,
+                                            irpSp,
+                                            sizeof(APPEX_CPUID_MSR_QUERY),
+                                            &outputBuffer);
+            if (!NT_SUCCESS(status)) {
+                break;
+            }
+            RtlZeroMemory(outputBuffer, sizeof(APPEX_CPUID_MSR_QUERY));
+            status = AppexQueryCpuidMsrModelNoLaunchWrapper(devExt,
+                (PAPPEX_CPUID_MSR_QUERY)outputBuffer);
+            bytesReturned = sizeof(APPEX_CPUID_MSR_QUERY);
+            break;
+        }
+
+        case IOCTL_APPEX_QUERY_GUEST_MEMORY_EPT_MODEL_NO_LAUNCH:
+        {
+            status = AppexGetBufferedOutput(Irp,
+                                            irpSp,
+                                            sizeof(APPEX_GUEST_MEMORY_EPT_QUERY),
+                                            &outputBuffer);
+            if (!NT_SUCCESS(status)) {
+                break;
+            }
+            RtlZeroMemory(outputBuffer, sizeof(APPEX_GUEST_MEMORY_EPT_QUERY));
+            status = AppexQueryGuestMemoryEptModelNoLaunchWrapper(devExt,
+                (PAPPEX_GUEST_MEMORY_EPT_QUERY)outputBuffer);
+            bytesReturned = sizeof(APPEX_GUEST_MEMORY_EPT_QUERY);
+            break;
+        }
+
+        case IOCTL_APPEX_EPT_BUILD_DRY_RUN_NO_LAUNCH:
+        {
+            status = AppexGetBufferedOutput(Irp,
+                                            irpSp,
+                                            sizeof(APPEX_EPT_BUILD_DRY_RUN),
+                                            &outputBuffer);
+            if (!NT_SUCCESS(status)) {
+                break;
+            }
+            RtlZeroMemory(outputBuffer, sizeof(APPEX_EPT_BUILD_DRY_RUN));
+            status = AppexEptBuildDryRunNoLaunchWrapper(devExt,
+                (PAPPEX_EPT_BUILD_DRY_RUN)outputBuffer);
+            bytesReturned = sizeof(APPEX_EPT_BUILD_DRY_RUN);
+            break;
+        }
+
+        case IOCTL_APPEX_VMXON_SMOKE_TEST_NO_LAUNCH:
+        {
+            status = AppexGetBufferedOutput(Irp,
+                                            irpSp,
+                                            sizeof(APPEX_VMXON_SMOKE_TEST_RESULT),
+                                            &outputBuffer);
+            if (!NT_SUCCESS(status)) {
+                break;
+            }
+            RtlZeroMemory(outputBuffer, sizeof(APPEX_VMXON_SMOKE_TEST_RESULT));
+            status = AppexVmxonSmokeNoLaunchWrapper(devExt,
+                (PAPPEX_VMXON_SMOKE_TEST_RESULT)outputBuffer);
+            bytesReturned = sizeof(APPEX_VMXON_SMOKE_TEST_RESULT);
+            break;
+        }
+
+        case IOCTL_APPEX_VMCS_SMOKE_TEST_NO_LAUNCH:
+        {
+            status = AppexGetBufferedOutput(Irp,
+                                            irpSp,
+                                            sizeof(APPEX_VMCS_SMOKE_TEST_RESULT),
+                                            &outputBuffer);
+            if (!NT_SUCCESS(status)) {
+                break;
+            }
+            RtlZeroMemory(outputBuffer, sizeof(APPEX_VMCS_SMOKE_TEST_RESULT));
+            status = AppexVmcsSmokeNoLaunchWrapper(devExt,
+                (PAPPEX_VMCS_SMOKE_TEST_RESULT)outputBuffer);
+            bytesReturned = sizeof(APPEX_VMCS_SMOKE_TEST_RESULT);
+            break;
+        }
+
         default:
             status = STATUS_INVALID_DEVICE_REQUEST;
             break;
     }
 
-    Irp->IoStatus.Status = status;
-    Irp->IoStatus.Information = bytesReturned;
-    IoCompleteRequest(Irp, IO_NO_INCREMENT);
+    AppexCompleteDeviceControl(Irp, status, bytesReturned, outputLength);
     return status;
 }

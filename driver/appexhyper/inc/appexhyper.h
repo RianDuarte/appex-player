@@ -59,6 +59,30 @@ extern "C" {
 #define IOCTL_APPEX_VMLAUNCH_TEST_STAGE0B_VMXOFF_IN_STUB CTL_CODE(FILE_DEVICE_UNKNOWN, 0x830, METHOD_BUFFERED, FILE_ANY_ACCESS)
 // Fase 4.5M: Stage0C CPUID smoke test; stub restores CR8/RFLAGS before returning to C.
 #define IOCTL_APPEX_VMLAUNCH_TEST_STAGE0C_RESTORE_CR8_RFLAGS CTL_CODE(FILE_DEVICE_UNKNOWN, 0x831, METHOD_BUFFERED, FILE_ANY_ACCESS)
+// Fase 4.5N: Stage1 minimal CPUID exit reason capture; no VMRESUME.
+#define IOCTL_APPEX_VMLAUNCH_TEST_STAGE1_EXIT_REASON CTL_CODE(FILE_DEVICE_UNKNOWN, 0x832, METHOD_BUFFERED, FILE_ANY_ACCESS)
+// Fase 4.5O: Stage2 advances GUEST_RIP after CPUID VMEXIT; no VMRESUME.
+#define IOCTL_APPEX_VMLAUNCH_TEST_STAGE2_ADVANCE_RIP_NO_RESUME CTL_CODE(FILE_DEVICE_UNKNOWN, 0x833, METHOD_BUFFERED, FILE_ANY_ACCESS)
+// Fase 4.6C: query VMX core/vCPU architecture state. No VMXON, no VMLAUNCH, no VMRESUME.
+#define IOCTL_APPEX_QUERY_VCPU_STATE_NO_LAUNCH CTL_CODE(FILE_DEVICE_UNKNOWN, 0x834, METHOD_BUFFERED, FILE_ANY_ACCESS)
+// Fase 4.6D: query VMCS build plan (no-launch). No VMXON, no VMLAUNCH, no VMRESUME.
+#define IOCTL_APPEX_QUERY_VMCS_PLAN_NO_LAUNCH  CTL_CODE(FILE_DEVICE_UNKNOWN, 0x835, METHOD_BUFFERED, FILE_ANY_ACCESS)
+// Fase 4.6E: query VM-exit path plan (no-launch audit). No VMXON, no VMLAUNCH, no VMRESUME.
+#define IOCTL_APPEX_QUERY_VMEXIT_PATH_PLAN_NO_LAUNCH CTL_CODE(FILE_DEVICE_UNKNOWN, 0x836, METHOD_BUFFERED, FILE_ANY_ACCESS)
+// Fase 4.6F: clean Stage0 dry-run pre-launch validation. No VMLAUNCH, no VMRESUME, no runtime.
+#define IOCTL_APPEX_STAGE0_CLEAN_DRY_RUN_NO_LAUNCH CTL_CODE(FILE_DEVICE_UNKNOWN, 0x837, METHOD_BUFFERED, FILE_ANY_ACCESS)
+// Fase 4.6G: query imported AEHD model status. No VMXON, no VMLAUNCH, no VMRESUME.
+#define IOCTL_APPEX_QUERY_IMPORTED_AEHD_MODEL_NO_LAUNCH CTL_CODE(FILE_DEVICE_UNKNOWN, 0x838, METHOD_BUFFERED, FILE_ANY_ACCESS)
+// Fase 4.6H: query AEHD-inspired CPUID and MSR model. No VMXON, no VMLAUNCH, no VMRESUME.
+#define IOCTL_APPEX_QUERY_CPUID_MSR_MODEL_NO_LAUNCH CTL_CODE(FILE_DEVICE_UNKNOWN, 0x839, METHOD_BUFFERED, FILE_ANY_ACCESS)
+// Fase 4.6I: query AEHD-inspired guest memory and EPT model. No VMXON, no VMLAUNCH, no VMRESUME.
+#define IOCTL_APPEX_QUERY_GUEST_MEMORY_EPT_MODEL_NO_LAUNCH CTL_CODE(FILE_DEVICE_UNKNOWN, 0x83A, METHOD_BUFFERED, FILE_ANY_ACCESS)
+// Fase 4.6J: EPT page table builder dry-run. No VMXON, no VMLAUNCH, no VMRESUME, no INVEPT.
+#define IOCTL_APPEX_EPT_BUILD_DRY_RUN_NO_LAUNCH CTL_CODE(FILE_DEVICE_UNKNOWN, 0x83B, METHOD_BUFFERED, FILE_ANY_ACCESS)
+// Fase 4.7A: controlled VMXON smoke test. No VMLAUNCH, no VMRESUME, no INVEPT.
+#define IOCTL_APPEX_VMXON_SMOKE_TEST_NO_LAUNCH CTL_CODE(FILE_DEVICE_UNKNOWN, 0x83C, METHOD_BUFFERED, FILE_ANY_ACCESS)
+// Fase 4.7B: controlled VMCS smoke test (VMCLEAR/VMPTRLD/VMWRITE/VMREAD). No VMLAUNCH, no VMRESUME, no INVEPT.
+#define IOCTL_APPEX_VMCS_SMOKE_TEST_NO_LAUNCH  CTL_CODE(FILE_DEVICE_UNKNOWN, 0x83D, METHOD_BUFFERED, FILE_ANY_ACCESS)
 #define IOCTL_APPEX_FREE_GUEST_REGIONS    CTL_CODE(FILE_DEVICE_UNKNOWN, 0x826, METHOD_BUFFERED, FILE_ANY_ACCESS)
 #define IOCTL_APPEX_GET_GUEST_REGIONS     CTL_CODE(FILE_DEVICE_UNKNOWN, 0x827, METHOD_BUFFERED, FILE_ANY_ACCESS)
 
@@ -496,6 +520,25 @@ typedef struct _APPEX_VMLAUNCH_RESULT {
     UINT64  RflagsBeforeRestore;
     UINT64  RflagsAfterRestore;
     UINT64  Cr8GuardFixed;
+    UINT64  Stage1ExitReason;
+    UINT64  Stage1ExitQualification;
+    UINT64  Stage1InstructionLen;
+    UINT64  Stage1GuestRip;
+    UINT64  Stage1GuestRsp;
+    UINT64  VmreadStatusExitReason;
+    UINT64  VmreadStatusInstructionLen;
+    UINT64  VmreadStatusExitQualification;
+    UINT64  VmreadStatusGuestRip;
+    UINT64  VmreadStatusGuestRsp;
+    UINT64  Stage2ExitReason;
+    UINT64  Stage2ExitReasonBasic;
+    UINT64  Stage2InstructionLen;
+    UINT64  Stage2GuestRipBefore;
+    UINT64  Stage2GuestRipExpected;
+    UINT64  Stage2GuestRipAfterVmwrite;
+    UINT64  VmreadStatusGuestRipBefore;
+    UINT64  VmwriteStatusGuestRip;
+    UINT64  VmreadStatusGuestRipAfter;
 } APPEX_VMLAUNCH_RESULT;
 typedef APPEX_VMLAUNCH_RESULT *PAPPEX_VMLAUNCH_RESULT;
 
@@ -525,6 +568,44 @@ typedef struct _APPEX_GUEST_REGION_STATE {
 } APPEX_GUEST_REGION_STATE;
 typedef APPEX_GUEST_REGION_STATE *PAPPEX_GUEST_REGION_STATE;
 
+// Fase 4.6C: public no-launch vCPU/core state snapshot.
+#define APPEX_MAX_VCPU_SNAPSHOTS 64U
+
+typedef struct _APPEX_VCPU_SNAPSHOT {
+    UINT32  CpuIndex;
+    UINT32  Reserved0;
+    UINT32  VmxOn;
+    UINT32  VmcsLoaded;
+    UINT32  Launched;
+    UINT32  Reserved1;
+    UINT64  VmxonRegionVa;
+    UINT64  VmxonRegionPa;
+    UINT64  VmcsRegionVa;
+    UINT64  VmcsRegionPa;
+    UINT64  HostStackVa;
+    UINT64  HostStackSize;
+    UINT64  HostRsp;
+    UINT64  HostRip;
+    UINT64  GuestRip;
+    UINT64  GuestRsp;
+    UINT64  LastExitReason;
+    UINT64  LastVmInstructionError;
+} APPEX_VCPU_SNAPSHOT;
+typedef APPEX_VCPU_SNAPSHOT *PAPPEX_VCPU_SNAPSHOT;
+
+typedef struct _APPEX_VCPU_QUERY_STATE {
+    NTSTATUS DriverStatus;
+    UINT32  CpuCount;
+    UINT32  VcpuStructSize;
+    UINT32  VmxCoreInitialized;
+    UINT32  AnyVmxOn;
+    UINT32  AnyLaunched;
+    UINT32  SnapshotCount;
+    UINT64  Reserved0;
+    APPEX_VCPU_SNAPSHOT Snapshots[APPEX_MAX_VCPU_SNAPSHOTS];
+} APPEX_VCPU_QUERY_STATE;
+typedef APPEX_VCPU_QUERY_STATE *PAPPEX_VCPU_QUERY_STATE;
+
 // Fase 4.5B: Host stack state
 typedef struct _APPEX_HOST_STACK_STATE {
     UINT64  StackBase;
@@ -533,6 +614,396 @@ typedef struct _APPEX_HOST_STACK_STATE {
     NTSTATUS Status;
 } APPEX_HOST_STACK_STATE;
 typedef APPEX_HOST_STACK_STATE *PAPPEX_HOST_STACK_STATE;
+
+// Fase 4.6D: VMCS build plan — computed no-launch plan for VMCS fields.
+typedef struct _APPEX_VMCS_BUILD_PLAN {
+    // Control fields
+    UINT64  PinBasedControls;
+    UINT64  PrimaryProcessorControls;
+    UINT64  SecondaryProcessorControls;
+    UINT64  VmExitControls;
+    UINT64  VmEntryControls;
+    UINT64  ExceptionBitmap;
+
+    // Host state
+    UINT64  HostCr0;
+    UINT64  HostCr3;
+    UINT64  HostCr4;
+    UINT64  HostRsp;
+    UINT64  HostRip;
+    UINT64  HostFsBase;
+    UINT64  HostGsBase;
+    UINT64  HostTrBase;
+    UINT64  HostGdtrBase;
+    UINT64  HostIdtrBase;
+    UINT64  HostEfer;
+    USHORT  HostCsSelector;
+    USHORT  HostSsSelector;
+    USHORT  HostDsSelector;
+    USHORT  HostEsSelector;
+    USHORT  HostFsSelector;
+    USHORT  HostGsSelector;
+    USHORT  HostTrSelector;
+    USHORT  Reserved0;
+
+    // Guest state
+    UINT64  GuestCr0;
+    UINT64  GuestCr3;
+    UINT64  GuestCr4;
+    UINT64  GuestRip;
+    UINT64  GuestRsp;
+    UINT64  GuestRflags;
+    UINT64  GuestEfer;
+    UINT64  GuestCodePa;
+    UINT64  GuestCodeBytes;
+
+    // Validation masks
+    UINT64  ValidationMask;
+    UINT64  FailureMask;
+
+    // Flags
+    UINT32  HostStatePass;
+    UINT32  GuestStatePass;
+    UINT32  ControlsPass;
+    UINT32  GuestCodeExecutablePass;
+    UINT32  NoLaunchExecuted;
+    UINT32  AvailableProcessorCount;
+    UINT32  TargetProcessor;
+    UINT32  Reserved1;
+
+    // CR fixed masks
+    UINT64  FixedCr0Must1;
+    UINT64  FixedCr0Allowed1;
+    UINT64  FixedCr4Must1;
+    UINT64  FixedCr4Allowed1;
+} APPEX_VMCS_BUILD_PLAN;
+typedef APPEX_VMCS_BUILD_PLAN *PAPPEX_VMCS_BUILD_PLAN;
+
+typedef struct _APPEX_VMCS_PLAN_QUERY {
+    NTSTATUS DriverStatus;
+    UINT32   VmInstructionError;
+    UINT32   Reserved0;
+    APPEX_VMCS_BUILD_PLAN Plan;
+} APPEX_VMCS_PLAN_QUERY;
+typedef APPEX_VMCS_PLAN_QUERY *PAPPEX_VMCS_PLAN_QUERY;
+
+// Fase 4.6F: clean Stage0 dry-run pre-launch validation result.
+// Executa validação completa do estado sem VMLAUNCH, VMRESUME ou runtime.
+typedef struct _APPEX_STAGE0_CLEAN_DRY_RUN_RESULT {
+    UINT32 Size;
+    UINT32 Version;
+
+    UINT64 Flags;
+    UINT64 ValidationMask;
+    UINT64 FailureMask;
+
+    UINT64 VcpuCount;
+    UINT64 TargetCpu;
+    UINT64 VmxCoreInitialized;
+
+    UINT64 HostStackVa;
+    UINT64 HostStackSize;
+    UINT64 GuestCodeVa;
+    UINT64 GuestCodePa;
+
+    UINT64 VmcsPlanControlsPass;
+    UINT64 VmcsPlanHostStatePass;
+    UINT64 VmcsPlanGuestStatePass;
+    UINT64 VmcsPlanFailureMask;
+
+    UINT64 VmexitContextSize;
+    UINT64 VmexitStubVa;
+    UINT64 LaunchEnterStubVa;
+    UINT64 LaunchReturnStubVa;
+
+    UINT64 WouldExecuteVmxon;
+    UINT64 WouldExecuteVmlaunch;
+    UINT64 RuntimeExecuted;
+} APPEX_STAGE0_CLEAN_DRY_RUN_RESULT;
+typedef APPEX_STAGE0_CLEAN_DRY_RUN_RESULT *PAPPEX_STAGE0_CLEAN_DRY_RUN_RESULT;
+
+#define APPEX_STAGE0_DRY_RUN_FLAG_VCPU_READY             0x00000001ULL
+#define APPEX_STAGE0_DRY_RUN_FLAG_VMCS_PLAN_READY        0x00000002ULL
+#define APPEX_STAGE0_DRY_RUN_FLAG_VMEXIT_PATH_READY      0x00000004ULL
+#define APPEX_STAGE0_DRY_RUN_FLAG_HOST_STACK_READY       0x00000008ULL
+#define APPEX_STAGE0_DRY_RUN_FLAG_GUEST_CODE_READY       0x00000010ULL
+#define APPEX_STAGE0_DRY_RUN_FLAG_LEGACY_BLOCKED         0x00000020ULL
+#define APPEX_STAGE0_DRY_RUN_FLAG_NO_LAUNCH_EXECUTED     0x00000040ULL
+#define APPEX_STAGE0_DRY_RUN_FLAG_WOULD_EXECUTE_VMXON    0x00000080ULL
+#define APPEX_STAGE0_DRY_RUN_FLAG_WOULD_EXECUTE_VMLAUNCH 0x00000100ULL
+#define APPEX_STAGE0_DRY_RUN_FLAG_DRY_RUN_PASS           0x00000200ULL
+
+// Fase 4.6G: AEHD import model query result
+// Adapted from: https://github.com/google/android-emulator-hypervisor-driver
+// Commit: 84d47bedf13301d7ed73a8e46ca2576a96f3c64e, License: GPL v2
+typedef struct _APPEX_AEHD_IMPORT_QUERY {
+    UINT32 Size;
+    UINT32 Version;
+    UINT64 Flags;
+    UINT64 AehdMaxVcpus;
+    UINT64 AehdMaxMemorySlots;
+    UINT64 AehdMaxVcpuId;
+    UINT64 AehdMemSlotGranularity;
+    UINT64 AppexVcpuCount;
+    UINT64 AppexMaxProcessors;
+    UINT64 AppexMemSlotCount;
+    UINT64 VmModelExists;
+    UINT64 VcpuModelExists;
+    UINT64 MemorySlotModelExists;
+    UINT64 RunModelExists;
+    UINT64 RuntimeExecuted;
+    UINT64 VmxonExecuted;
+    UINT64 VmlaunchExecuted;
+    CHAR   ReferenceCommit[64];
+    CHAR   License[32];
+} APPEX_AEHD_IMPORT_QUERY;
+typedef APPEX_AEHD_IMPORT_QUERY *PAPPEX_AEHD_IMPORT_QUERY;
+
+#define APPEX_AEHD_IMPORT_FLAG_VM_MODEL_READY        0x00000001ULL
+#define APPEX_AEHD_IMPORT_FLAG_VCPU_MODEL_READY       0x00000002ULL
+#define APPEX_AEHD_IMPORT_FLAG_MEM_SLOT_MODEL_READY   0x00000004ULL
+#define APPEX_AEHD_IMPORT_FLAG_RUN_MODEL_READY        0x00000008ULL
+#define APPEX_AEHD_IMPORT_FLAG_NO_RUNTIME_EXECUTED    0x00000010ULL
+#define APPEX_AEHD_IMPORT_FLAG_NO_VMXON_EXECUTED      0x00000020ULL
+#define APPEX_AEHD_IMPORT_FLAG_NO_VMLAUNCH_EXECUTED   0x00000040ULL
+#define APPEX_AEHD_IMPORT_FLAG_APPEX_IS_PRIMARY       0x00000080ULL
+#define APPEX_AEHD_IMPORT_FLAG_ATTRIBUTION_PRESERVED  0x00000100ULL
+
+// Fase 4.6H: CPUID + MSR model query (AEHD-inspired, APPEX-native)
+// Reference: https://github.com/google/android-emulator-hypervisor-driver
+// Commit: 84d47bedf13301d7ed73a8e46ca2576a96f3c64e, License: GPL v2 (inspiration only)
+typedef struct _APPEX_CPUID_MSR_QUERY {
+    UINT32 Size;
+    UINT32 Version;
+    UINT64 Flags;
+    UINT32 CpuidLeafCount;
+    UINT32 CpuidFeaturePolicyVersion;
+    UINT32 CpuidFeatureWordCount;
+    UINT32 MsrModelCount;
+    UINT32 MsrPassThroughCount;
+    UINT32 MsrInterceptCount;
+    UINT32 MsrBitmapPlanReady;
+    UINT64 RuntimeExecuted;
+    UINT64 VmxonExecuted;
+    UINT64 VmlaunchExecuted;
+    CHAR   ReferenceCommit[64];
+    CHAR   License[32];
+    CHAR   Origin[80];
+} APPEX_CPUID_MSR_QUERY;
+typedef APPEX_CPUID_MSR_QUERY *PAPPEX_CPUID_MSR_QUERY;
+
+#define APPEX_CPUID_MSR_FLAG_AEHD_INSPIRED_CPUID_MODEL   0x00000001ULL
+#define APPEX_CPUID_MSR_FLAG_AEHD_INSPIRED_MSR_MODEL     0x00000002ULL
+#define APPEX_CPUID_MSR_FLAG_MSR_BITMAP_PLAN_READY       0x00000004ULL
+#define APPEX_CPUID_MSR_FLAG_NO_RUNTIME_EXECUTED         0x00000008ULL
+#define APPEX_CPUID_MSR_FLAG_NO_VMXON_EXECUTED           0x00000010ULL
+#define APPEX_CPUID_MSR_FLAG_NO_VMLAUNCH_EXECUTED        0x00000020ULL
+#define APPEX_CPUID_MSR_FLAG_APPEX_IS_PRIMARY            0x00000040ULL
+#define APPEX_CPUID_MSR_FLAG_ATTRIBUTION_PRESERVED       0x00000080ULL
+#define APPEX_CPUID_MSR_FLAG_REIMPLEMENTED_NOT_COPIED    0x00000100ULL
+#define APPEX_CPUID_MSR_FLAG_CPUID_MODEL_READY           0x00000200ULL
+#define APPEX_CPUID_MSR_FLAG_MSR_MODEL_READY             0x00000400ULL
+
+// Fase 4.6I: guest memory and EPT model query (AEHD-inspired, APPEX-native)
+// Reference: https://github.com/google/android-emulator-hypervisor-driver
+// Commit: 84d47bedf13301d7ed73a8e46ca2576a96f3c64e, License: GPL v2 (inspiration only)
+typedef struct _APPEX_GUEST_MEMORY_EPT_QUERY {
+    UINT32 Size;
+    UINT32 Version;
+    UINT64 Flags;
+    UINT64 RuntimeExecuted;
+    UINT64 VmxonExecuted;
+    UINT64 VmlaunchExecuted;
+    UINT32 GuestMemorySlotCount;
+    UINT32 GuestMemorySlotCapacity;
+    UINT32 EptRegionCount;
+    UINT32 EptPlanReady;
+    UINT32 EptActive;
+    UINT32 GuestMemoryModelReady;
+    UINT64 TotalPlannedGuestMemory;
+    UINT64 ValidationMask;
+    UINT64 FailureMask;
+    CHAR   ReferenceCommit[64];
+    CHAR   License[32];
+    CHAR   Origin[80];
+} APPEX_GUEST_MEMORY_EPT_QUERY;
+typedef APPEX_GUEST_MEMORY_EPT_QUERY *PAPPEX_GUEST_MEMORY_EPT_QUERY;
+
+#define APPEX_GUEST_MEMORY_EPT_FLAG_NO_RUNTIME_EXECUTED      0x00000001ULL
+#define APPEX_GUEST_MEMORY_EPT_FLAG_NO_VMXON_EXECUTED        0x00000002ULL
+#define APPEX_GUEST_MEMORY_EPT_FLAG_NO_VMLAUNCH_EXECUTED     0x00000004ULL
+#define APPEX_GUEST_MEMORY_EPT_FLAG_APPEX_IS_PRIMARY         0x00000008ULL
+#define APPEX_GUEST_MEMORY_EPT_FLAG_ATTRIBUTION_PRESERVED    0x00000010ULL
+#define APPEX_GUEST_MEMORY_EPT_FLAG_REIMPLEMENTED_NOT_COPIED 0x00000020ULL
+#define APPEX_GUEST_MEMORY_EPT_FLAG_AEHD_INSPIRED_GUEST_MEM  0x00000040ULL
+#define APPEX_GUEST_MEMORY_EPT_FLAG_AEHD_INSPIRED_EPT_MODEL  0x00000080ULL
+#define APPEX_GUEST_MEMORY_EPT_FLAG_GUEST_MEMORY_MODEL_READY 0x00000100ULL
+#define APPEX_GUEST_MEMORY_EPT_FLAG_EPT_PLAN_READY           0x00000200ULL
+#define APPEX_GUEST_MEMORY_EPT_FLAG_EPT_ACTIVE               0x00000400ULL
+#define APPEX_GUEST_MEMORY_EPT_FLAG_4KB_PAGE_SUPPORTED       0x00000800ULL
+#define APPEX_GUEST_MEMORY_EPT_FLAG_2MB_PAGE_SUPPORTED       0x00001000ULL
+#define APPEX_GUEST_MEMORY_EPT_FLAG_1GB_PAGE_SUPPORTED       0x00002000ULL
+#define APPEX_GUEST_MEMORY_EPT_FLAG_AD_BITS_SUPPORTED        0x00004000ULL
+#define APPEX_GUEST_MEMORY_EPT_FLAG_EXECUTE_ONLY_SUPPORTED   0x00008000ULL
+
+// Fase 4.6J: EPT page table builder dry-run (AEHD-inspired, APPEX-native)
+// No VMXON, VMLAUNCH, VMRESUME, or INVEPT executed.
+typedef struct _APPEX_EPT_BUILD_DRY_RUN {
+    UINT32 Size;
+    UINT32 Version;
+    UINT64 Flags;
+    UINT64 RuntimeExecuted;
+    UINT64 VmxonExecuted;
+    UINT64 VmlaunchExecuted;
+    UINT64 InveptExecuted;
+    UINT64 EptpLoadedInVmcs;
+    UINT64 EptTablesAllocated;
+    UINT64 EptTablesFreed;
+    UINT64 EptBuildPass;
+    UINT64 EptValidatePass;
+    UINT64 EptTableCount;
+    UINT64 MappedPages;
+    UINT64 MappedBytes;
+    UINT64 Pml4Pa;
+    UINT64 Eptp;
+    UINT64 FailureMask;
+    CHAR   ReferenceCommit[64];
+    CHAR   License[32];
+    CHAR   Origin[80];
+} APPEX_EPT_BUILD_DRY_RUN;
+typedef APPEX_EPT_BUILD_DRY_RUN *PAPPEX_EPT_BUILD_DRY_RUN;
+
+#define APPEX_EPT_BUILD_FLAG_NO_RUNTIME_EXECUTED      0x00000001ULL
+#define APPEX_EPT_BUILD_FLAG_NO_VMXON_EXECUTED        0x00000002ULL
+#define APPEX_EPT_BUILD_FLAG_NO_VMLAUNCH_EXECUTED     0x00000004ULL
+#define APPEX_EPT_BUILD_FLAG_NO_INVEPT_EXECUTED        0x00000008ULL
+#define APPEX_EPT_BUILD_FLAG_EPTP_NOT_LOADED           0x00000010ULL
+#define APPEX_EPT_BUILD_FLAG_EPT_BUILDER_READY         0x00000020ULL
+#define APPEX_EPT_BUILD_FLAG_EPT_IDENTITY_MAP_BUILT    0x00000040ULL
+#define APPEX_EPT_BUILD_FLAG_EPT_VALIDATED              0x00000080ULL
+#define APPEX_EPT_BUILD_FLAG_EPT_FREED_AFTER_TEST       0x00000100ULL
+#define APPEX_EPT_BUILD_FLAG_REIMPLEMENTED_NOT_COPIED   0x00000200ULL
+#define APPEX_EPT_BUILD_FLAG_APPEX_IS_PRIMARY           0x00000400ULL
+#define APPEX_EPT_BUILD_FLAG_ATTRIBUTION_PRESERVED      0x00000800ULL
+
+// Fase 4.7A: VMXON smoke test result structure.
+typedef struct _APPEX_VMXON_SMOKE_TEST_RESULT {
+    UINT32 Size;
+    UINT32 Version;
+
+    UINT64 RuntimeExecuted;
+    UINT64 VmxonExecuted;
+    UINT64 VmxonSucceeded;
+    UINT64 VmxoffExecuted;
+    UINT64 VmxoffSucceeded;
+    UINT64 VmlaunchExecuted;
+    UINT64 VmresumeExecuted;
+    UINT64 InveptExecuted;
+
+    UINT64 TargetCpu;
+    UINT64 Cr4Original;
+    UINT64 Cr4WithVmxe;
+    UINT64 Cr4Restored;
+    UINT64 Ia32VmxBasic;
+    UINT64 VmxRevisionId;
+
+    UINT64 VmxonRegionVa;
+    UINT64 VmxonRegionPa;
+    UINT64 VmxonStatus;
+
+    UINT64 AnyVmxOnAfter;
+    UINT64 AnyLaunchedAfter;
+    UINT64 FailureMask;
+    UINT64 Flags;
+} APPEX_VMXON_SMOKE_TEST_RESULT;
+typedef APPEX_VMXON_SMOKE_TEST_RESULT *PAPPEX_VMXON_SMOKE_TEST_RESULT;
+
+#define APPEX_VMXON_SMOKE_FAIL_CR4_INVALID         0x00000001ULL
+#define APPEX_VMXON_SMOKE_FAIL_SET_VMXE            0x00000002ULL
+#define APPEX_VMXON_SMOKE_FAIL_ALLOCATE            0x00000004ULL
+#define APPEX_VMXON_SMOKE_FAIL_PA_INVALID          0x00000008ULL
+#define APPEX_VMXON_SMOKE_FAIL_REVISION_ID         0x00000010ULL
+#define APPEX_VMXON_SMOKE_FAIL_VMXON_FAILED        0x00000020ULL
+#define APPEX_VMXON_SMOKE_FAIL_VMXOFF_FAILED       0x00000040ULL
+#define APPEX_VMXON_SMOKE_FAIL_CR4_NOT_RESTORED    0x00000080ULL
+#define APPEX_VMXON_SMOKE_FAIL_VMXON_AFTER         0x00000100ULL
+#define APPEX_VMXON_SMOKE_FAIL_LAUNCHED_AFTER      0x00000200ULL
+#define APPEX_VMXON_SMOKE_FAIL_ACCIDENTAL_LAUNCH   0x00000400ULL
+#define APPEX_VMXON_SMOKE_FAIL_EXCEPTION           0x00000800ULL
+
+#define APPEX_VMXON_SMOKE_FLAG_NO_RUNTIME          0x00000001ULL
+#define APPEX_VMXON_SMOKE_FLAG_NO_LAUNCH           0x00000002ULL
+#define APPEX_VMXON_SMOKE_FLAG_NO_RESUME           0x00000004ULL
+#define APPEX_VMXON_SMOKE_FLAG_NO_INVEPT           0x00000008ULL
+#define APPEX_VMXON_SMOKE_FLAG_VMXON_PASS          0x00000010ULL
+
+// Fase 4.7B: VMCS smoke test result
+typedef struct _APPEX_VMCS_SMOKE_TEST_RESULT {
+    UINT32 Size;
+    UINT32 Version;
+
+    UINT64 RuntimeExecuted;
+    UINT64 VmxonExecuted;
+    UINT64 VmxonSucceeded;
+    UINT64 VmxoffExecuted;
+    UINT64 VmxoffSucceeded;
+    UINT64 VmlaunchExecuted;
+    UINT64 VmresumeExecuted;
+    UINT64 InveptExecuted;
+    UINT64 VmclearExecuted;
+    UINT64 VmclearSucceeded;
+    UINT64 VmptrldExecuted;
+    UINT64 VmptrldSucceeded;
+    UINT64 VmwriteExecuted;
+    UINT64 VmwriteSucceeded;
+    UINT64 VmreadExecuted;
+    UINT64 VmreadSucceeded;
+    UINT64 FinalVmclearExecuted;
+    UINT64 FinalVmclearSucceeded;
+
+    UINT64 TargetCpu;
+    UINT64 Cr4Original;
+    UINT64 Cr4WithVmxe;
+    UINT64 Cr4Restored;
+    UINT64 Ia32VmxBasic;
+    UINT64 VmcsRevisionId;
+
+    UINT64 VmxonRegionPa;
+    UINT64 VmcsRegionPa;
+    UINT64 VmInstructionError;
+
+    UINT64 TestField;
+    UINT64 TestValueWritten;
+    UINT64 TestValueRead;
+
+    UINT64 FailureMask;
+    UINT64 Flags;
+} APPEX_VMCS_SMOKE_TEST_RESULT;
+typedef APPEX_VMCS_SMOKE_TEST_RESULT *PAPPEX_VMCS_SMOKE_TEST_RESULT;
+
+#define APPEX_VMCS_SMOKE_FAIL_SET_VMXE            0x00000001ULL
+#define APPEX_VMCS_SMOKE_FAIL_ALLOCATE_VMXON      0x00000002ULL
+#define APPEX_VMCS_SMOKE_FAIL_ALLOCATE_VMCS       0x00000004ULL
+#define APPEX_VMCS_SMOKE_FAIL_PA_INVALID          0x00000008ULL
+#define APPEX_VMCS_SMOKE_FAIL_VMXON_FAILED        0x00000010ULL
+#define APPEX_VMCS_SMOKE_FAIL_INITIAL_VMCLEAR     0x00000020ULL
+#define APPEX_VMCS_SMOKE_FAIL_VMPTRLD             0x00000040ULL
+#define APPEX_VMCS_SMOKE_FAIL_VMWRITE             0x00000080ULL
+#define APPEX_VMCS_SMOKE_FAIL_VMREAD              0x00000100ULL
+#define APPEX_VMCS_SMOKE_FAIL_VALUE_MISMATCH      0x00000200ULL
+#define APPEX_VMCS_SMOKE_FAIL_FINAL_VMCLEAR       0x00000400ULL
+#define APPEX_VMCS_SMOKE_FAIL_VMXOFF              0x00000800ULL
+#define APPEX_VMCS_SMOKE_FAIL_CR4_NOT_RESTORED    0x00001000ULL
+#define APPEX_VMCS_SMOKE_FAIL_VMXON_AFTER         0x00002000ULL
+#define APPEX_VMCS_SMOKE_FAIL_VMCS_LOADED_AFTER   0x00004000ULL
+#define APPEX_VMCS_SMOKE_FAIL_ACCIDENTAL_LAUNCH   0x00008000ULL
+#define APPEX_VMCS_SMOKE_FAIL_EXCEPTION           0x00010000ULL
+
+#define APPEX_VMCS_SMOKE_FLAG_NO_RUNTIME          0x00000001ULL
+#define APPEX_VMCS_SMOKE_FLAG_NO_LAUNCH           0x00000002ULL
+#define APPEX_VMCS_SMOKE_FLAG_NO_RESUME           0x00000004ULL
+#define APPEX_VMCS_SMOKE_FLAG_NO_INVEPT           0x00000008ULL
+#define APPEX_VMCS_SMOKE_FLAG_VMCS_PASS           0x00000010ULL
 
 // ASM helpers (implementados em vmx_helpers.asm)
 void AppexAsmReadGdtr(PAPPEX_DTR Dtr);
@@ -551,6 +1022,8 @@ void AppexVmexitStage0StubAsm(void);  // Fase 4.5G: VMEXIT minimo absoluto
 void AppexVmexitStage0ANoVmxoffStubAsm(void);  // Fase 4.5K: VMEXIT stub without VMXOFF
 void AppexVmexitStage0BVmxoffStubAsm(void);    // Fase 4.5L: VMEXIT stub with VMXOFF + CR4.VMXE clear
 void AppexVmexitStage0CRestoreStateStubAsm(void); // Fase 4.5M: VMEXIT stub restores CR8/RFLAGS
+void AppexVmexitStage1ExitReasonStubAsm(void); // Fase 4.5N: VMEXIT stub reads VM_EXIT_REASON
+void AppexVmexitStage2AdvanceRipStubAsm(void); // Fase 4.5O: VMEXIT stub advances GUEST_RIP, no VMRESUME
 void AppexGuestCpuidCodeAsm(void);  // Fase 4.5I: guest code in executable driver .text
 UCHAR AppexVmlaunchSafeEnterAsm(void);  // safe ASM VMLAUNCH trampoline
 UCHAR AppexAsmVmxOffStatus(void);
@@ -574,6 +1047,26 @@ extern volatile UINT64 g_VmlaunchCr8BeforeReturn;
 extern volatile UINT64 g_VmlaunchCr8AfterRestore;
 extern volatile UINT64 g_VmlaunchRflagsBeforeRestore;
 extern volatile UINT64 g_VmlaunchRflagsAfterRestore;
+extern volatile UINT64 g_Stage1ExitReason;
+extern volatile UINT64 g_Stage1ExitQualification;
+extern volatile UINT64 g_Stage1InstructionLen;
+extern volatile UINT64 g_Stage1GuestRip;
+extern volatile UINT64 g_Stage1GuestRsp;
+extern volatile UINT64 g_Stage1VmreadStatusExitReason;
+extern volatile UINT64 g_Stage1VmreadStatusInstructionLen;
+extern volatile UINT64 g_Stage1VmreadStatusExitQualification;
+extern volatile UINT64 g_Stage1VmreadStatusGuestRip;
+extern volatile UINT64 g_Stage1VmreadStatusGuestRsp;
+extern volatile UINT64 g_Stage2ExitReason;
+extern volatile UINT64 g_Stage2InstructionLen;
+extern volatile UINT64 g_Stage2GuestRipBefore;
+extern volatile UINT64 g_Stage2GuestRipExpected;
+extern volatile UINT64 g_Stage2GuestRipAfterVmwrite;
+extern volatile UINT64 g_Stage2VmreadStatusExitReason;
+extern volatile UINT64 g_Stage2VmreadStatusInstructionLen;
+extern volatile UINT64 g_Stage2VmreadStatusGuestRipBefore;
+extern volatile UINT64 g_Stage2VmwriteStatusGuestRip;
+extern volatile UINT64 g_Stage2VmreadStatusGuestRipAfter;
 
 #ifdef __cplusplus
 }

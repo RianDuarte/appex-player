@@ -278,3 +278,82 @@ Stage0A bloqueado com STATUS_NOT_SUPPORTED: OK
 Stage0B bloqueado com STATUS_NOT_SUPPORTED: OK
 Runtime nesta fase: NAO EXECUTADO
 ```
+
+## Runtime PASS
+
+Execucao autorizada em 2026-06-22:
+
+```text
+Teste executado: build\native-backend\vmx_stage0c_restore_state_test.exe
+Log salvo em: logs\stage0c_restore_state_20260622_131931.log
+Exit code: 0
+Sistema congelou: NAO
+BSOD: NAO
+Servico final: STOPPED
+```
+
+Resultado do IOCTL Stage0C:
+
+```text
+DeviceIoControl returned: TRUE
+Bytes returned: 272
+DriverStatus: 0x00000000
+AppexVmlaunchSafeEnterAsm/VmlaunchStatus: 0x0
+SafeExitSeen: 1
+g_SafeStageMarker: 0xE1000001
+g_SafeStageVmxoffStatus: 0x0
+g_Stage0Breadcrumb final: 0xB000000E (BC_STAGE0_SAFE_TO_COMPLETE_IRP)
+g_Stage0LastCpu: 0x12
+g_Stage0LaunchStatus: 0x0
+g_Stage0VmxoffStatus: 0x0
+g_Stage0HostRip: 0xFFFFF800B55CAC74
+g_Stage0HostRsp: 0xFFFF9F8A97285000
+g_Stage0GuestRip: 0xFFFFF800B55CA9B0
+g_Stage0GuestRsp: 0xFFFF9F8A8A9EF000
+```
+
+Estado CR8/RFLAGS:
+
+```text
+SavedCr8: 0x0
+Cr8BeforeReturn: 0x0
+Cr8AfterRestore: 0x0
+CurrentCr8InC: 0x0
+Cr8GuardFixed: 0x0
+SavedRflags: 0x40282
+RflagsBeforeRestore: 0x2
+RflagsAfterRestore: 0x40282
+Direction Flag after restore: limpo (DF bit 0x400 nao setado)
+CLD executado no stub antes do retorno ao C: sim
+```
+
+Validacao:
+
+```text
+IOCTL retornou sucesso: PASS
+g_SafeStageMarker == 0xE1000001: PASS
+g_Stage0VmxoffStatus == 0: PASS
+Cr8AfterRestore == SavedCr8: PASS
+CurrentCr8InC == SavedCr8: PASS
+Direction Flag limpo antes de retornar ao C: PASS
+Breadcrumb final SAFE_TO_COMPLETE_IRP: PASS
+Servico parou normalmente: PASS
+```
+
+Observacao:
+
+```text
+O resultado user-mode carrega o snapshot final dos breadcrumbs, nao um historico
+de todos os valores intermediarios. A chegada ao valor final
+BC_STAGE0_SAFE_TO_COMPLETE_IRP implica que o caminho passou pelo retorno ao C e
+pela guarda final de CR8. Para uma auditoria de sequencia completa, adicionar
+um buffer/ring de breadcrumbs em fase posterior.
+```
+
+Proximo passo:
+
+```text
+Nao implementar Stage1 ainda. A proxima fase recomendada e adicionar um
+VMREAD minimo pos-retorno, fora do stub, para validar ExitReason de CPUID
+sem reintroduzir leitura VMCS no caminho critico de VMEXIT.
+```

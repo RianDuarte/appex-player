@@ -13,6 +13,26 @@ EXTERN g_VmlaunchCr8BeforeReturn:QWORD
 EXTERN g_VmlaunchCr8AfterRestore:QWORD
 EXTERN g_VmlaunchRflagsBeforeRestore:QWORD
 EXTERN g_VmlaunchRflagsAfterRestore:QWORD
+EXTERN g_Stage1ExitReason:QWORD
+EXTERN g_Stage1ExitQualification:QWORD
+EXTERN g_Stage1InstructionLen:QWORD
+EXTERN g_Stage1GuestRip:QWORD
+EXTERN g_Stage1GuestRsp:QWORD
+EXTERN g_Stage1VmreadStatusExitReason:QWORD
+EXTERN g_Stage1VmreadStatusInstructionLen:QWORD
+EXTERN g_Stage1VmreadStatusExitQualification:QWORD
+EXTERN g_Stage1VmreadStatusGuestRip:QWORD
+EXTERN g_Stage1VmreadStatusGuestRsp:QWORD
+EXTERN g_Stage2ExitReason:QWORD
+EXTERN g_Stage2InstructionLen:QWORD
+EXTERN g_Stage2GuestRipBefore:QWORD
+EXTERN g_Stage2GuestRipExpected:QWORD
+EXTERN g_Stage2GuestRipAfterVmwrite:QWORD
+EXTERN g_Stage2VmreadStatusExitReason:QWORD
+EXTERN g_Stage2VmreadStatusInstructionLen:QWORD
+EXTERN g_Stage2VmreadStatusGuestRipBefore:QWORD
+EXTERN g_Stage2VmwriteStatusGuestRip:QWORD
+EXTERN g_Stage2VmreadStatusGuestRipAfter:QWORD
 
 .CODE
 
@@ -456,5 +476,258 @@ AppexVmexitStage0CRestoreStateStubAsm PROC
     mov rsp, QWORD PTR [g_VmlaunchOrigRsp]
     jmp QWORD PTR [g_VmlaunchContRip]
 AppexVmexitStage0CRestoreStateStubAsm ENDP
+
+;==============================================================================
+; AppexVmexitStage1ExitReasonStubAsm - Fase 4.5N minimal VMEXIT capture.
+; Reads VM_EXIT_REASON and VM_EXIT_INSTRUCTION_LEN, plus optional diagnostic
+; fields, then follows the Stage0C restore path. No C call, no DbgPrint,
+; no VMRESUME.
+;==============================================================================
+AppexVmexitStage1ExitReasonStubAsm PROC
+    ; CPU reached HOST_RIP after VMEXIT.
+    mov rax, 0B0000006h
+    mov QWORD PTR [g_Stage0Breadcrumb], rax
+
+    ; Stage marker for the existing result path.
+    mov rax, 0E1000001h
+    mov QWORD PTR [g_SafeStageMarker], rax
+
+    ; VM_EXIT_REASON encoding 0x4402.
+    mov rcx, 04402h
+    vmread rax, rcx
+    setz dl
+    setc r8b
+    movzx edx, dl
+    shl r8b, 1
+    or dl, r8b
+    movzx edx, dl
+    mov QWORD PTR [g_Stage1VmreadStatusExitReason], rdx
+    mov QWORD PTR [g_Stage1ExitReason], rax
+
+    ; VM_EXIT_INSTRUCTION_LEN encoding 0x440C.
+    mov rcx, 0440Ch
+    vmread rax, rcx
+    setz dl
+    setc r8b
+    movzx edx, dl
+    shl r8b, 1
+    or dl, r8b
+    movzx edx, dl
+    mov QWORD PTR [g_Stage1VmreadStatusInstructionLen], rdx
+    mov QWORD PTR [g_Stage1InstructionLen], rax
+
+    ; EXIT_QUALIFICATION encoding 0x6400.
+    mov rcx, 06400h
+    vmread rax, rcx
+    setz dl
+    setc r8b
+    movzx edx, dl
+    shl r8b, 1
+    or dl, r8b
+    movzx edx, dl
+    mov QWORD PTR [g_Stage1VmreadStatusExitQualification], rdx
+    mov QWORD PTR [g_Stage1ExitQualification], rax
+
+    ; GUEST_RIP encoding 0x681E.
+    mov rcx, 0681Eh
+    vmread rax, rcx
+    setz dl
+    setc r8b
+    movzx edx, dl
+    shl r8b, 1
+    or dl, r8b
+    movzx edx, dl
+    mov QWORD PTR [g_Stage1VmreadStatusGuestRip], rdx
+    mov QWORD PTR [g_Stage1GuestRip], rax
+
+    ; GUEST_RSP encoding 0x681C.
+    mov rcx, 0681Ch
+    vmread rax, rcx
+    setz dl
+    setc r8b
+    movzx edx, dl
+    shl r8b, 1
+    or dl, r8b
+    movzx edx, dl
+    mov QWORD PTR [g_Stage1VmreadStatusGuestRsp], rdx
+    mov QWORD PTR [g_Stage1GuestRsp], rax
+
+    ; VMXOFF inline.
+    vmxoff
+    setz al
+    setc dl
+    movzx eax, al
+    shl dl, 1
+    or al, dl
+    movzx eax, al
+    mov QWORD PTR [g_SafeStageVmxoffStatus], rax
+    mov QWORD PTR [g_Stage0VmxoffStatus], rax
+
+    ; Clear CR4.VMXE (bit 13).
+    mov rax, cr4
+    mov rcx, 0FFFFFFFFFFFFDFFFh
+    and rax, rcx
+    mov cr4, rax
+
+    ; Restore CR8 before returning to C.
+    mov rax, cr8
+    mov QWORD PTR [g_VmlaunchCr8BeforeReturn], rax
+    mov rax, QWORD PTR [g_VmlaunchSavedCr8]
+    mov cr8, rax
+    mov rax, cr8
+    mov QWORD PTR [g_VmlaunchCr8AfterRestore], rax
+    mov rcx, 0B000000Ch
+    mov QWORD PTR [g_Stage0Breadcrumb], rcx
+
+    ; Restore RFLAGS before returning to C.
+    pushfq
+    pop rax
+    mov QWORD PTR [g_VmlaunchRflagsBeforeRestore], rax
+    mov rax, QWORD PTR [g_VmlaunchSavedRflags]
+    push rax
+    popfq
+    pushfq
+    pop rax
+    mov QWORD PTR [g_VmlaunchRflagsAfterRestore], rax
+    mov rcx, 0B000000Dh
+    mov QWORD PTR [g_Stage0Breadcrumb], rcx
+
+    cld
+
+    mov rcx, 0B0000007h
+    mov QWORD PTR [g_Stage0Breadcrumb], rcx
+
+    mov rsp, QWORD PTR [g_VmlaunchOrigRsp]
+    jmp QWORD PTR [g_VmlaunchContRip]
+AppexVmexitStage1ExitReasonStubAsm ENDP
+
+;==============================================================================
+; AppexVmexitStage2AdvanceRipStubAsm - Fase 4.5O minimal GUEST_RIP advance.
+; Reads CPUID VMEXIT fields, writes GUEST_RIP += VM_EXIT_INSTRUCTION_LEN,
+; verifies readback, then follows the Stage0C restore path. No C call,
+; no DbgPrint, no VMRESUME.
+;==============================================================================
+AppexVmexitStage2AdvanceRipStubAsm PROC
+    ; CPU reached HOST_RIP after VMEXIT.
+    mov rax, 0B0000006h
+    mov QWORD PTR [g_Stage0Breadcrumb], rax
+
+    ; Stage marker for the existing result path.
+    mov rax, 0E1000001h
+    mov QWORD PTR [g_SafeStageMarker], rax
+
+    ; VM_EXIT_REASON encoding 0x4402.
+    mov rcx, 04402h
+    vmread rax, rcx
+    setz dl
+    setc r8b
+    movzx edx, dl
+    shl r8b, 1
+    or dl, r8b
+    movzx edx, dl
+    mov QWORD PTR [g_Stage2VmreadStatusExitReason], rdx
+    mov QWORD PTR [g_Stage2ExitReason], rax
+
+    ; VM_EXIT_INSTRUCTION_LEN encoding 0x440C.
+    mov rcx, 0440Ch
+    vmread rax, rcx
+    setz dl
+    setc r8b
+    movzx edx, dl
+    shl r8b, 1
+    or dl, r8b
+    movzx edx, dl
+    mov QWORD PTR [g_Stage2VmreadStatusInstructionLen], rdx
+    mov QWORD PTR [g_Stage2InstructionLen], rax
+
+    ; GUEST_RIP before advance, encoding 0x681E.
+    mov rcx, 0681Eh
+    vmread rax, rcx
+    setz dl
+    setc r8b
+    movzx edx, dl
+    shl r8b, 1
+    or dl, r8b
+    movzx edx, dl
+    mov QWORD PTR [g_Stage2VmreadStatusGuestRipBefore], rdx
+    mov QWORD PTR [g_Stage2GuestRipBefore], rax
+
+    ; GuestRipExpected = GuestRipBefore + VM_EXIT_INSTRUCTION_LEN.
+    mov r9, rax
+    add r9, QWORD PTR [g_Stage2InstructionLen]
+    mov QWORD PTR [g_Stage2GuestRipExpected], r9
+
+    ; VMWRITE GUEST_RIP, GuestRipExpected. GUEST_RIP encoding 0x681E.
+    mov rcx, 0681Eh
+    mov rax, r9
+    vmwrite rcx, rax
+    setz dl
+    setc r8b
+    movzx edx, dl
+    shl r8b, 1
+    or dl, r8b
+    movzx edx, dl
+    mov QWORD PTR [g_Stage2VmwriteStatusGuestRip], rdx
+
+    ; Read GUEST_RIP again to confirm writeback.
+    mov rcx, 0681Eh
+    vmread rax, rcx
+    setz dl
+    setc r8b
+    movzx edx, dl
+    shl r8b, 1
+    or dl, r8b
+    movzx edx, dl
+    mov QWORD PTR [g_Stage2VmreadStatusGuestRipAfter], rdx
+    mov QWORD PTR [g_Stage2GuestRipAfterVmwrite], rax
+
+    ; VMXOFF inline.
+    vmxoff
+    setz al
+    setc dl
+    movzx eax, al
+    shl dl, 1
+    or al, dl
+    movzx eax, al
+    mov QWORD PTR [g_SafeStageVmxoffStatus], rax
+    mov QWORD PTR [g_Stage0VmxoffStatus], rax
+
+    ; Clear CR4.VMXE (bit 13).
+    mov rax, cr4
+    mov rcx, 0FFFFFFFFFFFFDFFFh
+    and rax, rcx
+    mov cr4, rax
+
+    ; Restore CR8 before returning to C.
+    mov rax, cr8
+    mov QWORD PTR [g_VmlaunchCr8BeforeReturn], rax
+    mov rax, QWORD PTR [g_VmlaunchSavedCr8]
+    mov cr8, rax
+    mov rax, cr8
+    mov QWORD PTR [g_VmlaunchCr8AfterRestore], rax
+    mov rcx, 0B000000Ch
+    mov QWORD PTR [g_Stage0Breadcrumb], rcx
+
+    ; Restore RFLAGS before returning to C.
+    pushfq
+    pop rax
+    mov QWORD PTR [g_VmlaunchRflagsBeforeRestore], rax
+    mov rax, QWORD PTR [g_VmlaunchSavedRflags]
+    push rax
+    popfq
+    pushfq
+    pop rax
+    mov QWORD PTR [g_VmlaunchRflagsAfterRestore], rax
+    mov rcx, 0B000000Dh
+    mov QWORD PTR [g_Stage0Breadcrumb], rcx
+
+    cld
+
+    mov rcx, 0B0000007h
+    mov QWORD PTR [g_Stage0Breadcrumb], rcx
+
+    mov rsp, QWORD PTR [g_VmlaunchOrigRsp]
+    jmp QWORD PTR [g_VmlaunchContRip]
+AppexVmexitStage2AdvanceRipStubAsm ENDP
 
 END

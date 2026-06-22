@@ -394,3 +394,202 @@ O dump foi analisado com `cdb.exe`. A causa raiz foi identificada:
 Stage0A demonstrou que executar codigo C enquanto a CPU ainda esta em VMX root operation e INSEGURO. A unica abordagem confiavel e fazer VMXOFF + CR4.VMXE clear **dentro do ASM stub**, antes de qualquer instrucao que nao seja estritamente ASM de salvamento/restauracao de contexto.
 
 **Stage0A esta oficialmente desativado** (`STATUS_NOT_SUPPORTED`). **Stage0B** implementa a abordagem correta: VMXOFF + CR4.VMXE clear inteiramente em ASM, zero codigo C em VMX root.
+
+## Runtime Result: BSOD - coleta adicional 2026-06-22
+
+Coleta feita apos novo relato de BSOD real durante runtime Stage0A.
+
+Regras respeitadas durante esta coleta:
+
+- Nenhum runtime novo foi executado.
+- `APPEXHyper` nao foi iniciado para teste destrutivo.
+- Nenhum Stage0/Stage0A/Stage1/Stage2/SAFE/Test17 foi executado.
+- Nenhum IOCTL com `VMLAUNCH`/`VMRESUME` foi executado.
+- Nenhum build/sign/deploy novo foi feito.
+
+### Status do servico
+
+```text
+APPEXHyper: STOPPED
+StartType: DEMAND_START
+Binary path: \??\C:\APPEXTest\appexhyper.sys
+```
+
+O servico ja estava parado; nao foi necessario executar `sc stop`.
+
+### Dumps encontrados
+
+Ordenados por data/hora:
+
+```text
+C:\Windows\Minidump\062226-7906-01.dmp  2026-06-22 15:21:30  4,788,108 bytes
+C:\Windows\Minidump\062226-9078-01.dmp  2026-06-22 12:48:59  3,045,082 bytes
+C:\Windows\Minidump\062226-7453-01.dmp  2026-06-22 03:09:39  3,231,860 bytes
+C:\Windows\Minidump\062126-9265-01.dmp  2026-06-21 02:16:51  4,766,824 bytes
+C:\Windows\Minidump\061826-9203-01.dmp  2026-06-18 04:12:55  3,749,580 bytes
+```
+
+Observacao importante:
+
+- O dump mais recente geral e `062226-7906-01.dmp`, mas ele e `CRITICAL_STRUCTURE_CORRUPTION (0x109)`, Arg4 `3`, regiao GDT.
+- O dump mais recente compatível com `IRQL_NOT_LESS_OR_EQUAL` e `062226-9078-01.dmp`.
+
+Dump IRQL copiado para:
+
+```text
+C:\APPEXTest\crash_dumps\062226-9078-01.dmp
+```
+
+Analise salva em:
+
+```text
+C:\APPEXTest\crash_dumps\062226-9078-01_analysis.txt
+```
+
+Eventos salvos em:
+
+```text
+C:\APPEXTest\crash_dumps\system_events_bsod_summary.txt
+```
+
+### WinDbg/cdb - !analyze -v
+
+```text
+IRQL_NOT_LESS_OR_EQUAL (a)
+An attempt was made to access a pageable (or completely invalid) address at an
+interrupt request level (IRQL) that is too high.
+
+Arguments:
+Arg1: 000000be5513fa50, memory referenced
+Arg2: 00000000000000ff, IRQL
+Arg3: 0000000000000000, read operation
+Arg4: fffff8071102cfd3, address which referenced memory
+
+PROCESS_NAME:  vmx_stage0b_vm
+
+Failure.Bucket: AV_appexhyper!unknown_function
+SYMBOL_NAME:   appexhyper+234e
+MODULE_NAME:   appexhyper
+IMAGE_NAME:    appexhyper.sys
+```
+
+Nota: o contexto operacional reportado foi Stage0A, mas o dump analisado mostra `PROCESS_NAME: vmx_stage0b_vm`. A evidencia bruta foi preservada sem sobrescrever esse dado.
+
+### Stack kv
+
+```text
+00 nt!KeBugCheckEx
+01 nt!KiBugCheckDispatch+0x69
+02 nt!KiPageFault+0x474
+03 nt!memcpy+0x113
+04 nt!IopProcessBufferedIoCompletion+0x8c
+05 nt!IopCompleteRequest+0x92
+06 nt!KiDeliverApc+0x186
+07 nt!KiExitDispatcher+0x5fd
+08 nt!KeInsertQueueApc+0x17d
+09 nt!IopfCompleteRequest+0x44a
+0a nt!IofCompleteRequest+0x17
+0b appexhyper+0x234e
+0c 0x1
+```
+
+### lmvm appexhyper
+
+```text
+start             end                 module name
+fffff807`a2880000 fffff807`a2895000   appexhyper T (no symbols)
+    Loaded symbol image file: appexhyper.sys
+    Image path: appexhyper.sys
+    Image name: appexhyper.sys
+    Timestamp: Mon Jun 22 03:22:11 2026 (6A38D493)
+    CheckSum: 0001B78C
+    ImageSize: 00015000
+```
+
+### !thread
+
+```text
+THREAD ffffbf87330f5080  Cid 3d84.2884  RUNNING on processor 10
+Owning Process: Image vmx_stage0b_vm
+IRP List:
+    ffffbf87334f81a0: Flags: 00060070
+```
+
+### Registradores
+
+```text
+rax=fffffb070f296cf0 rbx=ffffbf87334f81b0 rcx=000000000000000a
+rdx=000000be5513fa50 rsi=0000000000000000 rdi=ffffbf87334f81a0
+rip=fffff80711016b00 rsp=fffffb070f296be8 rbp=fffffb070f296db0
+r8=00000000000000ff r9=0000000000000000 r10=fffff8071102cfd3
+iopl=0 nv up di ng nz na po nc
+cs=0010 ss=0018 ds=0000 es=0000 fs=0000 gs=0000 efl=00000086
+```
+
+`!irql` no dump:
+
+```text
+Debugger saved IRQL for processor 0xa -- 1 (APC_LEVEL)
+```
+
+Observacao: apesar de `!irql` reportar APC_LEVEL salvo pelo debugger, o bugcheck Arg2 e `0xff`, que e o valor de IRQL usado pela propria verificacao de erro.
+
+### Event Viewer/System
+
+Janela 12:20-13:10 em 2026-06-22:
+
+```text
+12:48:54  Kernel-Power 41
+          Sistema reiniciado sem desligamento correto.
+
+12:49:01  WER-SystemErrorReporting 1001
+          BugCheck 0x0000000a
+          Args: (0x000000be5513fa50, 0x00000000000000ff,
+                 0x0000000000000000, 0xfffff8071102cfd3)
+          Dump: C:\Windows\Minidump\062226-9078-01.dmp
+
+12:49:03  EventLog 6008
+          Desligamento inesperado.
+
+12:49:03  WHEA-Logger 17, 2 ocorrencias
+          Erro de hardware corrigido.
+          PCI Express Legacy Endpoint.
+          Dispositivo: PCI\VEN_10DE&DEV_28E1&SUBSYS_0BF71028&REV_A1
+```
+
+Service Control Manager:
+
+- Nao houve evento SCM especifico mencionando `APPEXHyper` na janela coletada.
+- Houve evento SCM 7023 para `cplspcon`, sem relacao aparente com APPEXHyper.
+
+### Logs Stage0A/DebugView
+
+Nao foi encontrado stdout salvo especifico para `vmx_stage0a_no_vmxoff_test.exe` em `C:\APPEXTest\logs`.
+
+Arquivos relacionados localizados:
+
+```text
+C:\Users\Rian\Desktop\appex player\tests\native-backend\vmx_stage0a_no_vmxoff_test.cpp
+C:\Users\Rian\Desktop\appex player\build\native-backend\vmx_stage0a_no_vmxoff_test.exe
+C:\APPEXTest\debugview_stage0.log
+```
+
+Breadcrumbs nao foram lidos, porque isso exigiria iniciar/carregar o driver e poderia zerar os globals apos reboot. Portanto, breadcrumbs do crash foram considerados perdidos no reboot.
+
+### Conclusao da coleta
+
+O dump `IRQL_NOT_LESS_OR_EQUAL` confirma:
+
+- `appexhyper.sys` aparece na stack.
+- A falha ocorreu durante `IofCompleteRequest`/`IopProcessBufferedIoCompletion`, em `nt!memcpy`.
+- O bugcheck Arg2 e `0xff`, consistente com estado de CPU/IRQL invalido no retorno ao IO manager.
+- A evidencia continua sustentando a decisao de nao permitir retorno ao C/IO manager sem restauracao completa e sem caminho ASM seguro.
+
+Status final do servico:
+
+```text
+APPEXHyper STOPPED
+StartType DEMAND_START
+```
+
+Nenhum runtime novo foi executado apos o BSOD durante esta coleta.
