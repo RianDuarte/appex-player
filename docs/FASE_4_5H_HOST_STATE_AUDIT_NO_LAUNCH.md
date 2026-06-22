@@ -229,3 +229,171 @@ Nesta fase:
 - Nenhum `VMLAUNCH` foi executado.
 - Nenhum `VMRESUME` foi executado.
 - O novo IOCTL de auditoria foi implementado, mas nao foi executado nesta fase.
+
+## Runtime da auditoria
+
+Data/hora local: 2026-06-22 02:31:27 -03:00
+
+Pre-check:
+
+```text
+C:\APPEXTest\appexhyper.sys
+SHA256: 537A3593490DAE9FA7B724A4D1D8868916543A880A4D5C463B3F4E3A35A174B6
+Assinatura: Valid
+Servico antes: STOPPED
+Start type: DEMAND_START
+Binary path: \??\C:\APPEXTest\appexhyper.sys
+```
+
+Execucao:
+
+```text
+APPEXHyper iniciado: RUNNING
+Executavel: build\native-backend\host_state_audit_test.exe
+IOCTL executado: IOCTL_APPEX_HOST_STATE_AUDIT_NO_LAUNCH
+Exit code: 0
+APPEXHyper parado imediatamente apos a auditoria
+Servico final: STOPPED
+```
+
+Logs:
+
+```text
+runtime_logs\host_state_audit_20260622_022904\host_state_audit_stdout.log
+runtime_logs\host_state_audit_20260622_022904\service_sequence.log
+runtime_logs\host_state_audit_20260622_022904\debugview.log
+```
+
+`debugview.log` ficou vazio nesta execucao, apesar da captura estar ativa.
+
+## Resultado
+
+Resultado geral:
+
+```text
+AUDIT RESULT: PASS
+DriverStatus: 0x00000000
+VmInstructionError: 0
+TargetProcessor: 6
+DidVmxOn: 1
+DidVmcsLoad: 1
+DidSetupControls: 1
+DidCleanupVmxOff: 1
+ValidationMask: 0x00000000800007FF
+FailureMask: 0x0000000000000000
+```
+
+Controls:
+
+| Campo | Valor | Status |
+|-------|-------|--------|
+| PinBased | `0x000000000000001F` | PASS |
+| CpuBased | `0x00000000040061F2` | PASS |
+| CpuBased2 | `0x0000000000000000` | PASS |
+| ExitCtls | `0x0000000000236FFB` | PASS |
+| EntryCtls | `0x00000000000093FB` | PASS |
+
+Host state:
+
+| Validacao | Status |
+|-----------|--------|
+| HOST_CR0 == current CR0 | PASS |
+| HOST_CR3 == current CR3 | PASS |
+| HOST_CR4 == current CR4 | PASS |
+| HOST_FS_BASE == IA32_FS_BASE | PASS |
+| HOST_GS_BASE == IA32_GS_BASE e nao-zero | PASS |
+| HOST_TR_BASE valido e nao-zero | PASS |
+| HOST_GDTR_BASE == SGDT base | PASS |
+| HOST_IDTR_BASE == SIDT base | PASS |
+| HOST_IA32_EFER == IA32_EFER quando ExitCtls carrega EFER | PASS |
+| HOST_RSP alinhado 16 bytes | PASS |
+| HOST_RIP readback == stub esperado | PASS |
+
+Selectors:
+
+| Selector | Written | Readback | Status |
+|----------|---------|----------|--------|
+| CS | `0x0010` | `0x0010` | PASS |
+| SS | `0x0018` | `0x0018` | PASS |
+| DS | `0x0000` | `0x0000` | PASS |
+| ES | `0x0000` | `0x0000` | PASS |
+| FS | `0x0000` | `0x0000` | PASS |
+| GS | `0x0000` | `0x0000` | PASS |
+| TR | `0x0040` | `0x0040` | PASS |
+
+## Valores criticos
+
+CPU/MSR:
+
+```text
+IA32_FS_BASE        = 0x0000000000000000
+IA32_GS_BASE        = 0xFFFFBD00DFAE1000
+IA32_KERNEL_GS_BASE = 0x0000007429FBA000
+IA32_EFER           = 0x0000000000000D01
+CR0                 = 0x0000000080050033
+CR3                 = 0x0000000333A2E000
+CR4                 = 0x0000000000B52EF8
+TR selector         = 0x0040
+GDTR base/limit     = 0xFFFFBD00DFAF1FB0 / 0x0057
+IDTR base/limit     = 0xFFFFBD00DFAEF000 / 0x0FFF
+```
+
+TSS/TR:
+
+```text
+TSS descriptor offset = 0x0000000000000040
+TSS descriptor low    = 0xDF008BAF00000067
+TSS descriptor high   = 0x00000000FFFFBD00
+TR base calculated    = 0xFFFFBD00DFAF0000
+TR limit              = 0x00000067
+TR access rights      = 0x0000008B
+```
+
+HOST VMCS readback:
+
+```text
+HOST_CR0       = 0x0000000080050033
+HOST_CR3       = 0x0000000333A2E000
+HOST_CR4       = 0x0000000000B52EF8
+HOST_FS_BASE   = 0x0000000000000000
+HOST_GS_BASE   = 0xFFFFBD00DFAE1000
+HOST_TR_BASE   = 0xFFFFBD00DFAF0000
+HOST_GDTR_BASE = 0xFFFFBD00DFAF1FB0
+HOST_IDTR_BASE = 0xFFFFBD00DFAEF000
+HOST_IA32_EFER = 0x0000000000000D01
+HOST_RSP       = 0xFFFF8007D0B74000
+HOST_RIP       = 0xFFFFF8068276A034
+```
+
+## Problemas encontrados
+
+Nenhuma divergencia foi encontrada pela auditoria no-launch:
+
+- `HOST_GS_BASE` esta correto, nao-zero, e igual a `IA32_GS_BASE`.
+- `HOST_TR_BASE` esta correto, nao-zero, e coerente com o descritor TSS 64-bit.
+- `HOST_CR3` bate com `__readcr3()` na CPU alvo.
+- `HOST_GDTR_BASE` e `HOST_IDTR_BASE` batem com SGDT/SIDT.
+- `HOST_IA32_EFER` bate com `IA32_EFER` quando carregado por exit controls.
+
+## Correcoes recomendadas
+
+Com esta auditoria, nao ha evidencia de erro em `HOST_GS_BASE` ou `HOST_TR_BASE`.
+
+Proxima investigacao recomendada antes de novo Stage0:
+
+- Auditar o caminho real do VMEXIT stub sem executar guest, incluindo bytes do `HOST_RIP` esperado e se a pagina do stub esta residente/nonpaged.
+- Auditar a stack apontada por `HOST_RSP`: pagina, tamanho, alinhamento e possibilidade de guard/limite.
+- Validar se o VMEXIT para o stub executa `vmxoff` em estado permitido ou se `VMXOFF` inline pode ser o ponto de freeze.
+- Manter Stage0 bloqueado ate existir nova hipotese e novo teste incremental.
+
+## Confirmacao final
+
+Nesta execucao da auditoria:
+
+- Nenhum Stage0 foi executado.
+- Nenhum SAFE antigo foi executado.
+- Nenhum Test 17 antigo foi executado.
+- Nenhum Stage1 foi executado ou criado.
+- Nenhum `VMLAUNCH` foi executado.
+- Nenhum `VMRESUME` foi executado.
+- `APPEXHyper` terminou `STOPPED`.
