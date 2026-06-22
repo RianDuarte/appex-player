@@ -28,9 +28,13 @@ NTSTATUS AppexDetectCpuCapabilities(OUT PAPPEX_CPU_CAPABILITIES Caps);
 #define IA32_VMX_TRUE_ENTRY_CTLS     0x00000490
 #define MSR_FS_BASE             0xC0000100
 #define MSR_GS_BASE             0xC0000101
+#define MSR_KERNEL_GS_BASE      0xC0000102
 #define CR4_VMXE                (1ULL << 13)
 #define APPEX_MAX_PROCESSORS    64
 #define CPU_BASED_PAUSE_EXITING 0x40000000ULL
+#define CPU_BASED_HLT_EXITING   0x00000080ULL
+#define PIN_BASED_EXT_INT_EXITING 0x00000001ULL
+#define PIN_BASED_NMI_EXITING     0x00000008ULL
 
 // VMCS field encodings
 #define VMCS_VM_INSTRUCTION_ERROR   0x00004400
@@ -217,6 +221,8 @@ static NTSTATUS AppexVmcsSetupRealState(APPEX_DEVICE_EXTENSION* DevExt,
                                          PAPPEX_REAL_STATE_INFO Info);
 static NTSTATUS AppexGetRealState(APPEX_DEVICE_EXTENSION* DevExt,
                                    PAPPEX_REAL_STATE_INFO Info);
+static NTSTATUS AppexHostStateAuditNoLaunch(APPEX_DEVICE_EXTENSION* DevExt,
+                                            PAPPEX_HOST_STATE_AUDIT Audit);
 static NTSTATUS AppexAllocGuestRegions(APPEX_DEVICE_EXTENSION* DevExt,
                                         PAPPEX_GUEST_REGION_STATE Output);
 static NTSTATUS AppexFreeGuestRegions(APPEX_DEVICE_EXTENSION* DevExt);
@@ -758,8 +764,8 @@ static NTSTATUS AppexVmcsSetupControls(APPEX_DEVICE_EXTENSION* DevExt,
         Controls->SRC_FIELD = _rb; \
     } while(0)
 
-    Controls->PinBasedCtls = 0;
-    Controls->CpuBasedCtls = (1ULL << 6);
+    Controls->PinBasedCtls = PIN_BASED_EXT_INT_EXITING | PIN_BASED_NMI_EXITING;
+    Controls->CpuBasedCtls = (1ULL << 6) | CPU_BASED_HLT_EXITING;
     Controls->CpuBasedCtls2 = 0;
     Controls->ExitCtls = (1ULL << 9);   // VM_EXIT_HOST_ADDR_SPACE_SIZE
     Controls->EntryCtls = (1ULL << 9);  // VM_ENTRY_IA32E_MODE_GUEST
@@ -1435,6 +1441,7 @@ static BOOLEAN AppexValidatePauseGuestRequiresExiting(
     PVOID guestCode = NULL;
     UCHAR b0 = 0;
     UCHAR b1 = 0;
+    UCHAR b2 = 0;
 
     __vmx_vmread(VMCS_GUEST_RIP, &guestRip);
 
@@ -1455,6 +1462,7 @@ static BOOLEAN AppexValidatePauseGuestRequiresExiting(
     __try {
         b0 = *(volatile UCHAR*)guestCode;
         b1 = *((volatile UCHAR*)guestCode + 1);
+        b2 = *((volatile UCHAR*)guestCode + 2);
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         Result->DriverStatus = STATUS_UNSUCCESSFUL;
         Result->VmlaunchStatus = 1;
@@ -1471,6 +1479,17 @@ static BOOLEAN AppexValidatePauseGuestRequiresExiting(
             DbgPrint("APPEX: %s abort: PAUSE guest requires PAUSE exiting bit 30 "
                      "(CpuBased=0x%llX required=0x%llX)\n",
                      PathName, cpuBased, CPU_BASED_PAUSE_EXITING);
+            return FALSE;
+        }
+    }
+    if (b0 == 0xF4 || b1 == 0xF4 || b2 == 0xF4) {
+        __vmx_vmread(VMCS_CPU_BASED_CTLS, &cpuBased);
+        if ((cpuBased & CPU_BASED_HLT_EXITING) == 0) {
+            Result->DriverStatus = STATUS_NOT_SUPPORTED;
+            Result->VmlaunchStatus = 1;
+            DbgPrint("APPEX: %s abort: HLT fallback requires HLT exiting bit 7 "
+                     "(CpuBased=0x%llX required=0x%llX)\n",
+                     PathName, cpuBased, CPU_BASED_HLT_EXITING);
             return FALSE;
         }
     }
@@ -2551,6 +2570,349 @@ static NTSTATUS AppexVmcsSetupRealState(APPEX_DEVICE_EXTENSION* DevExt,
 // AppexGetRealState — Return last real state written to VMCS
 // by reading back key fields from the VMCS.
 // ============================================================
+static BOOLEAN AppexIsCanonicalAddress(UINT64 Value)
+{
+    UINT64 top = Value >> 48;
+    return (top == 0) || (top == 0xFFFFULL);
+}
+
+static VOID AppexHostAuditMark(PAPPEX_HOST_STATE_AUDIT Audit,
+                               UINT64 Bit,
+                               BOOLEAN Passed)
+{
+    if (Passed) {
+        Audit->ValidationMask |= Bit;
+    } else {
+        Audit->FailureMask |= Bit;
+    }
+}
+
+static NTSTATUS AppexHostStateAuditNoLaunch(APPEX_DEVICE_EXTENSION* DevExt,
+                                            PAPPEX_HOST_STATE_AUDIT Audit)
+{
+    NTSTATUS status = STATUS_SUCCESS;
+    ULONG targetProc = KeGetCurrentProcessorNumber();
+    ULONG_PTR prevAff = 0;
+    BOOLEAN affinityPinned = FALSE;
+    BOOLEAN startedVmx = FALSE;
+    BOOLEAN loadedVmcs = FALSE;
+    BOOLEAN allocatedTempHostStack = FALSE;
+    PVOID tempHostStack = NULL;
+    UINT64 hostRsp = 0;
+    UINT64 hostRip = (UINT64)AppexVmexitStage0StubAsm;
+    APPEX_VMCS_CONTROLS controls;
+    APPEX_DTR gdtr, idtr;
+    UINT64 trBase = 0;
+    UINT32 trLimit = 0;
+    UINT32 trAccessRights = 0;
+    UINT64 trOffset = 0;
+    UINT64 cr0Fixed0 = 0, cr0Fixed1 = 0, cr4Fixed0 = 0, cr4Fixed1 = 0;
+
+    RtlZeroMemory(Audit, sizeof(*Audit));
+    Audit->DriverStatus = STATUS_SUCCESS;
+    Audit->TargetProcessor = targetProc;
+
+    if (targetProc >= APPEX_MAX_PROCESSORS) {
+        Audit->DriverStatus = STATUS_NOT_SUPPORTED;
+        return STATUS_SUCCESS;
+    }
+
+    prevAff = KeSetSystemAffinityThreadEx((KAFFINITY)(1ULL << targetProc));
+    affinityPinned = TRUE;
+
+    __try {
+        if (!DevExt->VmxState[targetProc].VmxOn) {
+            status = AppexVmxOn(DevExt);
+            if (!NT_SUCCESS(status)) {
+                Audit->DriverStatus = status;
+                __leave;
+            }
+            startedVmx = TRUE;
+            Audit->DidVmxOn = 1;
+        }
+
+        if (!DevExt->VmxState[targetProc].VmcsLoaded) {
+            status = AppexVmcsLoad(DevExt);
+            if (!NT_SUCCESS(status)) {
+                Audit->DriverStatus = status;
+                __leave;
+            }
+            loadedVmcs = TRUE;
+            Audit->DidVmcsLoad = 1;
+        }
+
+        RtlZeroMemory(&controls, sizeof(controls));
+        status = AppexVmcsSetupControls(DevExt, &controls);
+        Audit->DidSetupControls = 1;
+        Audit->PinBasedCtls = controls.PinBasedCtls;
+        Audit->CpuBasedCtls = controls.CpuBasedCtls;
+        Audit->CpuBasedCtls2 = controls.CpuBasedCtls2;
+        Audit->ExitCtls = controls.ExitCtls;
+        Audit->EntryCtls = controls.EntryCtls;
+        Audit->VmInstructionError = controls.VmInstructionError;
+        if (!NT_SUCCESS(status) || controls.Status != STATUS_SUCCESS) {
+            Audit->DriverStatus = controls.Status;
+            __leave;
+        }
+
+        Audit->CpuCr0 = __readcr0();
+        Audit->CpuCr3 = __readcr3();
+        Audit->CpuCr4 = __readcr4();
+        Audit->CpuIa32FsBase = __readmsr(MSR_FS_BASE);
+        Audit->CpuIa32GsBase = __readmsr(MSR_GS_BASE);
+        Audit->CpuIa32KernelGsBase = __readmsr(MSR_KERNEL_GS_BASE);
+        Audit->CpuIa32Efer = __readmsr(IA32_EFER);
+        Audit->CpuSysenterCs = __readmsr(IA32_SYSENTER_CS);
+        Audit->CpuSysenterEsp = __readmsr(IA32_SYSENTER_ESP);
+        Audit->CpuSysenterEip = __readmsr(IA32_SYSENTER_EIP);
+
+        AppexAsmReadGdtr(&gdtr);
+        AppexAsmReadIdtr(&idtr);
+        Audit->CpuGdtr = gdtr;
+        Audit->CpuIdtr = idtr;
+        Audit->CpuCsSelector = AppexAsmReadCs();
+        Audit->CpuSsSelector = AppexAsmReadSs();
+        Audit->CpuDsSelector = AppexAsmReadDs();
+        Audit->CpuEsSelector = AppexAsmReadEs();
+        Audit->CpuFsSelector = AppexAsmReadFs();
+        Audit->CpuGsSelector = AppexAsmReadGs();
+        AppexAsmReadTr(&Audit->CpuTrSelector);
+
+        trOffset = Audit->CpuTrSelector & ~0x7ULL;
+        Audit->TssDescriptorOffset = trOffset;
+        if (Audit->CpuTrSelector != 0 && trOffset + 15 <= gdtr.Limit) {
+            PUCHAR entry = (PUCHAR)(gdtr.Base + trOffset);
+            Audit->TssDescriptorLow = *(UINT64*)entry;
+            Audit->TssDescriptorHigh = *(UINT64*)(entry + 8);
+            Audit->TssDescriptorValid = AppexDecodeGdtDescriptor(gdtr.Base,
+                                                                 gdtr.Limit,
+                                                                 Audit->CpuTrSelector,
+                                                                 TRUE,
+                                                                 &trBase,
+                                                                 &trLimit,
+                                                                 &trAccessRights) ? 1 : 0;
+            Audit->TssDescriptorLimit = trLimit;
+            Audit->TssDescriptorAccessRights = trAccessRights;
+        }
+
+        if (DevExt->VmxState[targetProc].HostStackAllocation) {
+            hostRsp = ((UINT64)DevExt->VmxState[targetProc].HostStackAllocation +
+                       APPEX_HOST_STACK_SIZE) & ~(UINT64)0xFULL;
+        } else {
+            tempHostStack = ExAllocatePool2(POOL_FLAG_NON_PAGED,
+                                            APPEX_HOST_STACK_SIZE,
+                                            'HSAH');
+            if (!tempHostStack) {
+                Audit->DriverStatus = STATUS_INSUFFICIENT_RESOURCES;
+                __leave;
+            }
+            allocatedTempHostStack = TRUE;
+            hostRsp = ((UINT64)tempHostStack + APPEX_HOST_STACK_SIZE) & ~(UINT64)0xFULL;
+        }
+
+        Audit->HostCr0Written = Audit->CpuCr0;
+        Audit->HostCr3Written = Audit->CpuCr3;
+        Audit->HostCr4Written = Audit->CpuCr4;
+        Audit->HostCsSelectorWritten = Audit->CpuCsSelector;
+        Audit->HostSsSelectorWritten = Audit->CpuSsSelector;
+        Audit->HostDsSelectorWritten = ((Audit->CpuDsSelector & 0x7) == 0) ? Audit->CpuDsSelector : 0;
+        Audit->HostEsSelectorWritten = ((Audit->CpuEsSelector & 0x7) == 0) ? Audit->CpuEsSelector : 0;
+        Audit->HostFsSelectorWritten = ((Audit->CpuFsSelector & 0x7) == 0) ? Audit->CpuFsSelector : 0;
+        Audit->HostGsSelectorWritten = ((Audit->CpuGsSelector & 0x7) == 0) ? Audit->CpuGsSelector : 0;
+        Audit->HostTrSelectorWritten = Audit->CpuTrSelector;
+        Audit->HostFsBaseWritten = Audit->CpuIa32FsBase;
+        Audit->HostGsBaseWritten = Audit->CpuIa32GsBase;
+        Audit->HostTrBaseWritten = trBase;
+        Audit->HostGdtrBaseWritten = gdtr.Base;
+        Audit->HostIdtrBaseWritten = idtr.Base;
+        Audit->HostSysenterCsWritten = (UINT32)Audit->CpuSysenterCs;
+        Audit->HostSysenterEspWritten = Audit->CpuSysenterEsp;
+        Audit->HostSysenterEipWritten = Audit->CpuSysenterEip;
+        Audit->HostIa32EferWritten = Audit->CpuIa32Efer;
+        Audit->HostRspWritten = hostRsp;
+        Audit->HostRipWritten = hostRip;
+
+#define AUDIT_VMWRITE(FIELD, VALUE) \
+        do { \
+            unsigned char _st = __vmx_vmwrite((FIELD), (VALUE)); \
+            if (_st != 0) { \
+                UINT64 _err = 0; \
+                __vmx_vmread(VMCS_VM_INSTRUCTION_ERROR, &_err); \
+                Audit->VmInstructionError = (UINT32)_err; \
+                Audit->DriverStatus = STATUS_UNSUCCESSFUL; \
+                DbgPrint("APPEX: HOST_STATE_AUDIT_NO_LAUNCH VMWRITE 0x%04X failed err=%llu\n", \
+                         (FIELD), _err); \
+                __leave; \
+            } \
+        } while (0)
+
+        AUDIT_VMWRITE(VMCS_HOST_CR0, Audit->HostCr0Written);
+        AUDIT_VMWRITE(VMCS_HOST_CR3, Audit->HostCr3Written);
+        AUDIT_VMWRITE(VMCS_HOST_CR4, Audit->HostCr4Written);
+        AUDIT_VMWRITE(VMCS_HOST_CS_SELECTOR, Audit->HostCsSelectorWritten);
+        AUDIT_VMWRITE(VMCS_HOST_SS_SELECTOR, Audit->HostSsSelectorWritten);
+        AUDIT_VMWRITE(VMCS_HOST_DS_SELECTOR, Audit->HostDsSelectorWritten);
+        AUDIT_VMWRITE(VMCS_HOST_ES_SELECTOR, Audit->HostEsSelectorWritten);
+        AUDIT_VMWRITE(VMCS_HOST_FS_SELECTOR, Audit->HostFsSelectorWritten);
+        AUDIT_VMWRITE(VMCS_HOST_GS_SELECTOR, Audit->HostGsSelectorWritten);
+        AUDIT_VMWRITE(VMCS_HOST_TR_SELECTOR, Audit->HostTrSelectorWritten);
+        AUDIT_VMWRITE(VMCS_HOST_FS_BASE, Audit->HostFsBaseWritten);
+        AUDIT_VMWRITE(VMCS_HOST_GS_BASE, Audit->HostGsBaseWritten);
+        AUDIT_VMWRITE(VMCS_HOST_TR_BASE, Audit->HostTrBaseWritten);
+        AUDIT_VMWRITE(VMCS_HOST_GDTR_BASE, Audit->HostGdtrBaseWritten);
+        AUDIT_VMWRITE(VMCS_HOST_IDTR_BASE, Audit->HostIdtrBaseWritten);
+        AUDIT_VMWRITE(VMCS_HOST_SYSENTER_CS, Audit->HostSysenterCsWritten);
+        AUDIT_VMWRITE(VMCS_HOST_SYSENTER_ESP, Audit->HostSysenterEspWritten);
+        AUDIT_VMWRITE(VMCS_HOST_SYSENTER_EIP, Audit->HostSysenterEipWritten);
+        if ((Audit->ExitCtls & (1ULL << 21)) != 0) {
+            AUDIT_VMWRITE(VMCS_HOST_IA32_EFER, Audit->HostIa32EferWritten);
+        }
+        AUDIT_VMWRITE(VMCS_HOST_RSP, Audit->HostRspWritten);
+        AUDIT_VMWRITE(VMCS_HOST_RIP, Audit->HostRipWritten);
+
+#undef AUDIT_VMWRITE
+
+#define AUDIT_VMREAD(FIELD, DEST) \
+        do { \
+            UINT64 _val = 0; \
+            unsigned char _st = __vmx_vmread((FIELD), &_val); \
+            if (_st != 0) { \
+                UINT64 _err = 0; \
+                __vmx_vmread(VMCS_VM_INSTRUCTION_ERROR, &_err); \
+                Audit->VmInstructionError = (UINT32)_err; \
+                Audit->DriverStatus = STATUS_UNSUCCESSFUL; \
+                DbgPrint("APPEX: HOST_STATE_AUDIT_NO_LAUNCH VMREAD 0x%04X failed err=%llu\n", \
+                         (FIELD), _err); \
+                __leave; \
+            } \
+            (DEST) = _val; \
+        } while (0)
+
+#define AUDIT_VMREAD_SEL(FIELD, DEST) \
+        do { \
+            UINT64 _sel = 0; \
+            AUDIT_VMREAD((FIELD), _sel); \
+            (DEST) = (USHORT)_sel; \
+        } while (0)
+
+        AUDIT_VMREAD(VMCS_HOST_CR0, Audit->HostCr0Readback);
+        AUDIT_VMREAD(VMCS_HOST_CR3, Audit->HostCr3Readback);
+        AUDIT_VMREAD(VMCS_HOST_CR4, Audit->HostCr4Readback);
+        AUDIT_VMREAD_SEL(VMCS_HOST_CS_SELECTOR, Audit->HostCsSelectorReadback);
+        AUDIT_VMREAD_SEL(VMCS_HOST_SS_SELECTOR, Audit->HostSsSelectorReadback);
+        AUDIT_VMREAD_SEL(VMCS_HOST_DS_SELECTOR, Audit->HostDsSelectorReadback);
+        AUDIT_VMREAD_SEL(VMCS_HOST_ES_SELECTOR, Audit->HostEsSelectorReadback);
+        AUDIT_VMREAD_SEL(VMCS_HOST_FS_SELECTOR, Audit->HostFsSelectorReadback);
+        AUDIT_VMREAD_SEL(VMCS_HOST_GS_SELECTOR, Audit->HostGsSelectorReadback);
+        AUDIT_VMREAD_SEL(VMCS_HOST_TR_SELECTOR, Audit->HostTrSelectorReadback);
+        AUDIT_VMREAD(VMCS_HOST_FS_BASE, Audit->HostFsBaseReadback);
+        AUDIT_VMREAD(VMCS_HOST_GS_BASE, Audit->HostGsBaseReadback);
+        AUDIT_VMREAD(VMCS_HOST_TR_BASE, Audit->HostTrBaseReadback);
+        AUDIT_VMREAD(VMCS_HOST_GDTR_BASE, Audit->HostGdtrBaseReadback);
+        AUDIT_VMREAD(VMCS_HOST_IDTR_BASE, Audit->HostIdtrBaseReadback);
+        AUDIT_VMREAD(VMCS_HOST_SYSENTER_CS, Audit->HostSysenterCsReadback);
+        AUDIT_VMREAD(VMCS_HOST_SYSENTER_ESP, Audit->HostSysenterEspReadback);
+        AUDIT_VMREAD(VMCS_HOST_SYSENTER_EIP, Audit->HostSysenterEipReadback);
+        if ((Audit->ExitCtls & (1ULL << 21)) != 0) {
+            AUDIT_VMREAD(VMCS_HOST_IA32_EFER, Audit->HostIa32EferReadback);
+        } else {
+            Audit->HostIa32EferReadback = Audit->CpuIa32Efer;
+        }
+        AUDIT_VMREAD(VMCS_HOST_RSP, Audit->HostRspReadback);
+        AUDIT_VMREAD(VMCS_HOST_RIP, Audit->HostRipReadback);
+
+#undef AUDIT_VMREAD_SEL
+#undef AUDIT_VMREAD
+
+        cr0Fixed0 = __readmsr(IA32_VMX_CR0_FIXED0);
+        cr0Fixed1 = __readmsr(IA32_VMX_CR0_FIXED1);
+        cr4Fixed0 = __readmsr(IA32_VMX_CR4_FIXED0);
+        cr4Fixed1 = __readmsr(IA32_VMX_CR4_FIXED1);
+        Audit->FixedCr0Must1 = cr0Fixed0;
+        Audit->FixedCr0Allowed1 = cr0Fixed1;
+        Audit->FixedCr4Must1 = cr4Fixed0;
+        Audit->FixedCr4Allowed1 = cr4Fixed1;
+
+        AppexHostAuditMark(Audit, APPEX_HOST_AUDIT_VALID_HOST_GS_BASE,
+            Audit->HostGsBaseReadback == Audit->CpuIa32GsBase &&
+            Audit->HostGsBaseReadback != 0);
+        AppexHostAuditMark(Audit, APPEX_HOST_AUDIT_VALID_HOST_FS_BASE,
+            Audit->HostFsBaseReadback == Audit->CpuIa32FsBase);
+        AppexHostAuditMark(Audit, APPEX_HOST_AUDIT_VALID_HOST_TR_BASE,
+            Audit->TssDescriptorValid &&
+            Audit->CpuTrSelector != 0 &&
+            Audit->HostTrBaseReadback == trBase &&
+            Audit->HostTrBaseReadback != 0);
+        AppexHostAuditMark(Audit, APPEX_HOST_AUDIT_VALID_HOST_GDTR_BASE,
+            Audit->HostGdtrBaseReadback == gdtr.Base &&
+            AppexIsCanonicalAddress(Audit->HostGdtrBaseReadback));
+        AppexHostAuditMark(Audit, APPEX_HOST_AUDIT_VALID_HOST_IDTR_BASE,
+            Audit->HostIdtrBaseReadback == idtr.Base &&
+            AppexIsCanonicalAddress(Audit->HostIdtrBaseReadback));
+        AppexHostAuditMark(Audit, APPEX_HOST_AUDIT_VALID_HOST_CR3,
+            Audit->HostCr3Readback == Audit->CpuCr3);
+        AppexHostAuditMark(Audit, APPEX_HOST_AUDIT_VALID_HOST_CR0,
+            Audit->HostCr0Readback == Audit->CpuCr0 &&
+            ((Audit->HostCr0Readback & cr0Fixed0) == cr0Fixed0) &&
+            ((Audit->HostCr0Readback & ~cr0Fixed1) == 0));
+        AppexHostAuditMark(Audit, APPEX_HOST_AUDIT_VALID_HOST_CR4,
+            Audit->HostCr4Readback == Audit->CpuCr4 &&
+            ((Audit->HostCr4Readback & cr4Fixed0) == cr4Fixed0) &&
+            ((Audit->HostCr4Readback & ~cr4Fixed1) == 0));
+        AppexHostAuditMark(Audit, APPEX_HOST_AUDIT_VALID_HOST_SELECTORS,
+            Audit->HostCsSelectorReadback != 0 &&
+            Audit->HostSsSelectorReadback != 0 &&
+            Audit->HostTrSelectorReadback != 0 &&
+            ((Audit->HostCsSelectorReadback & 0x7) == 0) &&
+            ((Audit->HostSsSelectorReadback & 0x7) == 0) &&
+            ((Audit->HostTrSelectorReadback & 0x7) == 0) &&
+            ((Audit->HostDsSelectorReadback & 0x7) == 0) &&
+            ((Audit->HostEsSelectorReadback & 0x7) == 0) &&
+            ((Audit->HostFsSelectorReadback & 0x7) == 0) &&
+            ((Audit->HostGsSelectorReadback & 0x7) == 0));
+        AppexHostAuditMark(Audit, APPEX_HOST_AUDIT_VALID_HOST_EFER,
+            ((Audit->ExitCtls & (1ULL << 21)) == 0) ||
+            (Audit->HostIa32EferReadback == Audit->CpuIa32Efer));
+        AppexHostAuditMark(Audit, APPEX_HOST_AUDIT_VALID_HOST_RSP_RIP,
+            Audit->HostRspReadback == Audit->HostRspWritten &&
+            Audit->HostRipReadback == Audit->HostRipWritten &&
+            ((Audit->HostRspReadback & 0xFULL) == 0) &&
+            AppexIsCanonicalAddress(Audit->HostRspReadback) &&
+            AppexIsCanonicalAddress(Audit->HostRipReadback));
+        AppexHostAuditMark(Audit, APPEX_HOST_AUDIT_VALID_NO_LAUNCH, TRUE);
+
+        Audit->DriverStatus = STATUS_SUCCESS;
+        DbgPrint("APPEX: HOST_STATE_AUDIT_NO_LAUNCH complete proc=%u validation=0x%llX "
+                 "failure=0x%llX HOST_GS_BASE vmcs=0x%llX msr=0x%llX "
+                 "HOST_TR_BASE vmcs=0x%llX calc=0x%llX\n",
+                 Audit->TargetProcessor, Audit->ValidationMask, Audit->FailureMask,
+                 Audit->HostGsBaseReadback, Audit->CpuIa32GsBase,
+                 Audit->HostTrBaseReadback, trBase);
+
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        Audit->DriverStatus = STATUS_UNSUCCESSFUL;
+        status = STATUS_SUCCESS;
+        DbgPrint("APPEX: HOST_STATE_AUDIT_NO_LAUNCH exception 0x%X\n",
+                 GetExceptionCode());
+    }
+
+    if (allocatedTempHostStack && tempHostStack) {
+        ExFreePoolWithTag(tempHostStack, 'HSAH');
+    }
+    if (startedVmx || loadedVmcs) {
+        NTSTATUS cleanupStatus = AppexVmxOff(DevExt);
+        Audit->DidCleanupVmxOff = NT_SUCCESS(cleanupStatus) ? 1 : 0;
+        if (!NT_SUCCESS(cleanupStatus) && Audit->DriverStatus == STATUS_SUCCESS) {
+            Audit->DriverStatus = cleanupStatus;
+        }
+    }
+    if (affinityPinned) {
+        KeRevertToUserAffinityThreadEx(prevAff);
+    }
+
+    return status;
+}
+
 static NTSTATUS AppexGetRealState(APPEX_DEVICE_EXTENSION* DevExt,
                                    PAPPEX_REAL_STATE_INFO Info)
 {
@@ -2659,10 +3021,11 @@ static NTSTATUS AppexAllocGuestRegions(APPEX_DEVICE_EXTENSION* DevExt,
         Output->Status = STATUS_INSUFFICIENT_RESOURCES;
         return STATUS_SUCCESS;
     }
-    // CPUID instruction (0F A2) - expected to VMEXIT before any fallback.
+    // CPUID instruction (0F A2), followed by HLT fallback (F4).
     RtlZeroMemory(codeAlloc, APPEX_GUEST_CODE_SIZE);
     *(volatile UCHAR*)codeAlloc = 0x0F;
     *((volatile UCHAR*)codeAlloc + 1) = 0xA2;
+    *((volatile UCHAR*)codeAlloc + 2) = 0xF4;
     DevExt->VmxState[procNum].GuestCodeAllocation = codeAlloc;
 
     // Allocate guest stack
@@ -2683,11 +3046,12 @@ static NTSTATUS AppexAllocGuestRegions(APPEX_DEVICE_EXTENSION* DevExt,
     Output->StackSize = APPEX_GUEST_STACK_SIZE;
     Output->Status = STATUS_SUCCESS;
 
-    DbgPrint("APPEX: ALLOC_GUEST_REGIONS Proc %lu, code=%p bytes=%02X %02X (CPUID) stack=%p\n",
+    DbgPrint("APPEX: ALLOC_GUEST_REGIONS Proc %lu, code=%p bytes=%02X %02X %02X (CPUID; HLT fallback) stack=%p\n",
              procNum,
              codeAlloc,
              *(volatile UCHAR*)codeAlloc,
              *((volatile UCHAR*)codeAlloc + 1),
+             *((volatile UCHAR*)codeAlloc + 2),
              stackAlloc);
     return STATUS_SUCCESS;
 }
@@ -3621,6 +3985,19 @@ NTSTATUS AppexDeviceControl(PDEVICE_OBJECT DeviceObject, PIRP Irp)
             status = AppexGetRealState(devExt,
                 (PAPPEX_REAL_STATE_INFO)outputBuffer);
             bytesReturned = sizeof(APPEX_REAL_STATE_INFO);
+            break;
+        }
+
+        case IOCTL_APPEX_HOST_STATE_AUDIT_NO_LAUNCH:
+        {
+            if (outputLength < sizeof(APPEX_HOST_STATE_AUDIT)) {
+                status = STATUS_BUFFER_TOO_SMALL;
+                break;
+            }
+            RtlZeroMemory(outputBuffer, sizeof(APPEX_HOST_STATE_AUDIT));
+            status = AppexHostStateAuditNoLaunch(devExt,
+                (PAPPEX_HOST_STATE_AUDIT)outputBuffer);
+            bytesReturned = sizeof(APPEX_HOST_STATE_AUDIT);
             break;
         }
 

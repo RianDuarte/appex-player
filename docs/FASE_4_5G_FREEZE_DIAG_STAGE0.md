@@ -153,6 +153,17 @@ Confirmacao desta fase:
 - Nenhum Stage1 criado.
 - Nenhum VMREAD adicionado ao Stage0.
 
+## Runtime FREEZE - Stage0 CPUID
+
+Atualizacao em 2026-06-22: o Stage0 CPUID foi autorizado e executado uma unica vez. O sistema congelou novamente.
+
+Conclusao da fase:
+
+- Nao rodar Stage0 novamente sem nova analise.
+- O guest code autorizado era `CPUID` (`0F A2`).
+- A nova hipotese principal e HOST STATE invalido no VMEXIT, com foco inicial em `HOST_GS_BASE`, `HOST_TR_BASE`, `HOST_RSP` e `HOST_RIP`.
+- A investigacao continua na Fase 4.5H com `HOST_STATE_AUDIT_NO_LAUNCH`.
+
 ## Proximo passo
 
-Quando o Stage0 CPUID smoke test for autorizado para runtime, executar somente esse teste. Se ele retornar sem freeze e cumprir o criterio de PASS, criar Stage1 com VMREAD minimo apenas para `VM_EXIT_REASON`.
+Nao criar Stage1 ainda. Primeiro executar a auditoria 4.5H sem `VMLAUNCH` e sem entrada no guest.

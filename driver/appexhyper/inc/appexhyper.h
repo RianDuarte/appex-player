@@ -47,6 +47,8 @@ extern "C" {
 #define IOCTL_APPEX_VMLAUNCH_TEST_SAFE    CTL_CODE(FILE_DEVICE_UNKNOWN, 0x82A, METHOD_BUFFERED, FILE_ANY_ACCESS)
 // Fase 4.5G: Stage0 CPUID smoke test, VMEXIT minimo absoluto sem C, sem VMREAD
 #define IOCTL_APPEX_VMLAUNCH_TEST_STAGE0  CTL_CODE(FILE_DEVICE_UNKNOWN, 0x82B, METHOD_BUFFERED, FILE_ANY_ACCESS)
+// Fase 4.5H: HOST STATE audit only. No VMLAUNCH, no VMRESUME, no guest entry.
+#define IOCTL_APPEX_HOST_STATE_AUDIT_NO_LAUNCH CTL_CODE(FILE_DEVICE_UNKNOWN, 0x82C, METHOD_BUFFERED, FILE_ANY_ACCESS)
 #define IOCTL_APPEX_FREE_GUEST_REGIONS    CTL_CODE(FILE_DEVICE_UNKNOWN, 0x826, METHOD_BUFFERED, FILE_ANY_ACCESS)
 #define IOCTL_APPEX_GET_GUEST_REGIONS     CTL_CODE(FILE_DEVICE_UNKNOWN, 0x827, METHOD_BUFFERED, FILE_ANY_ACCESS)
 
@@ -243,6 +245,121 @@ typedef struct _APPEX_REAL_STATE_INFO {
     UINT32  Reserved;
 } APPEX_REAL_STATE_INFO;
 typedef APPEX_REAL_STATE_INFO *PAPPEX_REAL_STATE_INFO;
+
+// Fase 4.5H: HOST STATE audit without VMLAUNCH.
+#define APPEX_HOST_AUDIT_VALID_HOST_GS_BASE      0x00000001ULL
+#define APPEX_HOST_AUDIT_VALID_HOST_FS_BASE      0x00000002ULL
+#define APPEX_HOST_AUDIT_VALID_HOST_TR_BASE      0x00000004ULL
+#define APPEX_HOST_AUDIT_VALID_HOST_GDTR_BASE    0x00000008ULL
+#define APPEX_HOST_AUDIT_VALID_HOST_IDTR_BASE    0x00000010ULL
+#define APPEX_HOST_AUDIT_VALID_HOST_CR3          0x00000020ULL
+#define APPEX_HOST_AUDIT_VALID_HOST_CR0          0x00000040ULL
+#define APPEX_HOST_AUDIT_VALID_HOST_CR4          0x00000080ULL
+#define APPEX_HOST_AUDIT_VALID_HOST_SELECTORS    0x00000100ULL
+#define APPEX_HOST_AUDIT_VALID_HOST_EFER         0x00000200ULL
+#define APPEX_HOST_AUDIT_VALID_HOST_RSP_RIP      0x00000400ULL
+#define APPEX_HOST_AUDIT_VALID_NO_LAUNCH         0x80000000ULL
+
+typedef struct _APPEX_HOST_STATE_AUDIT {
+    NTSTATUS DriverStatus;
+    UINT32  VmInstructionError;
+    UINT32  TargetProcessor;
+    UINT32  DidVmxOn;
+    UINT32  DidVmcsLoad;
+    UINT32  DidSetupControls;
+    UINT32  DidCleanupVmxOff;
+    UINT32  Reserved0;
+
+    UINT64  ValidationMask;
+    UINT64  FailureMask;
+
+    UINT64  PinBasedCtls;
+    UINT64  CpuBasedCtls;
+    UINT64  CpuBasedCtls2;
+    UINT64  ExitCtls;
+    UINT64  EntryCtls;
+
+    UINT64  CpuCr0;
+    UINT64  CpuCr3;
+    UINT64  CpuCr4;
+    UINT64  CpuIa32FsBase;
+    UINT64  CpuIa32GsBase;
+    UINT64  CpuIa32KernelGsBase;
+    UINT64  CpuIa32Efer;
+    UINT64  CpuSysenterCs;
+    UINT64  CpuSysenterEsp;
+    UINT64  CpuSysenterEip;
+    APPEX_DTR CpuGdtr;
+    APPEX_DTR CpuIdtr;
+    USHORT  CpuCsSelector;
+    USHORT  CpuSsSelector;
+    USHORT  CpuDsSelector;
+    USHORT  CpuEsSelector;
+    USHORT  CpuFsSelector;
+    USHORT  CpuGsSelector;
+    USHORT  CpuTrSelector;
+    USHORT  Reserved1;
+
+    UINT64  TssDescriptorOffset;
+    UINT64  TssDescriptorLow;
+    UINT64  TssDescriptorHigh;
+    UINT32  TssDescriptorLimit;
+    UINT32  TssDescriptorAccessRights;
+    UINT32  TssDescriptorValid;
+    UINT32  Reserved2;
+
+    UINT64  HostCr0Written;
+    UINT64  HostCr3Written;
+    UINT64  HostCr4Written;
+    UINT64  HostFsBaseWritten;
+    UINT64  HostGsBaseWritten;
+    UINT64  HostTrBaseWritten;
+    UINT64  HostGdtrBaseWritten;
+    UINT64  HostIdtrBaseWritten;
+    UINT64  HostSysenterCsWritten;
+    UINT64  HostSysenterEspWritten;
+    UINT64  HostSysenterEipWritten;
+    UINT64  HostIa32EferWritten;
+    UINT64  HostRspWritten;
+    UINT64  HostRipWritten;
+    USHORT  HostCsSelectorWritten;
+    USHORT  HostSsSelectorWritten;
+    USHORT  HostDsSelectorWritten;
+    USHORT  HostEsSelectorWritten;
+    USHORT  HostFsSelectorWritten;
+    USHORT  HostGsSelectorWritten;
+    USHORT  HostTrSelectorWritten;
+    USHORT  Reserved3;
+
+    UINT64  HostCr0Readback;
+    UINT64  HostCr3Readback;
+    UINT64  HostCr4Readback;
+    UINT64  HostFsBaseReadback;
+    UINT64  HostGsBaseReadback;
+    UINT64  HostTrBaseReadback;
+    UINT64  HostGdtrBaseReadback;
+    UINT64  HostIdtrBaseReadback;
+    UINT64  HostSysenterCsReadback;
+    UINT64  HostSysenterEspReadback;
+    UINT64  HostSysenterEipReadback;
+    UINT64  HostIa32EferReadback;
+    UINT64  HostRspReadback;
+    UINT64  HostRipReadback;
+    USHORT  HostCsSelectorReadback;
+    USHORT  HostSsSelectorReadback;
+    USHORT  HostDsSelectorReadback;
+    USHORT  HostEsSelectorReadback;
+    USHORT  HostFsSelectorReadback;
+    USHORT  HostGsSelectorReadback;
+    USHORT  HostTrSelectorReadback;
+    USHORT  Reserved4;
+
+    UINT64  FixedCr0Must1;
+    UINT64  FixedCr0Allowed1;
+    UINT64  FixedCr4Must1;
+    UINT64  FixedCr4Allowed1;
+} APPEX_HOST_STATE_AUDIT;
+typedef APPEX_HOST_STATE_AUDIT *PAPPEX_HOST_STATE_AUDIT;
 
 // Fase 4.5E.1: Diagnostico de controles VMCS
 #define APPEX_DUMP_CONTROL_COUNT 5
