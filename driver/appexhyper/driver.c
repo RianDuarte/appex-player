@@ -21,6 +21,11 @@ NTSTATUS AppexDetectCpuCapabilities(OUT PAPPEX_CPU_CAPABILITIES Caps);
 #define IA32_VMX_EXIT_CTLS      0x00000483
 #define IA32_VMX_ENTRY_CTLS     0x00000484
 #define IA32_VMX_PROCBASED_CTLS2 0x0000048B
+// TRUE capability MSRs (Intel SDM: check IA32_VMX_BASIC bit 55)
+#define IA32_VMX_TRUE_PINBASED_CTLS  0x0000048D
+#define IA32_VMX_TRUE_PROCBASED_CTLS 0x0000048E
+#define IA32_VMX_TRUE_EXIT_CTLS      0x0000048F
+#define IA32_VMX_TRUE_ENTRY_CTLS     0x00000490
 #define MSR_FS_BASE             0xC0000100
 #define MSR_GS_BASE             0xC0000101
 #define CR4_VMXE                (1ULL << 13)
@@ -128,6 +133,12 @@ NTSTATUS AppexDetectCpuCapabilities(OUT PAPPEX_CPU_CAPABILITIES Caps);
 #define IA32_SYSENTER_EIP           0x00000176
 #define IA32_EFER                   0xC0000080
 #define IA32_PAT                    0x00000277
+#define IA32_VMX_CR0_FIXED0         0x00000486
+#define IA32_VMX_CR0_FIXED1         0x00000487
+#define IA32_VMX_CR4_FIXED0         0x00000488
+#define IA32_VMX_CR4_FIXED1         0x00000489
+#define VMCS_GUEST_IA32_EFER        0x00002806
+#define VMCS_HOST_IA32_EFER         0x00002C02
 
 typedef struct _APPEX_VMX_PROC_STATE {
     BOOLEAN VmxOn;
@@ -149,6 +160,17 @@ typedef struct _APPEX_VMX_PROC_STATE {
     PVOID   GuestStackAllocation; // guest stack
     // Fase 4.5E: VMLAUNCH result buffer
     PAPPEX_VMLAUNCH_RESULT VmlaunchResult;  // written by AppexVmExitStub
+    // Fase 4.5F: safe first-VMEXIT capture state
+    BOOLEAN ArmedSafeExit;
+    BOOLEAN SafeExitSeen;
+    BOOLEAN SafeLaunched;
+    UINT64  SafeExitReason;
+    UINT64  SafeExitQualification;
+    UINT64  SafeGuestRip;
+    UINT64  SafeGuestRsp;
+    UINT64  SafeGuestRflags;
+    UINT64  SafeInstructionLen;
+    UINT64  SafeVmxoffStatus;
 } APPEX_VMX_PROC_STATE;
 
 typedef struct _APPEX_DEVICE_EXTENSION {
@@ -197,8 +219,14 @@ static NTSTATUS AppexAllocGuestRegions(APPEX_DEVICE_EXTENSION* DevExt,
 static NTSTATUS AppexFreeGuestRegions(APPEX_DEVICE_EXTENSION* DevExt);
 static NTSTATUS AppexGetGuestRegions(APPEX_DEVICE_EXTENSION* DevExt,
                                       PAPPEX_GUEST_REGION_STATE Output);
-static NTSTATUS AppexVmLaunchTest(APPEX_DEVICE_EXTENSION* DevExt,
-                                   PAPPEX_VMLAUNCH_RESULT Result);
+NTSTATUS AppexVmLaunchTest(APPEX_DEVICE_EXTENSION* DevExt,
+                            PAPPEX_VMLAUNCH_RESULT Result);
+static NTSTATUS AppexVmLaunchSafeTest(APPEX_DEVICE_EXTENSION* DevExt,
+                                       PAPPEX_VMLAUNCH_RESULT Result);
+static NTSTATUS AppexVmcsDumpControls(APPEX_DEVICE_EXTENSION* DevExt,
+                                       PAPPEX_VMCS_DUMP_RESULT Dump);
+static BOOLEAN  AppexValidateVmcsEntryState(APPEX_DEVICE_EXTENSION* DevExt,
+                                             ULONG TargetProc);
 static VOID     AppexCleanupAllVmx(APPEX_DEVICE_EXTENSION* DevExt);
 
 NTSTATUS DriverEntry(PDRIVER_OBJECT DriverObject, PUNICODE_STRING RegistryPath)
@@ -615,25 +643,24 @@ static NTSTATUS AppexGetVmxState(APPEX_DEVICE_EXTENSION* DevExt,
 // AppexAdjustVmxControls — Sanitize desired control value against
 // the allowed masks from an IA32_VMX_xxx_CTLS MSR.
 //
-// MSR format (Intel SDM):
-//   Bits [31:0]  = allowed 1-setting  (1 = can set this bit to 1)
-//   Bits [63:32] = allowed 0-setting  (1 = can set this bit to 0)
+// MSR format used by APPEX control setup:
+//   Bits [31:0]  = must-be-1 mask
+//   Bits [63:32] = allowed-1 mask
 //
 // Adjusted result:
-//   bits that must be 1 (NOT in allowed 0) are forced to 1
-//   bits that must be 0 (NOT in allowed 1) are forced to 0
-//
 // Formula: adjusted = (desired | mustBe1) & allowed1
-//   mustBe1  = ~allowed0  (bits that MUST be 1)
-//   allowed1 =  allowed1  (bits that CAN be 1)
 // ============================================================
 static UINT64 AppexAdjustVmxControls(UINT64 Desired, UINT64 MsrValue)
 {
-    UINT64 allowed1 = MsrValue & 0xFFFFFFFFULL;     // can be 1
-    UINT64 allowed0 = (MsrValue >> 32) & 0xFFFFFFFFULL; // can be 0
-    UINT64 mustBe1 = (~allowed0) & 0xFFFFFFFFULL;      // MUST be 1
+    UINT64 mustBe1 = MsrValue & 0xFFFFFFFFULL;
+    UINT64 allowed1 = (MsrValue >> 32) & 0xFFFFFFFFULL;
+    UINT64 adjusted = (Desired | mustBe1) & allowed1;
 
-    return (Desired | mustBe1) & allowed1;
+    DbgPrint("APPEX: ADJUST mustBe1_low32=0x%08I64X allowed1_high32=0x%08I64X "
+             "requested=0x%08I64X adjusted=0x%08I64X\n",
+             mustBe1, allowed1, Desired, adjusted);
+
+    return adjusted;
 }
 
 // ============================================================
@@ -651,95 +678,175 @@ static UINT64 AppexAdjustVmxControls(UINT64 Desired, UINT64 MsrValue)
 static NTSTATUS AppexVmcsSetupControls(APPEX_DEVICE_EXTENSION* DevExt,
                                         PAPPEX_VMCS_CONTROLS Controls)
 {
-    UNREFERENCED_PARAMETER(DevExt);
+    KIRQL oldIrql;
+    ULONG targetProc = APPEX_MAX_PROCESSORS;
+    ULONG_PTR prevAff = 0;
+    BOOLEAN useTrueMsrs = FALSE;
+    UINT64 vmxBasic = 0;
+    UINT32 pinMsr = IA32_VMX_PINBASED_CTLS;
+    UINT32 procMsr = IA32_VMX_PROCBASED_CTLS;
+    UINT32 exitMsr = IA32_VMX_EXIT_CTLS;
+    UINT32 entryMsr = IA32_VMX_ENTRY_CTLS;
 
     Controls->Status = STATUS_SUCCESS;
     Controls->VmInstructionError = 0;
 
-#define VMCS_SET_VERIFY(FIELD_ENC, SRC_FIELD) \
+    DbgPrint("APPEX: SETUP_CONTROLS UNIQUE_MARKER_TRUE_MSR_ACTIVE_20260621\n");
+
+    vmxBasic = __readmsr(IA32_VMX_BASIC);
+    useTrueMsrs = ((vmxBasic >> 55) & 1ULL) ? TRUE : FALSE;
+    if (useTrueMsrs) {
+        pinMsr = IA32_VMX_TRUE_PINBASED_CTLS;
+        procMsr = IA32_VMX_TRUE_PROCBASED_CTLS;
+        exitMsr = IA32_VMX_TRUE_EXIT_CTLS;
+        entryMsr = IA32_VMX_TRUE_ENTRY_CTLS;
+    }
+    DbgPrint("APPEX: VMX_BASIC raw=0x%016llX bit55=%u useTrueMsrs=%u\n",
+             vmxBasic, (UINT32)((vmxBasic >> 55) & 1ULL), useTrueMsrs ? 1 : 0);
+    DbgPrint("APPEX: USING PIN MSR=0x%04X\n", pinMsr);
+    DbgPrint("APPEX: USING PROC MSR=0x%04X\n", procMsr);
+    DbgPrint("APPEX: USING EXIT MSR=0x%04X\n", exitMsr);
+    DbgPrint("APPEX: USING ENTRY MSR=0x%04X\n", entryMsr);
+
+    // Scan for VMXON + VMCS loaded processor (must write controls on same CPU)
+    KeAcquireSpinLock(&DevExt->VmxLock, &oldIrql);
+    for (ULONG i = 0; i < APPEX_MAX_PROCESSORS; i++) {
+        if (DevExt->VmxState[i].VmxOn && DevExt->VmxState[i].VmcsLoaded) {
+            targetProc = i;
+            break;
+        }
+    }
+    if (targetProc >= APPEX_MAX_PROCESSORS) {
+        KeReleaseSpinLock(&DevExt->VmxLock, oldIrql);
+        Controls->Status = STATUS_DEVICE_NOT_READY;
+        DbgPrint("APPEX: SETUP_CONTROLS — no VMX processor found\n");
+        return STATUS_SUCCESS;
+    }
+    prevAff = KeSetSystemAffinityThreadEx((KAFFINITY)(1ULL << targetProc));
+    KeReleaseSpinLock(&DevExt->VmxLock, oldIrql);
+
+#define VMCS_SET_VERIFY_DIAG(FIELD_ENC, SRC_FIELD, MSR_ADDR, NAME) \
     do { \
-        UINT64 _written = Controls->SRC_FIELD; \
-        UINT64 _readback = 0; \
-        unsigned char _st; \
-        _st = __vmx_vmwrite(FIELD_ENC, _written); \
+        UINT64 _msr = __readmsr(MSR_ADDR); \
+        UINT64 _mustBe1 = _msr & 0xFFFFFFFFULL; \
+        UINT64 _allowed1 = (_msr >> 32) & 0xFFFFFFFFULL; \
+        UINT64 _req = Controls->SRC_FIELD; \
+        UINT64 _adj = AppexAdjustVmxControls(_req, _msr); \
+        Controls->SRC_FIELD = _adj; \
+        UINT64 _wr = Controls->SRC_FIELD; \
+        unsigned char _st = __vmx_vmwrite(FIELD_ENC, _wr); \
+        UINT64 _rb = 0; \
+        __vmx_vmread(FIELD_ENC, &_rb); \
+        DbgPrint("APPEX: " NAME " raw=0x%016llX mustBe1_low32=0x%08llX allowed1_high32=0x%08llX " \
+                 "requested=0x%08llX adjusted=0x%08llX vmwrite_st=%u readback=0x%08llX\n", \
+                 _msr, _mustBe1, _allowed1, _req, _adj, _st, _rb); \
         if (_st != 0) { \
             UINT64 _err = 0; \
             __vmx_vmread(VMCS_VM_INSTRUCTION_ERROR, &_err); \
             Controls->VmInstructionError = (UINT32)_err; \
             Controls->Status = STATUS_UNSUCCESSFUL; \
-            DbgPrint("APPEX: VMWRITE " #SRC_FIELD " failed, instr_err=%u\n", (UINT32)_err); \
-        } else { \
-            _st = __vmx_vmread(FIELD_ENC, &_readback); \
-            if (_st != 0) { \
-                UINT64 _err = 0; \
-                __vmx_vmread(VMCS_VM_INSTRUCTION_ERROR, &_err); \
-                Controls->VmInstructionError = (UINT32)_err; \
-                Controls->Status = STATUS_UNSUCCESSFUL; \
-                DbgPrint("APPEX: VMREAD " #SRC_FIELD " failed, instr_err=%u\n", (UINT32)_err); \
-            } else if (_readback != _written) { \
-                Controls->Status = STATUS_UNSUCCESSFUL; \
-                DbgPrint("APPEX: " #SRC_FIELD " mismatch: wrote 0x%llX, read 0x%llX\n", \
-                         _written, _readback); \
-            } \
-            Controls->SRC_FIELD = _readback; \
+            DbgPrint("APPEX: " NAME " VMWRITE failed, instr_err=%u\n", (UINT32)_err); \
+        } else if (_rb != _wr) { \
+            Controls->Status = STATUS_UNSUCCESSFUL; \
+            DbgPrint("APPEX: " NAME " mismatch: wrote 0x%llX read 0x%llX\n", _wr, _rb); \
         } \
+        Controls->SRC_FIELD = _rb; \
     } while(0)
 
-    // Pin-based controls
+    Controls->PinBasedCtls = 0;
+    Controls->CpuBasedCtls = (1ULL << 6);
+    Controls->CpuBasedCtls2 = 0;
+    Controls->ExitCtls = (1ULL << 9);   // VM_EXIT_HOST_ADDR_SPACE_SIZE
+    Controls->EntryCtls = (1ULL << 9);  // VM_ENTRY_IA32E_MODE_GUEST
     {
-        UINT64 adjusted = AppexAdjustVmxControls(
-            Controls->PinBasedCtls, __readmsr(IA32_VMX_PINBASED_CTLS));
-        Controls->PinBasedCtls = adjusted;
-        VMCS_SET_VERIFY(VMCS_PIN_BASED_CTLS, PinBasedCtls);
-    }
+        UINT64 exitRaw = __readmsr(exitMsr);
+        UINT64 entryRaw = __readmsr(entryMsr);
+        UINT64 exitAllowed1 = (exitRaw >> 32) & 0xFFFFFFFFULL;
+        UINT64 entryAllowed1 = (entryRaw >> 32) & 0xFFFFFFFFULL;
 
-    // Primary proc-based controls
-    {
-        UINT64 adjusted = AppexAdjustVmxControls(
-            Controls->CpuBasedCtls, __readmsr(IA32_VMX_PROCBASED_CTLS));
-        Controls->CpuBasedCtls = adjusted;
-        VMCS_SET_VERIFY(VMCS_CPU_BASED_CTLS, CpuBasedCtls);
-    }
-
-    // Secondary proc-based controls (only if primary has activate-secondary bit)
-    {
-        UINT64 primary = Controls->CpuBasedCtls;
-        if (primary & (1ULL << 31)) {  // CPU_BASED_ACTIVATE_SECONDARY_CONTROLS
-            UINT64 adjusted = AppexAdjustVmxControls(
-                Controls->CpuBasedCtls2, __readmsr(IA32_VMX_PROCBASED_CTLS2));
-            Controls->CpuBasedCtls2 = adjusted;
-            VMCS_SET_VERIFY(VMCS_CPU_BASED_CTLS2, CpuBasedCtls2);
-        } else {
-            Controls->CpuBasedCtls2 = 0;
+        if (entryAllowed1 & (1ULL << 15)) {
+            Controls->EntryCtls |= (1ULL << 15); // VM_ENTRY_LOAD_IA32_EFER
         }
+        if (exitAllowed1 & (1ULL << 21)) {
+            Controls->ExitCtls |= (1ULL << 21);  // VM_EXIT_LOAD_IA32_EFER
+        }
+        DbgPrint("APPEX: REQUEST_CONTROLS Exit requested=0x%08llX allowed1=0x%08llX "
+                 "Entry requested=0x%08llX allowed1=0x%08llX\n",
+                 Controls->ExitCtls, exitAllowed1, Controls->EntryCtls, entryAllowed1);
     }
 
-    // VM-exit controls
-    {
-        UINT64 adjusted = AppexAdjustVmxControls(
-            Controls->ExitCtls, __readmsr(IA32_VMX_EXIT_CTLS));
-        Controls->ExitCtls = adjusted;
-        VMCS_SET_VERIFY(VMCS_EXIT_CTLS, ExitCtls);
-    }
-
-    // VM-entry controls
-    {
-        UINT64 adjusted = AppexAdjustVmxControls(
-            Controls->EntryCtls, __readmsr(IA32_VMX_ENTRY_CTLS));
-        Controls->EntryCtls = adjusted;
-        VMCS_SET_VERIFY(VMCS_ENTRY_CTLS, EntryCtls);
-    }
+    VMCS_SET_VERIFY_DIAG(VMCS_PIN_BASED_CTLS, PinBasedCtls, pinMsr, "PIN");
+    VMCS_SET_VERIFY_DIAG(VMCS_CPU_BASED_CTLS, CpuBasedCtls, procMsr, "PROC");
+    VMCS_SET_VERIFY_DIAG(VMCS_CPU_BASED_CTLS2, CpuBasedCtls2, IA32_VMX_PROCBASED_CTLS2, "PROC2");
+    VMCS_SET_VERIFY_DIAG(VMCS_EXIT_CTLS, ExitCtls, exitMsr, "EXIT");
+    VMCS_SET_VERIFY_DIAG(VMCS_ENTRY_CTLS, EntryCtls, entryMsr, "ENTRY");
 
     // VMCS link pointer (must be 0xFFFFFFFFFFFFFFFF for no-shadow)
     {
         Controls->LinkPointer = 0xFFFFFFFFFFFFFFFFULL;
-        VMCS_SET_VERIFY(VMCS_GUEST_VMCS_LINK_PTR, LinkPointer);
+        UINT64 _wr = Controls->LinkPointer;
+        unsigned char _st = __vmx_vmwrite(VMCS_GUEST_VMCS_LINK_PTR, _wr);
+        UINT64 _rb = 0;
+        __vmx_vmread(VMCS_GUEST_VMCS_LINK_PTR, &_rb);
+        DbgPrint("APPEX: LINK  written=0x%llX vmwrite_st=%u readback=0x%llX\n", _wr, _st, _rb);
+        if (_st != 0) {
+            UINT64 _err = 0;
+            __vmx_vmread(VMCS_VM_INSTRUCTION_ERROR, &_err);
+            Controls->VmInstructionError = (UINT32)_err;
+            Controls->Status = STATUS_UNSUCCESSFUL;
+        } else if (_rb != _wr) {
+            Controls->Status = STATUS_UNSUCCESSFUL;
+        }
+        Controls->LinkPointer = _rb;
     }
 
-#undef VMCS_SET_VERIFY
+    // ================================================================
+    // DIAGNÓSTICO BRUTO DOS MSRs VMX
+    // ================================================================
+    {
+        struct { UINT32 addr; const char* name; } const msrs[] = {
+            {IA32_VMX_BASIC, "VMX_BASIC"},
+            {IA32_VMX_TRUE_PINBASED_CTLS, "TRUE_PIN"},
+            {IA32_VMX_PINBASED_CTLS, "LEGACY_PIN"},
+            {IA32_VMX_TRUE_PROCBASED_CTLS, "TRUE_PROC"},
+            {IA32_VMX_PROCBASED_CTLS, "LEGACY_PROC"},
+            {IA32_VMX_TRUE_EXIT_CTLS, "TRUE_EXIT"},
+            {IA32_VMX_EXIT_CTLS, "LEGACY_EXIT"},
+            {IA32_VMX_TRUE_ENTRY_CTLS, "TRUE_ENTRY"},
+            {IA32_VMX_ENTRY_CTLS, "LEGACY_ENTRY"},
+            {IA32_VMX_PROCBASED_CTLS2, "PROC2"},
+        };
+        for (int i = 0; i < sizeof(msrs)/sizeof(msrs[0]); i++) {
+            UINT64 v = __readmsr(msrs[i].addr);
+            UINT64 mustBe1 = v & 0xFFFFFFFFULL;
+            UINT64 allowed1 = (v >> 32) & 0xFFFFFFFFULL;
+            DbgPrint("APPEX: MSR %s (0x%04X) raw=0x%016llX "
+                     "mustBe1_low32=0x%08llX allowed1_high32=0x%08llX\n",
+                     msrs[i].name, msrs[i].addr, v, mustBe1, allowed1);
+        }
+    }
+    {
+        UINT32 const fields[] = {VMCS_PIN_BASED_CTLS, VMCS_CPU_BASED_CTLS,
+            VMCS_CPU_BASED_CTLS2, VMCS_EXIT_CTLS, VMCS_ENTRY_CTLS};
+        const char* fnames[] = {"PIN", "PROC", "PROC2", "EXIT", "ENTRY"};
+        for (int i = 0; i < 5; i++) {
+            UINT64 rb = 0;
+            unsigned char st = __vmx_vmread(fields[i], &rb);
+            DbgPrint("APPEX: VMCS_READ %s encoding=0x%04X st=%u value=0x%llX\n",
+                     fnames[i], fields[i], st, rb);
+        }
+    }
 
-    DbgPrint("APPEX: VMCS_SETUP_CONTROLS Status=0x%08lX, InstrErr=%u\n",
-             Controls->Status, Controls->VmInstructionError);
+#undef VMCS_SET_VERIFY_DIAG
+
+    KeRevertToUserAffinityThreadEx(prevAff);
+
+    DbgPrint("APPEX: VMCS_SETUP_CONTROLS Status=0x%08lX InstrErr=%u "
+             "Pin=0x%llX Proc=0x%llX Proc2=0x%llX Exit=0x%llX Entry=0x%llX Link=0x%llX\n",
+             Controls->Status, Controls->VmInstructionError,
+             Controls->PinBasedCtls, Controls->CpuBasedCtls,
+             Controls->CpuBasedCtls2, Controls->ExitCtls,
+             Controls->EntryCtls, Controls->LinkPointer);
     return STATUS_SUCCESS;
 }
 
@@ -937,18 +1044,14 @@ static NTSTATUS AppexAllocHostStack(APPEX_DEVICE_EXTENSION* DevExt,
 // ============================================================
 static NTSTATUS AppexFreeHostStack(APPEX_DEVICE_EXTENSION* DevExt)
 {
-    ULONG procNum = KeGetCurrentProcessorNumber();
-
-    if (procNum >= APPEX_MAX_PROCESSORS) {
-        return STATUS_SUCCESS;
+    // Scan all processors for host stack allocation
+    for (ULONG i = 0; i < APPEX_MAX_PROCESSORS; i++) {
+        if (DevExt->VmxState[i].HostStackAllocation) {
+            ExFreePoolWithTag(DevExt->VmxState[i].HostStackAllocation, 'KCAH');
+            DevExt->VmxState[i].HostStackAllocation = NULL;
+            DbgPrint("APPEX: FREE_HOST_STACK Proc %lu\n", i);
+        }
     }
-
-    if (DevExt->VmxState[procNum].HostStackAllocation) {
-        ExFreePoolWithTag(DevExt->VmxState[procNum].HostStackAllocation, 'KCAH');
-        DevExt->VmxState[procNum].HostStackAllocation = NULL;
-        DbgPrint("APPEX: FREE_HOST_STACK Proc %lu\n", procNum);
-    }
-
     return STATUS_SUCCESS;
 }
 
@@ -959,28 +1062,19 @@ static NTSTATUS AppexFreeHostStack(APPEX_DEVICE_EXTENSION* DevExt)
 static NTSTATUS AppexGetHostStackState(APPEX_DEVICE_EXTENSION* DevExt,
                                         PAPPEX_HOST_STACK_STATE Output)
 {
-    ULONG procNum = KeGetCurrentProcessorNumber();
-
     RtlZeroMemory(Output, sizeof(*Output));
+    Output->Status = STATUS_SUCCESS;
 
-    if (procNum >= APPEX_MAX_PROCESSORS) {
-        Output->Status = STATUS_NOT_SUPPORTED;
-        return STATUS_SUCCESS;
+    // Scan all processors for host stack allocation
+    for (ULONG i = 0; i < APPEX_MAX_PROCESSORS; i++) {
+        if (DevExt->VmxState[i].HostStackAllocation) {
+            PVOID alloc = DevExt->VmxState[i].HostStackAllocation;
+            Output->StackBase = (UINT64)alloc;
+            Output->StackSize = APPEX_HOST_STACK_SIZE;
+            Output->StackTop = ((UINT64)alloc + APPEX_HOST_STACK_SIZE) & ~(UINT64)0xF;
+            return STATUS_SUCCESS;
+        }
     }
-
-    if (DevExt->VmxState[procNum].HostStackAllocation) {
-        PVOID alloc = DevExt->VmxState[procNum].HostStackAllocation;
-        Output->StackBase = (UINT64)alloc;
-        Output->StackSize = APPEX_HOST_STACK_SIZE;
-        Output->StackTop = ((UINT64)alloc + APPEX_HOST_STACK_SIZE) & ~(UINT64)0xF;
-        Output->Status = STATUS_SUCCESS;
-    } else {
-        Output->StackBase = 0;
-        Output->StackTop = 0;
-        Output->StackSize = 0;
-        Output->Status = STATUS_SUCCESS;
-    }
-
     return STATUS_SUCCESS;
 }
 
@@ -988,6 +1082,8 @@ static NTSTATUS AppexGetHostStackState(APPEX_DEVICE_EXTENSION* DevExt,
 PAPPEX_VMLAUNCH_RESULT g_VmlaunchResultPtr = NULL;
 UINT64 g_VmlaunchOrigRsp = 0;
 UINT64 g_VmlaunchContRip = 0;
+APPEX_DEVICE_EXTENSION* g_VmlaunchDevExtPtr = NULL;
+ULONG g_VmlaunchTargetProc = APPEX_MAX_PROCESSORS;
 
 // ============================================================
 // AppexVmExitHandler — Called by AppexVmexitStubAsm after VMEXIT.
@@ -1011,6 +1107,76 @@ __declspec(noinline) VOID AppexVmExitHandler(
 }
 
 // ============================================================
+// AppexVmexitSafeCapture — minimal first-VMEXIT capture.
+// Called by AppexVmexitSafeStubAsm on the dedicated host stack.
+// No VMRESUME, no loop, no DbgPrint on this critical path.
+// ============================================================
+__declspec(noinline) VOID AppexVmexitSafeCapture(VOID)
+{
+    APPEX_DEVICE_EXTENSION* devExt = g_VmlaunchDevExtPtr;
+    ULONG cpu = g_VmlaunchTargetProc;
+    PAPPEX_VMLAUNCH_RESULT result = g_VmlaunchResultPtr;
+    UINT64 exitReason = 0;
+    UINT64 exitQualification = 0;
+    UINT64 instructionLen = 0;
+    UINT64 guestRip = 0;
+    UINT64 guestRsp = 0;
+    UINT64 guestRflags = 0;
+    UINT64 vmxoffStatus = 0xFFFFFFFFULL;
+
+    __vmx_vmread(VMCS_VM_EXIT_REASON, &exitReason);
+    __vmx_vmread(VMCS_EXIT_QUALIFICATION, &exitQualification);
+    __vmx_vmread(VMCS_VM_EXIT_INSTRUCTION_LEN, &instructionLen);
+    __vmx_vmread(VMCS_GUEST_RIP, &guestRip);
+    __vmx_vmread(VMCS_GUEST_RSP, &guestRsp);
+    __vmx_vmread(VMCS_GUEST_RFLAGS, &guestRflags);
+
+    if (devExt && cpu < APPEX_MAX_PROCESSORS) {
+        APPEX_VMX_PROC_STATE* st = &devExt->VmxState[cpu];
+        st->SafeLaunched = TRUE;
+        st->SafeExitSeen = TRUE;
+        st->SafeExitReason = exitReason;
+        st->SafeExitQualification = exitQualification;
+        st->SafeInstructionLen = instructionLen;
+        st->SafeGuestRip = guestRip;
+        st->SafeGuestRsp = guestRsp;
+        st->SafeGuestRflags = guestRflags;
+    }
+
+    __vmx_off();
+    vmxoffStatus = 0;
+    __writecr4(__readcr4() & ~CR4_VMXE);
+
+    if (devExt && cpu < APPEX_MAX_PROCESSORS) {
+        APPEX_VMX_PROC_STATE* st = &devExt->VmxState[cpu];
+        st->SafeVmxoffStatus = vmxoffStatus;
+        st->ArmedSafeExit = FALSE;
+        if (vmxoffStatus == 0) {
+            st->VmxOn = FALSE;
+            st->VmcsLoaded = FALSE;
+        }
+    }
+
+    if (result) {
+        result->VmlaunchStatus = 0;
+        result->VmExitReason = exitReason;
+        result->ExitQualification = exitQualification;
+        result->VmExitInstructionLen = instructionLen;
+        result->GuestRipAfter = guestRip;
+        result->GuestRspAfter = guestRsp;
+        result->SafeGuestRflags = guestRflags;
+        result->DidVmlaunchEnter = 1;
+        result->SafeExitSeen = 1;
+        result->SafeExitReason = exitReason;
+        result->SafeExitQualification = exitQualification;
+        result->SafeInstructionLen = instructionLen;
+        result->SafeGuestRip = guestRip;
+        result->SafeGuestRsp = guestRsp;
+        result->VmxoffStatus = vmxoffStatus;
+    }
+}
+
+// ============================================================
 // AppexVmlaunchContinuation — Jump target after VMEXIT + VMXOFF.
 // Runs on the ORIGINAL stack (restored by AppexVmexitStubAsm).
 // Simply returns to the IOCTL handler caller.
@@ -1026,6 +1192,230 @@ __declspec(noinline) static VOID AppexVmlaunchContinuation(VOID)
 // so that after VMEXIT, AppexVmExitStub can RET directly to the
 // caller of this function (AppexVmLaunchTest).
 // ============================================================
+// ============================================================
+// AppexValidateVmcsEntryState - diagnostic-only VM-entry checks.
+// Reads VMCS state immediately before VMLAUNCH and prints PASS/FAIL
+// for the state categories Intel validates during VM entry.
+// ============================================================
+static BOOLEAN AppexValidateVmcsEntryState(APPEX_DEVICE_EXTENSION* DevExt,
+                                           ULONG TargetProc)
+{
+    BOOLEAN ok = TRUE;
+    UINT64 entryCtls = 0, exitCtls = 0;
+    UINT64 guestCr0 = 0, guestCr3 = 0, guestCr4 = 0;
+    UINT64 guestRip = 0, guestRsp = 0, guestRflags = 0;
+    UINT64 guestGdtrBase = 0, guestIdtrBase = 0;
+    UINT64 guestGdtrLimit = 0, guestIdtrLimit = 0;
+    UINT64 hostCr0 = 0, hostCr3 = 0, hostCr4 = 0;
+    UINT64 hostRip = 0, hostRsp = 0;
+    UINT64 hostFsBase = 0, hostGsBase = 0, hostTrBase = 0;
+    UINT64 hostGdtrBase = 0, hostIdtrBase = 0;
+    UINT64 fixedCr0Must1 = __readmsr(IA32_VMX_CR0_FIXED0);
+    UINT64 fixedCr0Allowed1 = __readmsr(IA32_VMX_CR0_FIXED1);
+    UINT64 fixedCr4Must1 = __readmsr(IA32_VMX_CR4_FIXED0);
+    UINT64 fixedCr4Allowed1 = __readmsr(IA32_VMX_CR4_FIXED1);
+    UINT64 hostEfer = __readmsr(IA32_EFER);
+
+#define APPEX_VMREAD_FIELD(_field, _var) \
+    do { \
+        unsigned char _st = __vmx_vmread((_field), &(_var)); \
+        if (_st != 0) { \
+            UINT64 _err = 0; \
+            __vmx_vmread(VMCS_VM_INSTRUCTION_ERROR, &_err); \
+            ok = FALSE; \
+            DbgPrint("APPEX: ENTRY_VALIDATE VMREAD 0x%04X FAIL st=%u err=%u\n", \
+                     (_field), _st, (UINT32)_err); \
+        } \
+    } while (0)
+
+#define APPEX_VALIDATE(_name, _cond, _fmt, ...) \
+    do { \
+        BOOLEAN _pass = (_cond) ? TRUE : FALSE; \
+        if (!_pass) ok = FALSE; \
+        DbgPrint("APPEX: ENTRY_VALIDATE %s %s " _fmt "\n", \
+                 (_pass ? "PASS" : "FAIL"), (_name), __VA_ARGS__); \
+    } while (0)
+
+    APPEX_VMREAD_FIELD(VMCS_ENTRY_CTLS, entryCtls);
+    APPEX_VMREAD_FIELD(VMCS_EXIT_CTLS, exitCtls);
+    APPEX_VMREAD_FIELD(VMCS_GUEST_CR0, guestCr0);
+    APPEX_VMREAD_FIELD(VMCS_GUEST_CR3, guestCr3);
+    APPEX_VMREAD_FIELD(VMCS_GUEST_CR4, guestCr4);
+    APPEX_VMREAD_FIELD(VMCS_GUEST_RIP, guestRip);
+    APPEX_VMREAD_FIELD(VMCS_GUEST_RSP, guestRsp);
+    APPEX_VMREAD_FIELD(VMCS_GUEST_RFLAGS, guestRflags);
+    APPEX_VMREAD_FIELD(VMCS_GUEST_GDTR_BASE, guestGdtrBase);
+    APPEX_VMREAD_FIELD(VMCS_GUEST_IDTR_BASE, guestIdtrBase);
+    APPEX_VMREAD_FIELD(VMCS_GUEST_GDTR_LIMIT, guestGdtrLimit);
+    APPEX_VMREAD_FIELD(VMCS_GUEST_IDTR_LIMIT, guestIdtrLimit);
+    APPEX_VMREAD_FIELD(VMCS_HOST_CR0, hostCr0);
+    APPEX_VMREAD_FIELD(VMCS_HOST_CR3, hostCr3);
+    APPEX_VMREAD_FIELD(VMCS_HOST_CR4, hostCr4);
+    APPEX_VMREAD_FIELD(VMCS_HOST_RIP, hostRip);
+    APPEX_VMREAD_FIELD(VMCS_HOST_RSP, hostRsp);
+    APPEX_VMREAD_FIELD(VMCS_HOST_FS_BASE, hostFsBase);
+    APPEX_VMREAD_FIELD(VMCS_HOST_GS_BASE, hostGsBase);
+    APPEX_VMREAD_FIELD(VMCS_HOST_TR_BASE, hostTrBase);
+    APPEX_VMREAD_FIELD(VMCS_HOST_GDTR_BASE, hostGdtrBase);
+    APPEX_VMREAD_FIELD(VMCS_HOST_IDTR_BASE, hostIdtrBase);
+
+    DbgPrint("APPEX: ENTRY_DUMP CTLS entry=0x%llX exit=0x%llX entry_ia32e=%u entry_load_efer=%u exit_load_efer=%u\n",
+             entryCtls, exitCtls,
+             (UINT32)((entryCtls >> 9) & 1ULL),
+             (UINT32)((entryCtls >> 15) & 1ULL),
+             (UINT32)((exitCtls >> 21) & 1ULL));
+    DbgPrint("APPEX: ENTRY_DUMP GUEST CR0=0x%llX CR3=0x%llX CR4=0x%llX RIP=0x%llX RSP=0x%llX RFLAGS=0x%llX\n",
+             guestCr0, guestCr3, guestCr4, guestRip, guestRsp, guestRflags);
+    DbgPrint("APPEX: ENTRY_DUMP GUEST GDTR base=0x%llX limit=0x%llX IDTR base=0x%llX limit=0x%llX\n",
+             guestGdtrBase, guestGdtrLimit, guestIdtrBase, guestIdtrLimit);
+    DbgPrint("APPEX: ENTRY_DUMP HOST CR0=0x%llX CR3=0x%llX CR4=0x%llX RIP=0x%llX RSP=0x%llX\n",
+             hostCr0, hostCr3, hostCr4, hostRip, hostRsp);
+    DbgPrint("APPEX: ENTRY_DUMP HOST FS_BASE=0x%llX GS_BASE=0x%llX TR_BASE=0x%llX GDTR_BASE=0x%llX IDTR_BASE=0x%llX\n",
+             hostFsBase, hostGsBase, hostTrBase, hostGdtrBase, hostIdtrBase);
+
+    {
+        struct {
+            const char* Name;
+            UINT32 SelField;
+            UINT32 BaseField;
+            UINT32 LimitField;
+            UINT32 ArField;
+            UINT64 Sel;
+            UINT64 Base;
+            UINT64 Limit;
+            UINT64 Ar;
+        } segs[] = {
+            {"CS",   VMCS_GUEST_CS_SELECTOR,   VMCS_GUEST_CS_BASE,   VMCS_GUEST_CS_LIMIT,   VMCS_GUEST_CS_ACCESS_RIGHTS,   0, 0, 0, 0},
+            {"SS",   VMCS_GUEST_SS_SELECTOR,   VMCS_GUEST_SS_BASE,   VMCS_GUEST_SS_LIMIT,   VMCS_GUEST_SS_ACCESS_RIGHTS,   0, 0, 0, 0},
+            {"DS",   VMCS_GUEST_DS_SELECTOR,   VMCS_GUEST_DS_BASE,   VMCS_GUEST_DS_LIMIT,   VMCS_GUEST_DS_ACCESS_RIGHTS,   0, 0, 0, 0},
+            {"ES",   VMCS_GUEST_ES_SELECTOR,   VMCS_GUEST_ES_BASE,   VMCS_GUEST_ES_LIMIT,   VMCS_GUEST_ES_ACCESS_RIGHTS,   0, 0, 0, 0},
+            {"FS",   VMCS_GUEST_FS_SELECTOR,   VMCS_GUEST_FS_BASE,   VMCS_GUEST_FS_LIMIT,   VMCS_GUEST_FS_ACCESS_RIGHTS,   0, 0, 0, 0},
+            {"GS",   VMCS_GUEST_GS_SELECTOR,   VMCS_GUEST_GS_BASE,   VMCS_GUEST_GS_LIMIT,   VMCS_GUEST_GS_ACCESS_RIGHTS,   0, 0, 0, 0},
+            {"TR",   VMCS_GUEST_TR_SELECTOR,   VMCS_GUEST_TR_BASE,   VMCS_GUEST_TR_LIMIT,   VMCS_GUEST_TR_ACCESS_RIGHTS,   0, 0, 0, 0},
+            {"LDTR", VMCS_GUEST_LDTR_SELECTOR, VMCS_GUEST_LDTR_BASE, VMCS_GUEST_LDTR_LIMIT, VMCS_GUEST_LDTR_ACCESS_RIGHTS, 0, 0, 0, 0},
+        };
+        UINT64 hostSelCs = 0, hostSelSs = 0, hostSelDs = 0, hostSelEs = 0;
+        UINT64 hostSelFs = 0, hostSelGs = 0, hostSelTr = 0;
+
+        for (ULONG i = 0; i < sizeof(segs) / sizeof(segs[0]); i++) {
+            APPEX_VMREAD_FIELD(segs[i].SelField, segs[i].Sel);
+            APPEX_VMREAD_FIELD(segs[i].BaseField, segs[i].Base);
+            APPEX_VMREAD_FIELD(segs[i].LimitField, segs[i].Limit);
+            APPEX_VMREAD_FIELD(segs[i].ArField, segs[i].Ar);
+            DbgPrint("APPEX: ENTRY_DUMP GUEST_%s sel=0x%04llX base=0x%llX limit=0x%08llX ar=0x%05llX unusable=%u type=0x%llX s=%u p=%u l=%u db=%u g=%u dpl=%u\n",
+                     segs[i].Name, segs[i].Sel, segs[i].Base, segs[i].Limit,
+                     segs[i].Ar, (UINT32)((segs[i].Ar >> 16) & 1ULL),
+                     segs[i].Ar & 0xFULL, (UINT32)((segs[i].Ar >> 4) & 1ULL),
+                     (UINT32)((segs[i].Ar >> 7) & 1ULL),
+                     (UINT32)((segs[i].Ar >> 13) & 1ULL),
+                     (UINT32)((segs[i].Ar >> 14) & 1ULL),
+                     (UINT32)((segs[i].Ar >> 15) & 1ULL),
+                     (UINT32)((segs[i].Ar >> 5) & 3ULL));
+        }
+
+        APPEX_VMREAD_FIELD(VMCS_HOST_CS_SELECTOR, hostSelCs);
+        APPEX_VMREAD_FIELD(VMCS_HOST_SS_SELECTOR, hostSelSs);
+        APPEX_VMREAD_FIELD(VMCS_HOST_DS_SELECTOR, hostSelDs);
+        APPEX_VMREAD_FIELD(VMCS_HOST_ES_SELECTOR, hostSelEs);
+        APPEX_VMREAD_FIELD(VMCS_HOST_FS_SELECTOR, hostSelFs);
+        APPEX_VMREAD_FIELD(VMCS_HOST_GS_SELECTOR, hostSelGs);
+        APPEX_VMREAD_FIELD(VMCS_HOST_TR_SELECTOR, hostSelTr);
+        DbgPrint("APPEX: ENTRY_DUMP HOST_SEL CS=0x%04llX SS=0x%04llX DS=0x%04llX ES=0x%04llX FS=0x%04llX GS=0x%04llX TR=0x%04llX\n",
+                 hostSelCs, hostSelSs, hostSelDs, hostSelEs, hostSelFs, hostSelGs, hostSelTr);
+
+        APPEX_VALIDATE("GuestRFLAGS.bit1", (guestRflags & 0x2ULL) != 0,
+                       "RFLAGS=0x%llX", guestRflags);
+        APPEX_VALIDATE("GuestCR0.fixed", ((guestCr0 & fixedCr0Must1) == fixedCr0Must1) && ((guestCr0 & ~fixedCr0Allowed1) == 0),
+                       "CR0=0x%llX fixed0=0x%llX fixed1=0x%llX", guestCr0, fixedCr0Must1, fixedCr0Allowed1);
+        APPEX_VALIDATE("GuestCR4.fixed", ((guestCr4 & fixedCr4Must1) == fixedCr4Must1) && ((guestCr4 & ~fixedCr4Allowed1) == 0),
+                       "CR4=0x%llX fixed0=0x%llX fixed1=0x%llX", guestCr4, fixedCr4Must1, fixedCr4Allowed1);
+        APPEX_VALIDATE("HostCR0.fixed", ((hostCr0 & fixedCr0Must1) == fixedCr0Must1) && ((hostCr0 & ~fixedCr0Allowed1) == 0),
+                       "CR0=0x%llX fixed0=0x%llX fixed1=0x%llX", hostCr0, fixedCr0Must1, fixedCr0Allowed1);
+        APPEX_VALIDATE("HostCR4.fixed", ((hostCr4 & fixedCr4Must1) == fixedCr4Must1) && ((hostCr4 & ~fixedCr4Allowed1) == 0),
+                       "CR4=0x%llX fixed0=0x%llX fixed1=0x%llX", hostCr4, fixedCr4Must1, fixedCr4Allowed1);
+        APPEX_VALIDATE("GuestCS.present_code", ((segs[0].Ar & 0x10000ULL) == 0) && ((segs[0].Ar & 0x80ULL) != 0) &&
+                       ((segs[0].Ar & 0x10ULL) != 0) && ((segs[0].Ar & 0x8ULL) != 0),
+                       "CS_AR=0x%llX", segs[0].Ar);
+        APPEX_VALIDATE("GuestSS.present_data", ((segs[1].Ar & 0x10000ULL) == 0) && ((segs[1].Ar & 0x80ULL) != 0) &&
+                       ((segs[1].Ar & 0x10ULL) != 0) && ((segs[1].Ar & 0x8ULL) == 0) &&
+                       ((segs[1].Ar & 0x2ULL) != 0) && ((segs[1].Ar & 0x2000ULL) == 0),
+                       "SS_AR=0x%llX", segs[1].Ar);
+
+        for (ULONG i = 2; i <= 5; i++) {
+            BOOLEAN unusable = ((segs[i].Ar & 0x10000ULL) != 0);
+            BOOLEAN validData = ((segs[i].Ar & 0x80ULL) != 0) &&
+                                ((segs[i].Ar & 0x10ULL) != 0) &&
+                                ((segs[i].Ar & 0x8ULL) == 0) &&
+                                ((segs[i].Ar & 0x2ULL) != 0) &&
+                                ((segs[i].Ar & 0x2000ULL) == 0);
+            APPEX_VALIDATE(segs[i].Name, unusable || validData,
+                           "sel=0x%llX ar=0x%llX unusable=%u",
+                           segs[i].Sel, segs[i].Ar, unusable ? 1 : 0);
+        }
+
+        APPEX_VALIDATE("GuestTR.busy_tss", ((segs[6].Ar & 0x10000ULL) == 0) &&
+                       ((segs[6].Ar & 0x80ULL) != 0) &&
+                       ((segs[6].Ar & 0x10ULL) == 0) &&
+                       ((segs[6].Ar & 0xFULL) == 0xB) &&
+                       (segs[6].Base != 0) && (segs[6].Limit >= 0x67),
+                       "TR sel=0x%llX base=0x%llX limit=0x%llX ar=0x%llX",
+                       segs[6].Sel, segs[6].Base, segs[6].Limit, segs[6].Ar);
+        APPEX_VALIDATE("GuestLDTR.unusable_or_valid", ((segs[7].Ar & 0x10000ULL) != 0) ||
+                       (((segs[7].Ar & 0x80ULL) != 0) && ((segs[7].Ar & 0x10ULL) == 0) &&
+                        ((segs[7].Ar & 0xFULL) == 0x2)),
+                       "LDTR sel=0x%llX base=0x%llX limit=0x%llX ar=0x%llX",
+                       segs[7].Sel, segs[7].Base, segs[7].Limit, segs[7].Ar);
+
+        {
+            BOOLEAN entryIa32e = ((entryCtls & (1ULL << 9)) != 0);
+            BOOLEAN cr0Pg = ((guestCr0 & (1ULL << 31)) != 0);
+            BOOLEAN cr4Pae = ((guestCr4 & (1ULL << 5)) != 0);
+            BOOLEAN csLong = ((segs[0].Ar & (1ULL << 13)) != 0);
+            BOOLEAN ripCanonical = ((guestRip >> 48) == 0) || ((guestRip >> 48) == 0xFFFF);
+            APPEX_VALIDATE("GuestLongMode.coherent", entryIa32e && cr0Pg && cr4Pae && csLong && ripCanonical,
+                           "entry_ia32e=%u cr0_pg=%u cr4_pae=%u cs_l=%u rip=0x%llX canonical=%u",
+                           entryIa32e ? 1 : 0, cr0Pg ? 1 : 0, cr4Pae ? 1 : 0,
+                           csLong ? 1 : 0, guestRip, ripCanonical ? 1 : 0);
+            APPEX_VALIDATE("GuestRIP.limit_if_not_long", entryIa32e || (guestRip <= segs[0].Limit),
+                           "entry_ia32e=%u rip=0x%llX cs_limit=0x%llX",
+                           entryIa32e ? 1 : 0, guestRip, segs[0].Limit);
+        }
+
+        APPEX_VALIDATE("GuestCR3.uses_host_cr3", guestCr3 == hostCr3,
+                       "guest_cr3=0x%llX host_cr3=0x%llX", guestCr3, hostCr3);
+        if (TargetProc < APPEX_MAX_PROCESSORS && DevExt->VmxState[TargetProc].GuestCodeAllocation) {
+            PHYSICAL_ADDRESS pa = MmGetPhysicalAddress(DevExt->VmxState[TargetProc].GuestCodeAllocation);
+            DbgPrint("APPEX: ENTRY_DUMP GuestCode VA=%p PA=0x%llX targetProc=%lu hostEfer=0x%llX\n",
+                     DevExt->VmxState[TargetProc].GuestCodeAllocation,
+                     (UINT64)pa.QuadPart, TargetProc, hostEfer);
+        } else {
+            DbgPrint("APPEX: ENTRY_DUMP GuestCode VA not found for targetProc=%lu hostEfer=0x%llX\n",
+                     TargetProc, hostEfer);
+        }
+    }
+
+    if ((entryCtls & (1ULL << 15)) != 0) {
+        UINT64 guestVmcsEfer = 0;
+        APPEX_VMREAD_FIELD(VMCS_GUEST_IA32_EFER, guestVmcsEfer);
+        DbgPrint("APPEX: ENTRY_DUMP GUEST_IA32_EFER vmcs=0x%llX\n", guestVmcsEfer);
+    } else {
+        DbgPrint("APPEX: ENTRY_DUMP GUEST_IA32_EFER not loaded by entry controls, host_efer_now=0x%llX\n", hostEfer);
+    }
+    if ((exitCtls & (1ULL << 21)) != 0) {
+        UINT64 hostVmcsEfer = 0;
+        APPEX_VMREAD_FIELD(VMCS_HOST_IA32_EFER, hostVmcsEfer);
+        DbgPrint("APPEX: ENTRY_DUMP HOST_IA32_EFER vmcs=0x%llX\n", hostVmcsEfer);
+    } else {
+        DbgPrint("APPEX: ENTRY_DUMP HOST_IA32_EFER not loaded by exit controls, host_efer_now=0x%llX\n", hostEfer);
+    }
+
+    DbgPrint("APPEX: ENTRY_VALIDATE SUMMARY %s\n", ok ? "PASS" : "FAIL");
+
+#undef APPEX_VALIDATE
+#undef APPEX_VMREAD_FIELD
+    return ok;
+}
+
 __declspec(noinline) static VOID AppexVmLaunchHelper(
     APPEX_DEVICE_EXTENSION* DevExt,
     PAPPEX_VMLAUNCH_RESULT Result,
@@ -1033,6 +1423,14 @@ __declspec(noinline) static VOID AppexVmLaunchHelper(
 {
     PVOID hostStack = DevExt->VmxState[targetProc].HostStackAllocation;
     UINT64 hostStackEnd = (UINT64)hostStack + APPEX_HOST_STACK_SIZE;
+
+    if (targetProc >= APPEX_MAX_PROCESSORS ||
+        !DevExt->VmxState[targetProc].ArmedSafeExit) {
+        Result->DriverStatus = STATUS_NOT_SUPPORTED;
+        Result->VmlaunchStatus = 1;
+        DbgPrint("APPEX: VMLAUNCH helper blocked because ArmedSafeExit is not active\n");
+        return;
+    }
 
     // Set globals for AppexVmexitStubAsm
     g_VmlaunchResultPtr = Result;
@@ -1050,6 +1448,22 @@ __declspec(noinline) static VOID AppexVmLaunchHelper(
     // Override it here to ensure correctness
     __vmx_vmwrite(VMCS_HOST_RIP, (UINT64)AppexVmexitStubAsm);
 
+    // Diagnostic before VMLAUNCH
+    {
+        UINT64 guestRip = 0, guestRsp = 0;
+        UINT64 hostRspDbg = 0, hostRipDbg = 0;
+        __vmx_vmread(VMCS_GUEST_RIP, &guestRip);
+        __vmx_vmread(VMCS_GUEST_RSP, &guestRsp);
+        __vmx_vmread(VMCS_HOST_RSP, &hostRspDbg);
+        __vmx_vmread(VMCS_HOST_RIP, &hostRipDbg);
+        DbgPrint("APPEX: VMLAUNCH pre-check GuestRIP=0x%llX GuestRSP=0x%llX\n",
+                 guestRip, guestRsp);
+        DbgPrint("APPEX: VMLAUNCH pre-check HostRSP_requested=0x%llX HostRSP_readback=0x%llX HostRIP=0x%llX\n",
+                 hostStackEnd, hostRspDbg, hostRipDbg);
+    }
+
+    (void)AppexValidateVmcsEntryState(DevExt, targetProc);
+
     // Execute VMLAUNCH
     unsigned char st = __vmx_vmlaunch();
 
@@ -1063,12 +1477,200 @@ __declspec(noinline) static VOID AppexVmLaunchHelper(
     }
 }
 
+__declspec(noinline) static VOID AppexVmLaunchSafeHelper(
+    APPEX_DEVICE_EXTENSION* DevExt,
+    PAPPEX_VMLAUNCH_RESULT Result,
+    ULONG targetProc)
+{
+    PVOID hostStack = DevExt->VmxState[targetProc].HostStackAllocation;
+    UINT64 hostStackEnd;
+    unsigned char st;
+
+    if (targetProc >= APPEX_MAX_PROCESSORS ||
+        !DevExt->VmxState[targetProc].ArmedSafeExit) {
+        Result->DriverStatus = STATUS_NOT_SUPPORTED;
+        Result->VmlaunchStatus = 1;
+        DbgPrint("APPEX: SAFE_VMLAUNCH blocked because ArmedSafeExit is not active\n");
+        return;
+    }
+
+    if (!hostStack) {
+        for (ULONG i = 0; i < APPEX_MAX_PROCESSORS; i++) {
+            if (DevExt->VmxState[i].HostStackAllocation) {
+                hostStack = DevExt->VmxState[i].HostStackAllocation;
+                break;
+            }
+        }
+    }
+    hostStackEnd = ((UINT64)hostStack + APPEX_HOST_STACK_SIZE) & ~(UINT64)0xFULL;
+
+    g_VmlaunchResultPtr = Result;
+    g_VmlaunchOrigRsp = 0;
+    g_VmlaunchContRip = 0;
+    g_VmlaunchDevExtPtr = DevExt;
+    g_VmlaunchTargetProc = targetProc;
+
+    __vmx_vmread(VMCS_GUEST_RIP, &Result->GuestRipBefore);
+    __vmx_vmread(VMCS_GUEST_RSP, &Result->GuestRspBefore);
+
+    __vmx_vmwrite(VMCS_HOST_RSP, hostStackEnd);
+    __vmx_vmwrite(VMCS_HOST_RIP, (UINT64)AppexVmexitSafeStubAsm);
+
+    {
+        UINT64 guestRip = 0, guestRsp = 0;
+        UINT64 hostRspDbg = 0, hostRipDbg = 0;
+        __vmx_vmread(VMCS_GUEST_RIP, &guestRip);
+        __vmx_vmread(VMCS_GUEST_RSP, &guestRsp);
+        __vmx_vmread(VMCS_HOST_RSP, &hostRspDbg);
+        __vmx_vmread(VMCS_HOST_RIP, &hostRipDbg);
+        DbgPrint("APPEX: SAFE_VMLAUNCH pre-check GuestRIP=0x%llX GuestRSP=0x%llX\n",
+                 guestRip, guestRsp);
+        DbgPrint("APPEX: SAFE_VMLAUNCH pre-check HOST_RSP_requested=0x%llX HOST_RSP_readback=0x%llX\n",
+                 hostStackEnd, hostRspDbg);
+        DbgPrint("APPEX: SAFE_VMLAUNCH pre-check HOST_RIP_requested=0x%llX HOST_RIP_readback=0x%llX "
+                 "SafeStub=0x%llX SafeEnterAsm=0x%llX\n",
+                 (UINT64)AppexVmexitSafeStubAsm, hostRipDbg,
+                 (UINT64)AppexVmexitSafeStubAsm, (UINT64)AppexVmlaunchSafeEnterAsm);
+    }
+
+    (void)AppexValidateVmcsEntryState(DevExt, targetProc);
+
+    st = AppexVmlaunchSafeEnterAsm();
+    DbgPrint("APPEX: SAFE_VMLAUNCH returned status=%u g_VmlaunchOrigRsp=0x%llX g_VmlaunchContRip=0x%llX\n",
+             st, g_VmlaunchOrigRsp, g_VmlaunchContRip);
+
+    Result->VmlaunchStatus = st;
+    if (st != 0) {
+        UINT64 err = 0;
+        UINT64 vmxoffStatus;
+        __vmx_vmread(VMCS_VM_INSTRUCTION_ERROR, &err);
+        Result->VmInstructionError = (UINT32)err;
+        Result->DidVmlaunchEnter = 0;
+        Result->SafeExitSeen = 0;
+
+        __vmx_off();
+        vmxoffStatus = 0;
+        __writecr4(__readcr4() & ~CR4_VMXE);
+        Result->VmxoffStatus = vmxoffStatus;
+        DevExt->VmxState[targetProc].SafeVmxoffStatus = vmxoffStatus;
+        DevExt->VmxState[targetProc].ArmedSafeExit = FALSE;
+        if (vmxoffStatus == 0) {
+            DevExt->VmxState[targetProc].VmxOn = FALSE;
+            DevExt->VmxState[targetProc].VmcsLoaded = FALSE;
+        }
+    }
+}
+
+// ============================================================
+// AppexVmcsDumpControls — Fase 4.5E.1: read all VMCS control
+// fields and compare against MSR mustBe1/allowed1 masks.
+// Reports which bits violate the Intel VMX constraints.
+// ============================================================
+static NTSTATUS AppexVmcsDumpControls(APPEX_DEVICE_EXTENSION* DevExt,
+                                       PAPPEX_VMCS_DUMP_RESULT Dump)
+{
+    KIRQL oldIrql;
+    ULONG targetProc = APPEX_MAX_PROCESSORS;
+    ULONG_PTR prevAff = 0;
+    UINT64 vmxBasic = 0;
+    BOOLEAN useTrueMsrs = FALSE;
+    UINT32 pinMsr = IA32_VMX_PINBASED_CTLS;
+    UINT32 procMsr = IA32_VMX_PROCBASED_CTLS;
+    UINT32 exitMsr = IA32_VMX_EXIT_CTLS;
+    UINT32 entryMsr = IA32_VMX_ENTRY_CTLS;
+
+    RtlZeroMemory(Dump, sizeof(*Dump));
+
+    // Scan for VMXON + VMCS loaded processor
+    KeAcquireSpinLock(&DevExt->VmxLock, &oldIrql);
+    for (ULONG i = 0; i < APPEX_MAX_PROCESSORS; i++) {
+        if (DevExt->VmxState[i].VmxOn && DevExt->VmxState[i].VmcsLoaded) {
+            targetProc = i;
+            break;
+        }
+    }
+    if (targetProc >= APPEX_MAX_PROCESSORS) {
+        KeReleaseSpinLock(&DevExt->VmxLock, oldIrql);
+        Dump->DriverStatus = STATUS_DEVICE_NOT_READY;
+        DbgPrint("APPEX: DUMP_CONTROLS — no VMX processor found\n");
+        return STATUS_SUCCESS;
+    }
+    prevAff = KeSetSystemAffinityThreadEx((KAFFINITY)(1ULL << targetProc));
+    KeReleaseSpinLock(&DevExt->VmxLock, oldIrql);
+
+    vmxBasic = __readmsr(IA32_VMX_BASIC);
+    useTrueMsrs = ((vmxBasic >> 55) & 1ULL) ? TRUE : FALSE;
+    if (useTrueMsrs) {
+        pinMsr = IA32_VMX_TRUE_PINBASED_CTLS;
+        procMsr = IA32_VMX_TRUE_PROCBASED_CTLS;
+        exitMsr = IA32_VMX_TRUE_EXIT_CTLS;
+        entryMsr = IA32_VMX_TRUE_ENTRY_CTLS;
+    }
+    DbgPrint("APPEX: DUMP_CONTROLS VMX_BASIC raw=0x%016llX bit55=%u useTrueMsrs=%u\n",
+             vmxBasic, (UINT32)((vmxBasic >> 55) & 1ULL), useTrueMsrs ? 1 : 0);
+
+    __try {
+        // Control field encodings and their MSRs
+        static const UINT32 ctrlFields[APPEX_DUMP_CONTROL_COUNT] = {
+            VMCS_PIN_BASED_CTLS,
+            VMCS_CPU_BASED_CTLS,
+            VMCS_CPU_BASED_CTLS2,
+            VMCS_EXIT_CTLS,
+            VMCS_ENTRY_CTLS
+        };
+        const UINT32 ctrlMsrs[APPEX_DUMP_CONTROL_COUNT] = {
+            pinMsr,
+            procMsr,
+            IA32_VMX_PROCBASED_CTLS2,
+            exitMsr,
+            entryMsr
+        };
+
+        for (ULONG i = 0; i < APPEX_DUMP_CONTROL_COUNT; i++) {
+            PAPPEX_VMCS_CONTROL_DUMP cd = &Dump->Controls[i];
+            UINT64 msrVal = __readmsr(ctrlMsrs[i]);
+            UINT64 mustBe1 = msrVal & 0xFFFFFFFFULL;
+            UINT64 allowed1 = (msrVal >> 32) & 0xFFFFFFFFULL;
+
+            // Read current value from VMCS
+            __vmx_vmread(ctrlFields[i], &cd->CurrentValue);
+
+            // Keep the ABI fields but use the corrected VMX control semantics:
+            // low32 is the must-be-1 mask, high32 is the allowed-1 mask.
+            cd->Allowed0 = mustBe1;
+            cd->Allowed1 = allowed1;
+
+            // Derived masks
+            cd->MustBeOne = mustBe1;
+            cd->MustBeZero = (~allowed1) & 0xFFFFFFFFULL;
+
+            cd->InvalidOneBits = cd->CurrentValue & cd->MustBeZero;
+            cd->InvalidZeroBits = (~cd->CurrentValue) & cd->MustBeOne;
+
+            cd->NameIndex = (UINT32)i;
+            cd->Valid = (cd->InvalidOneBits == 0 && cd->InvalidZeroBits == 0);
+
+            if (cd->Valid) {
+                Dump->TotalValid++;
+            }
+        }
+
+        Dump->DriverStatus = STATUS_SUCCESS;
+
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        Dump->DriverStatus = STATUS_UNSUCCESSFUL;
+    }
+
+    KeRevertToUserAffinityThreadEx(prevAff);
+    return STATUS_SUCCESS;
+}
+
 // ============================================================
 // AppexVmLaunchTest — Fase 4.5E: IOCTL handler for first VMLAUNCH.
 // Validates preconditions, calls helper, reads results.
 // ============================================================
-static NTSTATUS AppexVmLaunchTest(APPEX_DEVICE_EXTENSION* DevExt,
-                                   PAPPEX_VMLAUNCH_RESULT Result)
+NTSTATUS AppexVmLaunchTest(APPEX_DEVICE_EXTENSION* DevExt,
+                            PAPPEX_VMLAUNCH_RESULT Result)
 {
     KIRQL oldIrql;
     ULONG_PTR prevAff = 0;
@@ -1091,21 +1693,32 @@ static NTSTATUS AppexVmLaunchTest(APPEX_DEVICE_EXTENSION* DevExt,
         return STATUS_SUCCESS;
     }
 
-    // Verify guest regions allocated
-    if (!DevExt->VmxState[targetProc].GuestCodeAllocation ||
-        !DevExt->VmxState[targetProc].GuestStackAllocation) {
-        KeReleaseSpinLock(&DevExt->VmxLock, oldIrql);
-        Result->DriverStatus = STATUS_DEVICE_NOT_READY;
-        DbgPrint("APPEX: VMLAUNCH_TEST — guest regions not allocated\n");
-        return STATUS_SUCCESS;
-    }
-
-    // Verify host stack allocated
-    if (!DevExt->VmxState[targetProc].HostStackAllocation) {
-        KeReleaseSpinLock(&DevExt->VmxLock, oldIrql);
-        Result->DriverStatus = STATUS_DEVICE_NOT_READY;
-        DbgPrint("APPEX: VMLAUNCH_TEST — host stack not allocated\n");
-        return STATUS_SUCCESS;
+    // Verify guest regions allocated (scan all processors)
+    {
+        BOOLEAN foundGuestCode = FALSE, foundGuestStack = FALSE, foundHostStack = FALSE;
+        for (ULONG i = 0; i < APPEX_MAX_PROCESSORS; i++) {
+            if (DevExt->VmxState[i].GuestCodeAllocation) foundGuestCode = TRUE;
+            if (DevExt->VmxState[i].GuestStackAllocation) foundGuestStack = TRUE;
+            if (DevExt->VmxState[i].HostStackAllocation) foundHostStack = TRUE;
+        }
+        if (!foundHostStack) {
+            KeReleaseSpinLock(&DevExt->VmxLock, oldIrql);
+            Result->DriverStatus = STATUS_DEVICE_NOT_READY;
+            DbgPrint("APPEX: VMLAUNCH_TEST — HostStackAllocation not found on any CPU\n");
+            return STATUS_SUCCESS;
+        }
+        if (!foundGuestCode) {
+            KeReleaseSpinLock(&DevExt->VmxLock, oldIrql);
+            Result->DriverStatus = STATUS_DEVICE_NOT_READY;
+            DbgPrint("APPEX: VMLAUNCH_TEST — GuestCodeAllocation not found on any CPU\n");
+            return STATUS_SUCCESS;
+        }
+        if (!foundGuestStack) {
+            KeReleaseSpinLock(&DevExt->VmxLock, oldIrql);
+            Result->DriverStatus = STATUS_DEVICE_NOT_READY;
+            DbgPrint("APPEX: VMLAUNCH_TEST — GuestStackAllocation not found on any CPU\n");
+            return STATUS_SUCCESS;
+        }
     }
 
     // Pin to target processor
@@ -1131,6 +1744,101 @@ static NTSTATUS AppexVmLaunchTest(APPEX_DEVICE_EXTENSION* DevExt,
 }
 
 // ============================================================
+// AppexVmLaunchSafeTest — Fase 4.5F: armed first-VMEXIT capture.
+// Uses AppexVmexitSafeStubAsm as HOST_RIP and never VMRESUMEs.
+// ============================================================
+static NTSTATUS AppexVmLaunchSafeTest(APPEX_DEVICE_EXTENSION* DevExt,
+                                       PAPPEX_VMLAUNCH_RESULT Result)
+{
+    KIRQL oldIrql;
+    ULONG_PTR prevAff = 0;
+    ULONG targetProc = APPEX_MAX_PROCESSORS;
+
+    RtlZeroMemory(Result, sizeof(*Result));
+
+    KeAcquireSpinLock(&DevExt->VmxLock, &oldIrql);
+    for (ULONG i = 0; i < APPEX_MAX_PROCESSORS; i++) {
+        if (DevExt->VmxState[i].VmxOn && DevExt->VmxState[i].VmcsLoaded) {
+            targetProc = i;
+            break;
+        }
+    }
+    if (targetProc >= APPEX_MAX_PROCESSORS) {
+        KeReleaseSpinLock(&DevExt->VmxLock, oldIrql);
+        Result->DriverStatus = STATUS_DEVICE_NOT_READY;
+        DbgPrint("APPEX: VMLAUNCH_TEST_SAFE no VMX processor found\n");
+        return STATUS_SUCCESS;
+    }
+
+    {
+        BOOLEAN foundGuestCode = FALSE, foundGuestStack = FALSE, foundHostStack = FALSE;
+        for (ULONG i = 0; i < APPEX_MAX_PROCESSORS; i++) {
+            if (DevExt->VmxState[i].GuestCodeAllocation) foundGuestCode = TRUE;
+            if (DevExt->VmxState[i].GuestStackAllocation) foundGuestStack = TRUE;
+            if (DevExt->VmxState[i].HostStackAllocation) foundHostStack = TRUE;
+        }
+        if (!foundHostStack || !foundGuestCode || !foundGuestStack) {
+            KeReleaseSpinLock(&DevExt->VmxLock, oldIrql);
+            Result->DriverStatus = STATUS_DEVICE_NOT_READY;
+            DbgPrint("APPEX: VMLAUNCH_TEST_SAFE missing allocation host=%u code=%u stack=%u\n",
+                     foundHostStack ? 1 : 0, foundGuestCode ? 1 : 0, foundGuestStack ? 1 : 0);
+            return STATUS_SUCCESS;
+        }
+    }
+
+    DevExt->VmxState[targetProc].ArmedSafeExit = TRUE;
+    DevExt->VmxState[targetProc].SafeExitSeen = FALSE;
+    DevExt->VmxState[targetProc].SafeExitReason = 0;
+    DevExt->VmxState[targetProc].SafeExitQualification = 0;
+    DevExt->VmxState[targetProc].SafeGuestRip = 0;
+    DevExt->VmxState[targetProc].SafeGuestRsp = 0;
+    DevExt->VmxState[targetProc].SafeGuestRflags = 0;
+    DevExt->VmxState[targetProc].SafeInstructionLen = 0;
+    DevExt->VmxState[targetProc].SafeLaunched = FALSE;
+    DevExt->VmxState[targetProc].SafeVmxoffStatus = 0xFFFFFFFFULL;
+
+    prevAff = KeSetSystemAffinityThreadEx((KAFFINITY)(1ULL << targetProc));
+    KeReleaseSpinLock(&DevExt->VmxLock, oldIrql);
+
+    AppexVmLaunchSafeHelper(DevExt, Result, targetProc);
+
+    Result->DidVmlaunchEnter = DevExt->VmxState[targetProc].SafeLaunched ? 1 : 0;
+    Result->SafeExitSeen = DevExt->VmxState[targetProc].SafeExitSeen ? 1 : 0;
+    Result->SafeExitReason = DevExt->VmxState[targetProc].SafeExitReason;
+    Result->SafeExitQualification = DevExt->VmxState[targetProc].SafeExitQualification;
+    Result->SafeInstructionLen = DevExt->VmxState[targetProc].SafeInstructionLen;
+    Result->SafeGuestRip = DevExt->VmxState[targetProc].SafeGuestRip;
+    Result->SafeGuestRsp = DevExt->VmxState[targetProc].SafeGuestRsp;
+    Result->SafeGuestRflags = DevExt->VmxState[targetProc].SafeGuestRflags;
+    Result->VmxoffStatus = DevExt->VmxState[targetProc].SafeVmxoffStatus;
+    if (Result->SafeExitSeen) {
+        Result->VmExitReason = Result->SafeExitReason;
+        Result->ExitQualification = Result->SafeExitQualification;
+        Result->VmExitInstructionLen = Result->SafeInstructionLen;
+        Result->GuestRipAfter = Result->SafeGuestRip;
+        Result->GuestRspAfter = Result->SafeGuestRsp;
+    }
+
+    g_VmlaunchResultPtr = NULL;
+    g_VmlaunchDevExtPtr = NULL;
+    g_VmlaunchTargetProc = APPEX_MAX_PROCESSORS;
+    Result->DriverStatus = STATUS_SUCCESS;
+
+    DbgPrint("APPEX: VMLAUNCH_TEST_SAFE DidVmlaunchEnter=%u SafeExitSeen=%u "
+             "SafeExitReason=0x%llX SafeExitQualification=0x%llX SafeInstructionLen=%llu "
+             "SafeGuestRip=0x%llX SafeGuestRsp=0x%llX SafeGuestRflags=0x%llX "
+             "VmInstructionError=%u VmxoffStatus=0x%llX\n",
+             Result->DidVmlaunchEnter, Result->SafeExitSeen,
+             Result->SafeExitReason, Result->SafeExitQualification,
+             Result->SafeInstructionLen, Result->SafeGuestRip,
+             Result->SafeGuestRsp, Result->SafeGuestRflags,
+             Result->VmInstructionError, Result->VmxoffStatus);
+
+    KeRevertToUserAffinityThreadEx(prevAff);
+    return STATUS_SUCCESS;
+}
+
+// ============================================================
 // AppexVmcsSetupRealState — Fase 4.5C: write all host/guest
 // state fields using real CPU values. No VMLAUNCH.
 //
@@ -1138,6 +1846,47 @@ static NTSTATUS AppexVmLaunchTest(APPEX_DEVICE_EXTENSION* DevExt,
 // and current segment selectors from known Windows x64 values.
 // Writes to VMCS, validates by reading back.
 // ============================================================
+static BOOLEAN AppexDecodeGdtDescriptor(UINT64 GdtrBase,
+                                        UINT32 GdtrLimit,
+                                        USHORT Selector,
+                                        BOOLEAN SystemDescriptor,
+                                        UINT64* Base,
+                                        UINT32* Limit,
+                                        UINT32* AccessRights)
+{
+    UINT64 offset = Selector & ~0x7ULL;
+    PUCHAR entry;
+    UINT32 rawLimit;
+    UINT32 ar;
+
+    if (Selector == 0 || offset + 7 > GdtrLimit) {
+        return FALSE;
+    }
+    if (SystemDescriptor && offset + 15 > GdtrLimit) {
+        return FALSE;
+    }
+
+    entry = (PUCHAR)(GdtrBase + offset);
+    rawLimit = (UINT32)entry[0] | ((UINT32)entry[1] << 8) |
+               (((UINT32)entry[6] & 0x0F) << 16);
+    if (entry[6] & 0x80) {
+        rawLimit = (rawLimit << 12) | 0xFFF;
+    }
+
+    *Base = (UINT64)entry[2] |
+            ((UINT64)entry[3] << 8) |
+            ((UINT64)entry[4] << 16) |
+            ((UINT64)entry[7] << 24);
+    if (SystemDescriptor) {
+        *Base |= ((UINT64)*(UINT32*)(entry + 8) << 32);
+    }
+
+    ar = (UINT32)entry[5] | (((UINT32)entry[6] & 0xF0) << 8);
+    *Limit = rawLimit;
+    *AccessRights = ar;
+    return TRUE;
+}
+
 static NTSTATUS AppexVmcsSetupRealState(APPEX_DEVICE_EXTENSION* DevExt,
                                          PAPPEX_REAL_STATE_INFO Info)
 {
@@ -1149,7 +1898,11 @@ static NTSTATUS AppexVmcsSetupRealState(APPEX_DEVICE_EXTENSION* DevExt,
     UINT64 fsBase, gsBase, trBase;
     UINT64 gdtrBase, idtrBase;
     UINT32 gdtrLimit, idtrLimit;
-    USHORT trSelector;
+    UINT32 trLimit = 0, trAccessRights = 0;
+    USHORT csSelector, ssSelector, dsSelector, esSelector, fsSelector, gsSelector;
+    USHORT trSelector, ldtrSelector;
+    USHORT hostDsSelector, hostEsSelector, hostFsSelector, hostGsSelector;
+    UINT64 ia32Efer;
     UINT64 sysenterCs, sysenterEsp, sysenterEip;
     UINT64 hostRsp;
     UINT64 hostRip;
@@ -1182,9 +1935,20 @@ static NTSTATUS AppexVmcsSetupRealState(APPEX_DEVICE_EXTENSION* DevExt,
         cr4 = __readcr4();
         fsBase = __readmsr(MSR_FS_BASE);
         gsBase = __readmsr(MSR_GS_BASE);
+        ia32Efer = __readmsr(IA32_EFER);
         sysenterCs = __readmsr(IA32_SYSENTER_CS);
         sysenterEsp = __readmsr(IA32_SYSENTER_ESP);
         sysenterEip = __readmsr(IA32_SYSENTER_EIP);
+        csSelector = AppexAsmReadCs();
+        ssSelector = AppexAsmReadSs();
+        dsSelector = AppexAsmReadDs();
+        esSelector = AppexAsmReadEs();
+        fsSelector = AppexAsmReadFs();
+        gsSelector = AppexAsmReadGs();
+        hostDsSelector = ((dsSelector & 0x3) == 0) ? dsSelector : 0;
+        hostEsSelector = ((esSelector & 0x3) == 0) ? esSelector : 0;
+        hostFsSelector = ((fsSelector & 0x3) == 0) ? fsSelector : 0;
+        hostGsSelector = ((gsSelector & 0x3) == 0) ? gsSelector : 0;
 
         // GDTR / IDTR via ASM
         AppexAsmReadGdtr(&gdtr);
@@ -1197,21 +1961,32 @@ static NTSTATUS AppexVmcsSetupRealState(APPEX_DEVICE_EXTENSION* DevExt,
         // TR selector via ASM
         trSelector = 0;
         AppexAsmReadTr(&trSelector);
+        ldtrSelector = 0;
+        AppexAsmReadLdtr(&ldtrSelector);
 
         // TR base: read from GDT entry (x64 TSS descriptor = 16 bytes)
         {
             UINT64 trIndex = trSelector >> 3;
-            UINT64 descOffset = trIndex * 16;
+            UINT64 descOffset = trSelector & ~0x7ULL;
             PUCHAR gdtEntry = NULL;
             trBase = 0;
-            if (descOffset + 16 <= gdtrLimit + 1) {
+            if (descOffset + 15 <= gdtrLimit) {
                 gdtEntry = (PUCHAR)(gdtrBase + descOffset);
-                trBase = *(UINT32*)&gdtEntry[2];        // Base 23:0
-                trBase |= (UINT64)gdtEntry[6] << 24;     // Base 31:24
-                trBase |= (UINT64)*(UINT32*)&gdtEntry[7] << 32;  // Base 63:32
+                (void)AppexDecodeGdtDescriptor(gdtrBase, gdtrLimit, trSelector, TRUE,
+                                               &trBase, &trLimit, &trAccessRights);
             }
-            DbgPrint("APPEX: REAL_STATE TR selector=0x%X base=0x%llX\n",
-                     trSelector, trBase);
+            DbgPrint("APPEX: REAL_STATE TR selector=0x%X index=%llu descOff=%llu "
+                     "gdtrBase=0x%llX gdtrLimit=0x%X\n",
+                     trSelector, trIndex, descOffset, gdtrBase, gdtrLimit);
+            if (gdtEntry) {
+                UINT64 lowQw = *(UINT64*)gdtEntry;
+                UINT64 highQw = *(UINT64*)(gdtEntry + 8);
+                DbgPrint("APPEX: TR GDT entry VA=%p low=0x%016llX high=0x%016llX\n",
+                         gdtEntry, lowQw, highQw);
+            }
+            DbgPrint("APPEX: REAL_STATE TR base calculated=0x%llX limit=0x%X ar=0x%X%s\n",
+                     trBase, trLimit, trAccessRights,
+                     trBase ? "" : " ERROR: TR base is ZERO!");
         }
 
         // Host stack — scan all processors for allocation
@@ -1251,17 +2026,22 @@ static NTSTATUS AppexVmcsSetupRealState(APPEX_DEVICE_EXTENSION* DevExt,
         VMWRITE_NR(VMCS_HOST_CR3, cr3);
         VMWRITE_NR(VMCS_HOST_CR4, cr4);
 
-        VMWRITE_NR(VMCS_HOST_CS_SELECTOR, 0x10);
-        VMWRITE_NR(VMCS_HOST_SS_SELECTOR, 0x08);
-        VMWRITE_NR(VMCS_HOST_DS_SELECTOR, 0x08);
-        VMWRITE_NR(VMCS_HOST_ES_SELECTOR, 0);
-        VMWRITE_NR(VMCS_HOST_FS_SELECTOR, 0);
-        VMWRITE_NR(VMCS_HOST_GS_SELECTOR, 0);
+        VMWRITE_NR(VMCS_HOST_CS_SELECTOR, csSelector);
+        VMWRITE_NR(VMCS_HOST_SS_SELECTOR, ssSelector);
+        VMWRITE_NR(VMCS_HOST_DS_SELECTOR, hostDsSelector);
+        VMWRITE_NR(VMCS_HOST_ES_SELECTOR, hostEsSelector);
+        VMWRITE_NR(VMCS_HOST_FS_SELECTOR, hostFsSelector);
+        VMWRITE_NR(VMCS_HOST_GS_SELECTOR, hostGsSelector);
         VMWRITE_NR(VMCS_HOST_TR_SELECTOR, trSelector);
+        DbgPrint("APPEX: REAL_STATE HOST_SELECTORS real CS=0x%04X SS=0x%04X DS=0x%04X ES=0x%04X FS=0x%04X GS=0x%04X TR=0x%04X "
+                 "vmcs DS=0x%04X ES=0x%04X FS=0x%04X GS=0x%04X\n",
+                 csSelector, ssSelector, dsSelector, esSelector, fsSelector, gsSelector, trSelector,
+                 hostDsSelector, hostEsSelector, hostFsSelector, hostGsSelector);
 
         VMWRITE_NR(VMCS_HOST_FS_BASE, fsBase);
         VMWRITE_NR(VMCS_HOST_GS_BASE, gsBase);
         VMWRITE_NR(VMCS_HOST_TR_BASE, trBase);
+        VMWRITE_NR(VMCS_HOST_IA32_EFER, ia32Efer);
 
         VMWRITE_NR(VMCS_HOST_GDTR_BASE, gdtrBase);
         VMWRITE_NR(VMCS_HOST_IDTR_BASE, idtrBase);
@@ -1272,6 +2052,14 @@ static NTSTATUS AppexVmcsSetupRealState(APPEX_DEVICE_EXTENSION* DevExt,
 
         VMWRITE_NR(VMCS_HOST_RSP, hostRsp);
         VMWRITE_NR(VMCS_HOST_RIP, hostRip);
+        {
+            UINT64 hostRspReadback = 0;
+            UINT64 hostRipReadback = 0;
+            __vmx_vmread(VMCS_HOST_RSP, &hostRspReadback);
+            __vmx_vmread(VMCS_HOST_RIP, &hostRipReadback);
+            DbgPrint("APPEX: REAL_STATE HOST_RSP requested=0x%llX readback=0x%llX HOST_RIP readback=0x%llX\n",
+                     hostRsp, hostRspReadback, hostRipReadback);
+        }
 
         // ============================================================
         // Write GUEST STATE to VMCS (64-bit long mode)
@@ -1280,35 +2068,97 @@ static NTSTATUS AppexVmcsSetupRealState(APPEX_DEVICE_EXTENSION* DevExt,
         VMWRITE_NR(VMCS_GUEST_CR3, cr3);
         VMWRITE_NR(VMCS_GUEST_CR4, cr4);
 
-        VMWRITE_NR(VMCS_GUEST_CS_SELECTOR, 0x10);
-        VMWRITE_NR(VMCS_GUEST_CS_BASE, 0);
-        VMWRITE_NR(VMCS_GUEST_CS_LIMIT, 0xFFFFFFFF);
-        VMWRITE_NR(VMCS_GUEST_CS_ACCESS_RIGHTS, 0x209B);
+        {
+            struct {
+                const char* Name;
+                USHORT Selector;
+                UINT32 SelectorField;
+                UINT32 BaseField;
+                UINT32 LimitField;
+                UINT32 AccessField;
+                UINT64 BaseOverride;
+                BOOLEAN UseBaseOverride;
+                BOOLEAN IsCode;
+                UINT64 Base;
+                UINT32 Limit;
+                UINT32 Access;
+            } segs[] = {
+                {"CS", csSelector, VMCS_GUEST_CS_SELECTOR, VMCS_GUEST_CS_BASE, VMCS_GUEST_CS_LIMIT, VMCS_GUEST_CS_ACCESS_RIGHTS, 0, FALSE, TRUE, 0, 0, 0},
+                {"SS", ssSelector, VMCS_GUEST_SS_SELECTOR, VMCS_GUEST_SS_BASE, VMCS_GUEST_SS_LIMIT, VMCS_GUEST_SS_ACCESS_RIGHTS, 0, FALSE, FALSE, 0, 0, 0},
+                {"DS", dsSelector, VMCS_GUEST_DS_SELECTOR, VMCS_GUEST_DS_BASE, VMCS_GUEST_DS_LIMIT, VMCS_GUEST_DS_ACCESS_RIGHTS, 0, FALSE, FALSE, 0, 0, 0},
+                {"ES", esSelector, VMCS_GUEST_ES_SELECTOR, VMCS_GUEST_ES_BASE, VMCS_GUEST_ES_LIMIT, VMCS_GUEST_ES_ACCESS_RIGHTS, 0, FALSE, FALSE, 0, 0, 0},
+                {"FS", fsSelector, VMCS_GUEST_FS_SELECTOR, VMCS_GUEST_FS_BASE, VMCS_GUEST_FS_LIMIT, VMCS_GUEST_FS_ACCESS_RIGHTS, fsBase, TRUE, FALSE, 0, 0, 0},
+                {"GS", gsSelector, VMCS_GUEST_GS_SELECTOR, VMCS_GUEST_GS_BASE, VMCS_GUEST_GS_LIMIT, VMCS_GUEST_GS_ACCESS_RIGHTS, gsBase, TRUE, FALSE, 0, 0, 0},
+            };
 
-        VMWRITE_NR(VMCS_GUEST_SS_SELECTOR, 0x08);
-        VMWRITE_NR(VMCS_GUEST_SS_BASE, 0);
-        VMWRITE_NR(VMCS_GUEST_SS_LIMIT, 0xFFFFFFFF);
-        VMWRITE_NR(VMCS_GUEST_SS_ACCESS_RIGHTS, 0x2093);
+            for (int i = 0; i < sizeof(segs) / sizeof(segs[0]); i++) {
+                BOOLEAN usable = FALSE;
+                if (segs[i].Selector != 0) {
+                    usable = AppexDecodeGdtDescriptor(gdtrBase, gdtrLimit, segs[i].Selector, FALSE,
+                                                      &segs[i].Base, &segs[i].Limit, &segs[i].Access);
+                }
+                if (!usable) {
+                    segs[i].Base = segs[i].UseBaseOverride ? segs[i].BaseOverride : 0;
+                    segs[i].Limit = 0;
+                    segs[i].Access = 0x10000;
+                } else {
+                    if (segs[i].UseBaseOverride) {
+                        segs[i].Base = segs[i].BaseOverride;
+                    }
+                    if (!segs[i].IsCode) {
+                        segs[i].Access &= ~0x2000U; // data/stack segments must not set L.
+                    }
+                }
 
-        VMWRITE_NR(VMCS_GUEST_DS_SELECTOR, 0x08);
-        VMWRITE_NR(VMCS_GUEST_DS_BASE, 0);
-        VMWRITE_NR(VMCS_GUEST_DS_LIMIT, 0xFFFFFFFF);
-        VMWRITE_NR(VMCS_GUEST_DS_ACCESS_RIGHTS, 0x2093);
+                VMWRITE_NR(segs[i].SelectorField, segs[i].Selector);
+                VMWRITE_NR(segs[i].BaseField, segs[i].Base);
+                VMWRITE_NR(segs[i].LimitField, segs[i].Limit);
+                VMWRITE_NR(segs[i].AccessField, segs[i].Access);
+                DbgPrint("APPEX: REAL_STATE GUEST_%s selector=0x%04X base=0x%llX limit=0x%X ar=0x%X\n",
+                         segs[i].Name, segs[i].Selector, segs[i].Base, segs[i].Limit, segs[i].Access);
+            }
+        }
 
-        VMWRITE_NR(VMCS_GUEST_ES_SELECTOR, 0);
-        VMWRITE_NR(VMCS_GUEST_ES_BASE, 0);
-        VMWRITE_NR(VMCS_GUEST_ES_LIMIT, 0xFFFFFFFF);
-        VMWRITE_NR(VMCS_GUEST_ES_ACCESS_RIGHTS, 0x10093);
+        VMWRITE_NR(VMCS_GUEST_TR_SELECTOR, trSelector);
+        VMWRITE_NR(VMCS_GUEST_TR_BASE, trBase);
+        VMWRITE_NR(VMCS_GUEST_TR_LIMIT, trLimit);
+        VMWRITE_NR(VMCS_GUEST_TR_ACCESS_RIGHTS, trAccessRights);
+        DbgPrint("APPEX: REAL_STATE GUEST_TR selector=0x%04X base=0x%llX limit=0x%X ar=0x%X\n",
+                 trSelector, trBase, trLimit, trAccessRights);
 
-        VMWRITE_NR(VMCS_GUEST_FS_SELECTOR, 0);
-        VMWRITE_NR(VMCS_GUEST_FS_BASE, fsBase);
-        VMWRITE_NR(VMCS_GUEST_FS_LIMIT, 0xFFFFFFFF);
-        VMWRITE_NR(VMCS_GUEST_FS_ACCESS_RIGHTS, 0x10093);
+        if (ldtrSelector == 0) {
+            VMWRITE_NR(VMCS_GUEST_LDTR_SELECTOR, 0);
+            VMWRITE_NR(VMCS_GUEST_LDTR_BASE, 0);
+            VMWRITE_NR(VMCS_GUEST_LDTR_LIMIT, 0);
+            VMWRITE_NR(VMCS_GUEST_LDTR_ACCESS_RIGHTS, 0x10000);
+            DbgPrint("APPEX: REAL_STATE GUEST_LDTR selector=0x0000 base=0x0 limit=0x0 ar=0x10000\n");
+        } else {
+            UINT64 ldtrBase = 0;
+            UINT32 ldtrLimit = 0;
+            UINT32 ldtrAccessRights = 0;
+            if (!AppexDecodeGdtDescriptor(gdtrBase, gdtrLimit, ldtrSelector, TRUE,
+                                          &ldtrBase, &ldtrLimit, &ldtrAccessRights)) {
+                ldtrBase = 0;
+                ldtrLimit = 0;
+                ldtrAccessRights = 0x10000;
+            }
+            VMWRITE_NR(VMCS_GUEST_LDTR_SELECTOR, ldtrSelector);
+            VMWRITE_NR(VMCS_GUEST_LDTR_BASE, ldtrBase);
+            VMWRITE_NR(VMCS_GUEST_LDTR_LIMIT, ldtrLimit);
+            VMWRITE_NR(VMCS_GUEST_LDTR_ACCESS_RIGHTS, ldtrAccessRights);
+            DbgPrint("APPEX: REAL_STATE GUEST_LDTR selector=0x%04X base=0x%llX limit=0x%X ar=0x%X\n",
+                     ldtrSelector, ldtrBase, ldtrLimit, ldtrAccessRights);
+        }
 
-        VMWRITE_NR(VMCS_GUEST_GS_SELECTOR, 0);
-        VMWRITE_NR(VMCS_GUEST_GS_BASE, gsBase);
-        VMWRITE_NR(VMCS_GUEST_GS_LIMIT, 0xFFFFFFFF);
-        VMWRITE_NR(VMCS_GUEST_GS_ACCESS_RIGHTS, 0x10093);
+        VMWRITE_NR(VMCS_GUEST_IA32_EFER, ia32Efer);
+        {
+            UINT64 guestEferReadback = 0;
+            UINT64 hostEferReadback = 0;
+            __vmx_vmread(VMCS_GUEST_IA32_EFER, &guestEferReadback);
+            __vmx_vmread(VMCS_HOST_IA32_EFER, &hostEferReadback);
+            DbgPrint("APPEX: REAL_STATE EFER host_efer_now=0x%llX GUEST_IA32_EFER readback=0x%llX HOST_IA32_EFER readback=0x%llX\n",
+                     ia32Efer, guestEferReadback, hostEferReadback);
+        }
 
         VMWRITE_NR(VMCS_GUEST_GDTR_BASE, gdtrBase);
         VMWRITE_NR(VMCS_GUEST_GDTR_LIMIT, gdtrLimit);
@@ -1359,12 +2209,12 @@ static NTSTATUS AppexVmcsSetupRealState(APPEX_DEVICE_EXTENSION* DevExt,
         Info->HostCr0 = cr0;
         Info->HostCr3 = cr3;
         Info->HostCr4 = cr4;
-        Info->HostCsSelector = 0x10;
-        Info->HostSsSelector = 0x08;
-        Info->HostDsSelector = 0x08;
-        Info->HostEsSelector = 0;
-        Info->HostFsSelector = 0;
-        Info->HostGsSelector = 0;
+        Info->HostCsSelector = csSelector;
+        Info->HostSsSelector = ssSelector;
+        Info->HostDsSelector = hostDsSelector;
+        Info->HostEsSelector = hostEsSelector;
+        Info->HostFsSelector = hostFsSelector;
+        Info->HostGsSelector = hostGsSelector;
         Info->HostTrSelector = trSelector;
         Info->HostFsBase = fsBase;
         Info->HostGsBase = gsBase;
@@ -1514,7 +2364,9 @@ static NTSTATUS AppexAllocGuestRegions(APPEX_DEVICE_EXTENSION* DevExt,
         Output->Status = STATUS_INSUFFICIENT_RESOURCES;
         return STATUS_SUCCESS;
     }
-    *(volatile UCHAR*)codeAlloc = 0xF4;  // HLT
+    // PAUSE instruction (0xF3 0x90) — supported on CPUs without HLT_EXITING
+    *(volatile UCHAR*)codeAlloc = 0xF3;
+    *((volatile UCHAR*)codeAlloc + 1) = 0x90;
     DevExt->VmxState[procNum].GuestCodeAllocation = codeAlloc;
 
     // Allocate guest stack
@@ -1546,22 +2398,18 @@ static NTSTATUS AppexAllocGuestRegions(APPEX_DEVICE_EXTENSION* DevExt,
 // ============================================================
 static NTSTATUS AppexFreeGuestRegions(APPEX_DEVICE_EXTENSION* DevExt)
 {
-    ULONG procNum = KeGetCurrentProcessorNumber();
-
-    if (procNum >= APPEX_MAX_PROCESSORS) {
-        return STATUS_SUCCESS;
+    // Scan all processors for guest regions
+    for (ULONG i = 0; i < APPEX_MAX_PROCESSORS; i++) {
+        if (DevExt->VmxState[i].GuestCodeAllocation) {
+            ExFreePoolWithTag(DevExt->VmxState[i].GuestCodeAllocation, 'DCOG');
+            DevExt->VmxState[i].GuestCodeAllocation = NULL;
+        }
+        if (DevExt->VmxState[i].GuestStackAllocation) {
+            ExFreePoolWithTag(DevExt->VmxState[i].GuestStackAllocation, 'KTSG');
+            DevExt->VmxState[i].GuestStackAllocation = NULL;
+        }
     }
-
-    if (DevExt->VmxState[procNum].GuestCodeAllocation) {
-        ExFreePoolWithTag(DevExt->VmxState[procNum].GuestCodeAllocation, 'DCOG');
-        DevExt->VmxState[procNum].GuestCodeAllocation = NULL;
-    }
-    if (DevExt->VmxState[procNum].GuestStackAllocation) {
-        ExFreePoolWithTag(DevExt->VmxState[procNum].GuestStackAllocation, 'KTSG');
-        DevExt->VmxState[procNum].GuestStackAllocation = NULL;
-    }
-
-    DbgPrint("APPEX: FREE_GUEST_REGIONS Proc %lu\n", procNum);
+    DbgPrint("APPEX: FREE_GUEST_REGIONS (all CPUs scanned)\n");
     return STATUS_SUCCESS;
 }
 
@@ -1571,30 +2419,24 @@ static NTSTATUS AppexFreeGuestRegions(APPEX_DEVICE_EXTENSION* DevExt)
 static NTSTATUS AppexGetGuestRegions(APPEX_DEVICE_EXTENSION* DevExt,
                                       PAPPEX_GUEST_REGION_STATE Output)
 {
-    ULONG procNum = KeGetCurrentProcessorNumber();
-
     RtlZeroMemory(Output, sizeof(*Output));
+    Output->Status = STATUS_SUCCESS;
 
-    if (procNum >= APPEX_MAX_PROCESSORS) {
-        Output->Status = STATUS_NOT_SUPPORTED;
-        return STATUS_SUCCESS;
+    // Scan all processors for guest code + stack
+    for (ULONG i = 0; i < APPEX_MAX_PROCESSORS; i++) {
+        if (DevExt->VmxState[i].GuestCodeAllocation &&
+            DevExt->VmxState[i].GuestStackAllocation) {
+            PVOID codeAlloc = DevExt->VmxState[i].GuestCodeAllocation;
+            PVOID stackAlloc = DevExt->VmxState[i].GuestStackAllocation;
+            Output->GuestCodeBase = (UINT64)codeAlloc;
+            Output->GuestCodeRip = (UINT64)codeAlloc;
+            Output->GuestStackBase = (UINT64)stackAlloc;
+            Output->GuestStackTop = ((UINT64)stackAlloc + APPEX_GUEST_STACK_SIZE) & ~(UINT64)0xF;
+            Output->CodeSize = APPEX_GUEST_CODE_SIZE;
+            Output->StackSize = APPEX_GUEST_STACK_SIZE;
+            return STATUS_SUCCESS;
+        }
     }
-
-    if (DevExt->VmxState[procNum].GuestCodeAllocation &&
-        DevExt->VmxState[procNum].GuestStackAllocation) {
-        PVOID codeAlloc = DevExt->VmxState[procNum].GuestCodeAllocation;
-        PVOID stackAlloc = DevExt->VmxState[procNum].GuestStackAllocation;
-        Output->GuestCodeBase = (UINT64)codeAlloc;
-        Output->GuestCodeRip = (UINT64)codeAlloc;
-        Output->GuestStackBase = (UINT64)stackAlloc;
-        Output->GuestStackTop = ((UINT64)stackAlloc + APPEX_GUEST_STACK_SIZE) & ~(UINT64)0xF;
-        Output->CodeSize = APPEX_GUEST_CODE_SIZE;
-        Output->StackSize = APPEX_GUEST_STACK_SIZE;
-        Output->Status = STATUS_SUCCESS;
-    } else {
-        Output->Status = STATUS_SUCCESS;
-    }
-
     return STATUS_SUCCESS;
 }
 
@@ -2522,9 +3364,36 @@ NTSTATUS AppexDeviceControl(PDEVICE_OBJECT DeviceObject, PIRP Irp)
                 break;
             }
             RtlZeroMemory(outputBuffer, sizeof(APPEX_VMLAUNCH_RESULT));
-            status = AppexVmLaunchTest(devExt,
+            ((PAPPEX_VMLAUNCH_RESULT)outputBuffer)->DriverStatus = STATUS_NOT_SUPPORTED;
+            ((PAPPEX_VMLAUNCH_RESULT)outputBuffer)->VmlaunchStatus = 1;
+            DbgPrint("APPEX: IOCTL_APPEX_VMLAUNCH_TEST blocked; use VMLAUNCH_TEST_SAFE\n");
+            bytesReturned = sizeof(APPEX_VMLAUNCH_RESULT);
+            break;
+        }
+
+        case IOCTL_APPEX_VMLAUNCH_TEST_SAFE:
+        {
+            if (outputLength < sizeof(APPEX_VMLAUNCH_RESULT)) {
+                status = STATUS_BUFFER_TOO_SMALL;
+                break;
+            }
+            RtlZeroMemory(outputBuffer, sizeof(APPEX_VMLAUNCH_RESULT));
+            status = AppexVmLaunchSafeTest(devExt,
                 (PAPPEX_VMLAUNCH_RESULT)outputBuffer);
             bytesReturned = sizeof(APPEX_VMLAUNCH_RESULT);
+            break;
+        }
+
+        case IOCTL_APPEX_VMCS_DUMP_CONTROLS:
+        {
+            if (outputLength < sizeof(APPEX_VMCS_DUMP_RESULT)) {
+                status = STATUS_BUFFER_TOO_SMALL;
+                break;
+            }
+            RtlZeroMemory(outputBuffer, sizeof(APPEX_VMCS_DUMP_RESULT));
+            status = AppexVmcsDumpControls(devExt,
+                (PAPPEX_VMCS_DUMP_RESULT)outputBuffer);
+            bytesReturned = sizeof(APPEX_VMCS_DUMP_RESULT);
             break;
         }
 

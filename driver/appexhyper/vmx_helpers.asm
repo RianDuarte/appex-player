@@ -2,6 +2,7 @@ EXTERN g_VmlaunchResultPtr:QWORD
 EXTERN g_VmlaunchOrigRsp:QWORD
 EXTERN g_VmlaunchContRip:QWORD
 EXTERN AppexVmExitHandler:PROC
+EXTERN AppexVmexitSafeCapture:PROC
 
 .CODE
 
@@ -36,6 +37,54 @@ AppexAsmReadTr PROC
 AppexAsmReadTr ENDP
 
 ;==============================================================================
+; Segment selector helpers
+;==============================================================================
+AppexAsmReadCs PROC
+    xor eax, eax
+    mov ax, cs
+    ret
+AppexAsmReadCs ENDP
+
+AppexAsmReadSs PROC
+    xor eax, eax
+    mov ax, ss
+    ret
+AppexAsmReadSs ENDP
+
+AppexAsmReadDs PROC
+    xor eax, eax
+    mov ax, ds
+    ret
+AppexAsmReadDs ENDP
+
+AppexAsmReadEs PROC
+    xor eax, eax
+    mov ax, es
+    ret
+AppexAsmReadEs ENDP
+
+AppexAsmReadFs PROC
+    xor eax, eax
+    mov ax, fs
+    ret
+AppexAsmReadFs ENDP
+
+AppexAsmReadGs PROC
+    xor eax, eax
+    mov ax, gs
+    ret
+AppexAsmReadGs ENDP
+
+;==============================================================================
+; AppexAsmReadLdtr — Read LDTR selector via SLDT
+; RCX = pointer to USHORT
+;==============================================================================
+AppexAsmReadLdtr PROC
+    sldt word ptr [rcx]
+    ret
+AppexAsmReadLdtr ENDP
+
+;==============================================================================
 ; AppexVmexitStubAsm — HOST_RIP target after VMEXIT
 ;
 ; On entry: RSP = HOST_RSP (dedicated host stack from Fase 4.5B)
@@ -65,5 +114,110 @@ AppexVmexitStubAsm PROC
     ; Jump to continuation (AppexVmlaunchContinuation)
     jmp QWORD PTR [g_VmlaunchContRip]
 AppexVmexitStubAsm ENDP
+
+;==============================================================================
+; UCHAR AppexVmlaunchSafeEnterAsm(void)
+;
+; Called normally from C after the safe VMCS HOST_RSP/HOST_RIP fields are ready.
+; This wrapper owns the post-VMEXIT continuation: it saves a known ASM stack
+; point in g_VmlaunchOrigRsp and stores an internal label in g_VmlaunchContRip.
+;
+; Return AL:
+;   0 = VMLAUNCH entered guest and returned here after safe VMEXIT capture
+;   1 = VMfailValid
+;   2 = VMfailInvalid
+;==============================================================================
+AppexVmlaunchSafeEnterAsm PROC
+    push rbx
+    push rbp
+    push rsi
+    push rdi
+    push r12
+    push r13
+    push r14
+    push r15
+    sub rsp, 20h
+
+    mov QWORD PTR [g_VmlaunchOrigRsp], rsp
+    mov rax, OFFSET AppexVmlaunchSafeAfterVmexit
+    mov QWORD PTR [g_VmlaunchContRip], rax
+
+    vmlaunch
+
+    ; Only VMfail paths return here directly. Encode VMX status similarly to
+    ; MSVC intrinsics: 1 for VMfailValid (ZF), 2 for VMfailInvalid (CF).
+    setz al
+    setc dl
+    movzx eax, al
+    shl dl, 1
+    or al, dl
+    jmp AppexVmlaunchSafeReturn
+
+AppexVmlaunchSafeAfterVmexit:
+    xor eax, eax
+
+AppexVmlaunchSafeReturn:
+    add rsp, 20h
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rdi
+    pop rsi
+    pop rbp
+    pop rbx
+    ret
+AppexVmlaunchSafeEnterAsm ENDP
+
+;==============================================================================
+; AppexVmexitSafeStubAsm — safe diagnostic HOST_RIP target after first VMEXIT
+;
+; On entry: RSP = HOST_RSP (dedicated nonpaged host stack).
+; Captures the first VMEXIT, performs one VMXOFF in C, restores the original
+; IOCTL stack, then jumps to the continuation. No VMRESUME and no loop.
+;==============================================================================
+AppexVmexitSafeStubAsm PROC
+    ; RSP starts 16-byte aligned because HOST_RSP is stack top. Keep it aligned
+    ; before CALL and reserve Windows x64 shadow space.
+    sub rsp, 100h
+
+    ; Save volatile + non-volatile GPRs conservatively.
+    mov QWORD PTR [rsp+020h], rax
+    mov QWORD PTR [rsp+028h], rcx
+    mov QWORD PTR [rsp+030h], rdx
+    mov QWORD PTR [rsp+038h], r8
+    mov QWORD PTR [rsp+040h], r9
+    mov QWORD PTR [rsp+048h], r10
+    mov QWORD PTR [rsp+050h], r11
+    mov QWORD PTR [rsp+058h], rbx
+    mov QWORD PTR [rsp+060h], rbp
+    mov QWORD PTR [rsp+068h], rsi
+    mov QWORD PTR [rsp+070h], rdi
+    mov QWORD PTR [rsp+078h], r12
+    mov QWORD PTR [rsp+080h], r13
+    mov QWORD PTR [rsp+088h], r14
+    mov QWORD PTR [rsp+090h], r15
+
+    call AppexVmexitSafeCapture
+
+    mov rax, QWORD PTR [rsp+020h]
+    mov rcx, QWORD PTR [rsp+028h]
+    mov rdx, QWORD PTR [rsp+030h]
+    mov r8,  QWORD PTR [rsp+038h]
+    mov r9,  QWORD PTR [rsp+040h]
+    mov r10, QWORD PTR [rsp+048h]
+    mov r11, QWORD PTR [rsp+050h]
+    mov rbx, QWORD PTR [rsp+058h]
+    mov rbp, QWORD PTR [rsp+060h]
+    mov rsi, QWORD PTR [rsp+068h]
+    mov rdi, QWORD PTR [rsp+070h]
+    mov r12, QWORD PTR [rsp+078h]
+    mov r13, QWORD PTR [rsp+080h]
+    mov r14, QWORD PTR [rsp+088h]
+    mov r15, QWORD PTR [rsp+090h]
+
+    mov rsp, QWORD PTR [g_VmlaunchOrigRsp]
+    jmp QWORD PTR [g_VmlaunchContRip]
+AppexVmexitSafeStubAsm ENDP
 
 END

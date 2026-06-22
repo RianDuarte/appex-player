@@ -18,7 +18,7 @@
 // 14. Host stack allocation — pool nao paginavel (Fase 4.5B)
 // 15. Real Host/Guest State setup — valores reais da CPU (Fase 4.5C)
 // 16. Guest HLT code + stack regions (Fase 4.5D)
-// 17. Primeiro VMLAUNCH — guest HLT (Fase 4.5E)
+// 17. Primeiro VMLAUNCH — guest HLT + diagnostico controles (Fase 4.5E)
 //
 // Build (MSVC): cl /EHsc appexhyper_test.cpp
 // Build (MinGW): g++ -o appexhyper_test.exe appexhyper_test.cpp -std=c++20 -O2 -m64 -lntdll
@@ -74,6 +74,10 @@ typedef LONG NTSTATUS;
 #define IOCTL_APPEX_GET_GUEST_REGIONS     CTL_CODE(FILE_DEVICE_UNKNOWN, 0x827, METHOD_BUFFERED, FILE_ANY_ACCESS)
 // Fase 4.5E: Primeiro VMLAUNCH
 #define IOCTL_APPEX_VMLAUNCH_TEST         CTL_CODE(FILE_DEVICE_UNKNOWN, 0x828, METHOD_BUFFERED, FILE_ANY_ACCESS)
+// Fase 4.5E.1: Diagnostico de controles VMCS
+#define IOCTL_APPEX_VMCS_DUMP_CONTROLS   CTL_CODE(FILE_DEVICE_UNKNOWN, 0x829, METHOD_BUFFERED, FILE_ANY_ACCESS)
+// Fase 4.5F: VMLAUNCH seguro
+#define IOCTL_APPEX_VMLAUNCH_TEST_SAFE    CTL_CODE(FILE_DEVICE_UNKNOWN, 0x82A, METHOD_BUFFERED, FILE_ANY_ACCESS)
 
 // VMCS field encoding for VMCS_GUEST_VMCS_LINK_PTR
 #define VMCS_LINK_POINTER             0x2800ULL
@@ -248,8 +252,38 @@ typedef struct _APPEX_VMLAUNCH_RESULT {
     UINT64  GuestRipAfter;
     UINT64  GuestRspBefore;
     UINT64  GuestRspAfter;
+    UINT64  SafeGuestRflags;
+    UINT32  DidVmlaunchEnter;
+    UINT32  SafeExitSeen;
+    UINT64  SafeExitReason;
+    UINT64  SafeExitQualification;
+    UINT64  SafeInstructionLen;
+    UINT64  SafeGuestRip;
+    UINT64  SafeGuestRsp;
+    UINT64  VmxoffStatus;
     UINT32  Reserved;
 } APPEX_VMLAUNCH_RESULT;
+
+enum { APPEX_DUMP_CONTROL_COUNT = 5 };
+
+typedef struct _APPEX_VMCS_CONTROL_DUMP {
+    UINT64  CurrentValue;
+    UINT64  Allowed0;        // compat: must-be-1 low32
+    UINT64  Allowed1;        // allowed-1 high32
+    UINT64  MustBeZero;
+    UINT64  MustBeOne;
+    UINT64  InvalidZeroBits;
+    UINT64  InvalidOneBits;
+    UINT32  NameIndex;
+    UINT32  Valid;
+} APPEX_VMCS_CONTROL_DUMP;
+
+typedef struct _APPEX_VMCS_DUMP_RESULT {
+    LONG    DriverStatus;
+    UINT32  VmInstructionError;
+    UINT32  TotalValid;
+    APPEX_VMCS_CONTROL_DUMP Controls[APPEX_DUMP_CONTROL_COUNT];
+} APPEX_VMCS_DUMP_RESULT;
 
 static int g_tests = 0;
 static int g_passed = 0;
@@ -382,8 +416,8 @@ int main() {
 
     TEST("PING DeviceIoControl", pingOk); if (!pingOk) printf("    GetLastError: %lu\n", GetLastError()); printf("    Output Magic: 0x%08X\n", pingOutput.Magic); printf("    Expected Magic: 0x41505045\n"); TEST("PING Magic matches", pingOutput.Magic == 0x41505045);
     if (pingOk) {
-        printf("    Driver PID: %lu\n", pingOutput.ProcessId);
-        printf("    Driver TID: %lu\n", pingOutput.ThreadId);
+        printf("    Driver PID: %llu\n", (unsigned long long)pingOutput.ProcessId);
+        printf("    Driver TID: %llu\n", (unsigned long long)pingOutput.ThreadId);
         printf("    Bytes returned: %lu\n", bytesReturned);
     }
     printf("\n");
@@ -1028,8 +1062,10 @@ int main() {
             printf("      LinkPointer   =0x%016llX\n", ctls.LinkPointer);
             TEST("VMCS_SETUP_CONTROLS STATUS_SUCCESS", ctls.Status == 0);
             TEST("VMCS_SETUP_CONTROLS no instr error", ctls.VmInstructionError == 0);
-            TEST("PinBasedCtls readback match", ctls.PinBasedCtls == 0);
-            TEST("CpuBasedCtls readback match", ctls.CpuBasedCtls == 0);
+            TEST("PinBasedCtls adjusted to required bits", ctls.PinBasedCtls == 0x16);
+            TEST("CpuBasedCtls adjusted to required bits + PAUSE", ctls.CpuBasedCtls == 0x04006172);
+            TEST("ExitCtls adjusted to required bits + host64/EFER", ctls.ExitCtls == 0x00236FFB);
+            TEST("EntryCtls adjusted to required bits + IA32e/EFER", ctls.EntryCtls == 0x000093FB);
             TEST("LinkPointer == 0xFFFFFFFFFFFFFFFF",
                  ctls.LinkPointer == 0xFFFFFFFFFFFFFFFFULL);
         }
@@ -1679,10 +1715,18 @@ int main() {
     {
         APPEX_VMCS_CONTROLS ctls = {};
         DWORD bytesRet = 0;
+        ctls.PinBasedCtls = 0;
+        ctls.CpuBasedCtls = (1ULL << 6);  // PAUSE exiting (bit 6, suportado nesta CPU)
+        ctls.CpuBasedCtls2 = 0;
+        ctls.ExitCtls = 0;
+        ctls.EntryCtls = 0;
         ctls.LinkPointer = 0xFFFFFFFFFFFFFFFFULL;
         DeviceIoControl(hDriver, IOCTL_APPEX_VMCS_SETUP_CONTROLS,
             &ctls, sizeof(ctls), &ctls, sizeof(ctls), &bytesRet, NULL);
         TEST("SETUP_CONTROLS for VMLAUNCH", ctls.Status == 0);
+        printf("      CpuBasedCtls after adjust=0x%llX\n", ctls.CpuBasedCtls);
+        printf("      ExitCtls after adjust=0x%llX\n", ctls.ExitCtls);
+        printf("      EntryCtls after adjust=0x%llX\n", ctls.EntryCtls);
     }
     {
         APPEX_HOST_STACK_STATE hs = {};
@@ -1717,37 +1761,80 @@ int main() {
         }
     }
 
-    // 17.3: VMLAUNCH_TEST
+    // 17.3: VMCS_DUMP_CONTROLS — diagnosticar antes do VMLAUNCH
+    {
+        APPEX_VMCS_DUMP_RESULT dump = {};
+        DWORD bytesRet = 0;
+        DeviceIoControl(hDriver, IOCTL_APPEX_VMCS_DUMP_CONTROLS,
+            NULL, 0, &dump, sizeof(dump), &bytesRet, NULL);
+        TEST("VMCS_DUMP_CONTROLS DeviceIoControl", dump.DriverStatus == 0);
+        if (dump.DriverStatus == 0) {
+            const char* names[APPEX_DUMP_CONTROL_COUNT] = {
+                "PinBased", "CpuBased", "CpuBased2", "Exit", "Entry"
+            };
+            printf("      Control dump (%u/%u valid):\n",
+                   dump.TotalValid, APPEX_DUMP_CONTROL_COUNT);
+            for (int i = 0; i < APPEX_DUMP_CONTROL_COUNT; i++) {
+                APPEX_VMCS_CONTROL_DUMP* c = &dump.Controls[i];
+                printf("        [%s] Curr=0x%08llX MustBeOne=0x%08llX Allowed1=0x%08llX valid=%s\n",
+                       names[i], c->CurrentValue, c->MustBeOne, c->Allowed1,
+                       c->Valid ? "YES" : "NO");
+                if (c->InvalidOneBits) {
+                    printf("          INVALID ONE bits: 0x%llX\n", c->InvalidOneBits);
+                }
+                if (c->InvalidZeroBits) {
+                    printf("          INVALID ZERO bits: 0x%llX\n", c->InvalidZeroBits);
+                }
+            }
+            TEST("VMCS_DUMP_CONTROLS all controls valid",
+                 dump.TotalValid == APPEX_DUMP_CONTROL_COUNT);
+            TEST("VMCS_DUMP_CONTROLS PinBased expected",
+                 dump.Controls[0].CurrentValue == 0x16);
+            TEST("VMCS_DUMP_CONTROLS CpuBased expected",
+                 dump.Controls[1].CurrentValue == 0x04006172);
+            TEST("VMCS_DUMP_CONTROLS CpuBased2 expected",
+                 dump.Controls[2].CurrentValue == 0);
+            TEST("VMCS_DUMP_CONTROLS Exit expected",
+                 dump.Controls[3].CurrentValue == 0x00236FFB);
+            TEST("VMCS_DUMP_CONTROLS Entry expected",
+                 dump.Controls[4].CurrentValue == 0x000093FB);
+        }
+    }
+
+    // 17.4: VMLAUNCH_TEST_SAFE
     {
         APPEX_VMLAUNCH_RESULT vla = {};
         DWORD bytesRet = 0;
 
-        BOOL launchOk = DeviceIoControl(hDriver, IOCTL_APPEX_VMLAUNCH_TEST,
+        BOOL launchOk = DeviceIoControl(hDriver, IOCTL_APPEX_VMLAUNCH_TEST_SAFE,
             NULL, 0, &vla, sizeof(vla), &bytesRet, NULL);
-        TEST("VMLAUNCH_TEST DeviceIoControl", launchOk);
+        TEST("VMLAUNCH_TEST_SAFE DeviceIoControl", launchOk);
         if (launchOk) {
             printf("      VmlaunchStatus=0x%llX  VmInstructionError=%u\n",
                    vla.VmlaunchStatus, vla.VmInstructionError);
             printf("      DriverStatus=0x%08lX\n", vla.DriverStatus);
-            printf("      VmExitReason=%llu\n", vla.VmExitReason);
-            printf("      ExitQualification=0x%llX\n", vla.ExitQualification);
-            printf("      VmExitInstructionLen=%llu\n", vla.VmExitInstructionLen);
+            printf("      DidVmlaunchEnter=%u\n", vla.DidVmlaunchEnter);
+            printf("      SafeExitSeen=%u\n", vla.SafeExitSeen);
+            printf("      SafeExitReason=0x%llX\n", vla.SafeExitReason);
+            printf("      SafeExitQualification=0x%llX\n", vla.SafeExitQualification);
+            printf("      SafeInstructionLen=%llu\n", vla.SafeInstructionLen);
             printf("      GuestRipBefore=0x%llX\n", vla.GuestRipBefore);
-            printf("      GuestRipAfter=0x%llX\n", vla.GuestRipAfter);
+            printf("      SafeGuestRip=0x%llX\n", vla.SafeGuestRip);
             printf("      GuestRspBefore=0x%llX\n", vla.GuestRspBefore);
-            printf("      GuestRspAfter=0x%llX\n", vla.GuestRspAfter);
+            printf("      SafeGuestRsp=0x%llX\n", vla.SafeGuestRsp);
+            printf("      SafeGuestRflags=0x%llX\n", vla.SafeGuestRflags);
+            printf("      VmxoffStatus=0x%llX\n", vla.VmxoffStatus);
 
-            TEST("VMLAUNCH DriverStatus success", vla.DriverStatus == 0);
+            TEST("VMLAUNCH_SAFE DriverStatus success", vla.DriverStatus == 0);
 
-            if (vla.VmlaunchStatus == 0 && vla.DriverStatus == 0) {
-                // VMLAUNCH succeeded + VMEXIT
-                // VM_EXIT_REASON 12 = HLT (Intel SDM Vol3, Table C-1)
-                TEST("VmExitReason == HLT (12)", vla.VmExitReason == 12);
-                TEST("VmExitInstructionLen > 0", vla.VmExitInstructionLen > 0);
-                TEST("GuestRipAfter > GuestRipBefore",
-                     vla.GuestRipAfter > vla.GuestRipBefore);
-                TEST("GuestRspAfter == GuestRspBefore",
-                     vla.GuestRspAfter == vla.GuestRspBefore);
+            if (vla.VmlaunchStatus == 0 && vla.DriverStatus == 0 && vla.SafeExitSeen) {
+                TEST("DidVmlaunchEnter == TRUE", vla.DidVmlaunchEnter == 1);
+                TEST("SafeExitSeen == TRUE", vla.SafeExitSeen == 1);
+                TEST("SafeExitReason == PAUSE (0x28)", vla.SafeExitReason == 0x28);
+                TEST("SafeInstructionLen > 0", vla.SafeInstructionLen > 0);
+                TEST("SafeGuestRip >= GuestRipBefore", vla.SafeGuestRip >= vla.GuestRipBefore);
+                TEST("SafeGuestRsp == GuestRspBefore", vla.SafeGuestRsp == vla.GuestRspBefore);
+                TEST("VmxoffStatus == 0", vla.VmxoffStatus == 0);
             } else if (vla.VmInstructionError != 0) {
                 printf("      VMLAUNCH failed — instr_err=%u\n", vla.VmInstructionError);
                 TEST("VMLAUNCH error documented", vla.VmInstructionError != 0);
@@ -1755,19 +1842,7 @@ int main() {
         }
     }
 
-    // 17.4: VMCS_UNLOAD + VMXOFF + FREE
-    {
-        NTSTATUS result;
-        DWORD bytesRet = 0;
-        DeviceIoControl(hDriver, IOCTL_APPEX_VMCS_UNLOAD, NULL, 0, &result, sizeof(result), &bytesRet, NULL);
-        TEST("VMCS_UNLOAD after VMLAUNCH", result == STATUS_SUCCESS);
-    }
-    {
-        NTSTATUS result;
-        DWORD bytesRet = 0;
-        DeviceIoControl(hDriver, IOCTL_APPEX_VMXOFF, NULL, 0, &result, sizeof(result), &bytesRet, NULL);
-        TEST("VMXOFF after VMLAUNCH", result == STATUS_SUCCESS);
-    }
+    // 17.5: FREE only. Safe path already performs VMXOFF after first VMEXIT.
     {
         DeviceIoControl(hDriver, IOCTL_APPEX_FREE_HOST_STACK, NULL, 0, NULL, 0, NULL, NULL);
         DeviceIoControl(hDriver, IOCTL_APPEX_FREE_GUEST_REGIONS, NULL, 0, NULL, 0, NULL, NULL);

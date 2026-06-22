@@ -41,6 +41,10 @@ extern "C" {
 #define IOCTL_APPEX_ALLOC_GUEST_REGIONS   CTL_CODE(FILE_DEVICE_UNKNOWN, 0x825, METHOD_BUFFERED, FILE_ANY_ACCESS)
 // Fase 4.5E: Primeiro VMLAUNCH controlado
 #define IOCTL_APPEX_VMLAUNCH_TEST         CTL_CODE(FILE_DEVICE_UNKNOWN, 0x828, METHOD_BUFFERED, FILE_ANY_ACCESS)
+// Fase 4.5E.1: Diagnostico de controles VMCS
+#define IOCTL_APPEX_VMCS_DUMP_CONTROLS   CTL_CODE(FILE_DEVICE_UNKNOWN, 0x829, METHOD_BUFFERED, FILE_ANY_ACCESS)
+// Fase 4.5F: VMLAUNCH seguro, captura um VMEXIT e retorna sem VMRESUME
+#define IOCTL_APPEX_VMLAUNCH_TEST_SAFE    CTL_CODE(FILE_DEVICE_UNKNOWN, 0x82A, METHOD_BUFFERED, FILE_ANY_ACCESS)
 #define IOCTL_APPEX_FREE_GUEST_REGIONS    CTL_CODE(FILE_DEVICE_UNKNOWN, 0x826, METHOD_BUFFERED, FILE_ANY_ACCESS)
 #define IOCTL_APPEX_GET_GUEST_REGIONS     CTL_CODE(FILE_DEVICE_UNKNOWN, 0x827, METHOD_BUFFERED, FILE_ANY_ACCESS)
 
@@ -238,6 +242,30 @@ typedef struct _APPEX_REAL_STATE_INFO {
 } APPEX_REAL_STATE_INFO;
 typedef APPEX_REAL_STATE_INFO *PAPPEX_REAL_STATE_INFO;
 
+// Fase 4.5E.1: Diagnostico de controles VMCS
+#define APPEX_DUMP_CONTROL_COUNT 5
+
+typedef struct _APPEX_VMCS_CONTROL_DUMP {
+    UINT64  CurrentValue;      // valor atual no VMCS
+    UINT64  Allowed0;          // compat: guarda must-be-1 low32 do MSR
+    UINT64  Allowed1;          // bits que podem ser 1 (MSR[63:32])
+    UINT64  MustBeZero;        // bits que DEVEM ser 0 = ~Allowed1
+    UINT64  MustBeOne;         // bits que DEVEM ser 1 = MSR[31:0]
+    UINT64  InvalidZeroBits;   // bits que sao 0 mas deveriam ser 1
+    UINT64  InvalidOneBits;    // bits que sao 1 mas deveriam ser 0
+    UINT32  NameIndex;         // 0=Pin, 1=Proc, 2=Proc2, 3=Exit, 4=Entry
+    UINT32  Valid;             // 1 se current respeita as mascaras
+} APPEX_VMCS_CONTROL_DUMP;
+typedef APPEX_VMCS_CONTROL_DUMP *PAPPEX_VMCS_CONTROL_DUMP;
+
+typedef struct _APPEX_VMCS_DUMP_RESULT {
+    NTSTATUS DriverStatus;
+    UINT32   VmInstructionError;
+    UINT32   TotalValid;       // quantos controles estao validos (0-5)
+    APPEX_VMCS_CONTROL_DUMP Controls[APPEX_DUMP_CONTROL_COUNT];
+} APPEX_VMCS_DUMP_RESULT;
+typedef APPEX_VMCS_DUMP_RESULT *PAPPEX_VMCS_DUMP_RESULT;
+
 // Fase 4.5E: Resultado do primeiro VMLAUNCH
 typedef struct _APPEX_VMLAUNCH_RESULT {
     NTSTATUS DriverStatus;
@@ -250,6 +278,15 @@ typedef struct _APPEX_VMLAUNCH_RESULT {
     UINT64  GuestRipAfter;        // GUEST_RIP apos VMEXIT
     UINT64  GuestRspBefore;       // GUEST_RSP antes do VMLAUNCH
     UINT64  GuestRspAfter;        // GUEST_RSP apos VMEXIT
+    UINT64  SafeGuestRflags;
+    UINT32  DidVmlaunchEnter;
+    UINT32  SafeExitSeen;
+    UINT64  SafeExitReason;
+    UINT64  SafeExitQualification;
+    UINT64  SafeInstructionLen;
+    UINT64  SafeGuestRip;
+    UINT64  SafeGuestRsp;
+    UINT64  VmxoffStatus;
     UINT32  Reserved;
 } APPEX_VMLAUNCH_RESULT;
 typedef APPEX_VMLAUNCH_RESULT *PAPPEX_VMLAUNCH_RESULT;
@@ -279,9 +316,19 @@ typedef APPEX_HOST_STACK_STATE *PAPPEX_HOST_STACK_STATE;
 void AppexAsmReadGdtr(PAPPEX_DTR Dtr);
 void AppexAsmReadIdtr(PAPPEX_DTR Dtr);
 void AppexAsmReadTr(PUSHORT Selector);
+USHORT AppexAsmReadCs(void);
+USHORT AppexAsmReadSs(void);
+USHORT AppexAsmReadDs(void);
+USHORT AppexAsmReadEs(void);
+USHORT AppexAsmReadFs(void);
+USHORT AppexAsmReadGs(void);
+void AppexAsmReadLdtr(PUSHORT Selector);
 void AppexVmexitStubAsm(void);  // HOST_RIP target for VMEXIT
+void AppexVmexitSafeStubAsm(void);  // safe diagnostic HOST_RIP target
+UCHAR AppexVmlaunchSafeEnterAsm(void);  // safe ASM VMLAUNCH trampoline
 // VMLAUNCH handler (chamado pelo ASM stub apos VMEXIT)
 void AppexVmExitHandler(PAPPEX_VMLAUNCH_RESULT Result);
+void AppexVmexitSafeCapture(void);
 
 #ifdef __cplusplus
 }
