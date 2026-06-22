@@ -3,6 +3,8 @@ EXTERN g_VmlaunchOrigRsp:QWORD
 EXTERN g_VmlaunchContRip:QWORD
 EXTERN AppexVmExitHandler:PROC
 EXTERN AppexVmexitSafeCapture:PROC
+EXTERN g_SafeStageMarker:QWORD
+EXTERN g_SafeStageVmxoffStatus:QWORD
 
 .CODE
 
@@ -238,5 +240,43 @@ AppexVmexitSafeStubAsm PROC
     mov rsp, QWORD PTR [g_VmlaunchOrigRsp]
     jmp QWORD PTR [g_VmlaunchContRip]
 AppexVmexitSafeStubAsm ENDP
+
+;==============================================================================
+; AppexVmexitStage0StubAsm — Fase 4.5G freeze diagnostic.
+; Minimal absolute VMEXIT path: NO C call, NO VMREAD, NO DbgPrint, NO VMRESUME.
+;
+; On VMEXIT entry: RSP = HOST_RSP (nonpaged host stack).
+;
+;  1. Write marker g_SafeStageMarker = 0xE1000001
+;  2. VMXOFF directly (inline, no call)
+;  3. Save VMXOFF status to g_SafeStageVmxoffStatus
+;  4. Restore RSP from g_VmlaunchOrigRsp
+;  5. jmp g_VmlaunchContRip
+;
+; Does NOT save/restore GPRs (no call, no stack use).
+;==============================================================================
+AppexVmexitStage0StubAsm PROC
+    ; Step 1: Write marker to global nonpaged memory
+    mov rax, 0E1000001h
+    mov QWORD PTR [g_SafeStageMarker], rax
+
+    ; Step 2: VMXOFF inline — same encoding as AppexAsmVmxOffStatus
+    vmxoff
+    setz al
+    setc dl
+    movzx eax, al
+    shl dl, 1
+    or al, dl
+    movzx eax, al
+
+    ; Step 3: Store VMXOFF status to global
+    mov QWORD PTR [g_SafeStageVmxoffStatus], rax
+
+    ; Step 4: Restore original RSP
+    mov rsp, QWORD PTR [g_VmlaunchOrigRsp]
+
+    ; Step 5: Jump to continuation (AppexVmlaunchSafeAfterVmexit)
+    jmp QWORD PTR [g_VmlaunchContRip]
+AppexVmexitStage0StubAsm ENDP
 
 END

@@ -45,6 +45,8 @@ extern "C" {
 #define IOCTL_APPEX_VMCS_DUMP_CONTROLS   CTL_CODE(FILE_DEVICE_UNKNOWN, 0x829, METHOD_BUFFERED, FILE_ANY_ACCESS)
 // Fase 4.5F: VMLAUNCH seguro, captura um VMEXIT e retorna sem VMRESUME
 #define IOCTL_APPEX_VMLAUNCH_TEST_SAFE    CTL_CODE(FILE_DEVICE_UNKNOWN, 0x82A, METHOD_BUFFERED, FILE_ANY_ACCESS)
+// Fase 4.5G: Stage0 — freeze diagnostic, VMEXIT minimo absoluto sem C, sem VMREAD
+#define IOCTL_APPEX_VMLAUNCH_TEST_STAGE0  CTL_CODE(FILE_DEVICE_UNKNOWN, 0x82B, METHOD_BUFFERED, FILE_ANY_ACCESS)
 #define IOCTL_APPEX_FREE_GUEST_REGIONS    CTL_CODE(FILE_DEVICE_UNKNOWN, 0x826, METHOD_BUFFERED, FILE_ANY_ACCESS)
 #define IOCTL_APPEX_GET_GUEST_REGIONS     CTL_CODE(FILE_DEVICE_UNKNOWN, 0x827, METHOD_BUFFERED, FILE_ANY_ACCESS)
 
@@ -291,6 +293,20 @@ typedef struct _APPEX_VMLAUNCH_RESULT {
 } APPEX_VMLAUNCH_RESULT;
 typedef APPEX_VMLAUNCH_RESULT *PAPPEX_VMLAUNCH_RESULT;
 
+// Fase 4.5G: Stage0 freeze diagnostic result
+typedef struct _APPEX_VMLAUNCH_STAGE0_RESULT {
+    NTSTATUS DriverStatus;
+    UINT32  VmInstructionError;
+    UINT64  VmlaunchStatus;         // 0=VMLAUNCH ok, !=0=VMfail
+    UINT64  DidVmlaunchEnter;       // 1 se o guest executou
+    UINT64  SafeStageMarker;        // g_SafeStageMarker (deve ser 0xE1000001)
+    UINT64  SafeStageVmxoffStatus;  // g_SafeStageVmxoffStatus (deve ser 0)
+    UINT64  GuestRipBefore;
+    UINT64  GuestRspBefore;
+    UINT32  Reserved;
+} APPEX_VMLAUNCH_STAGE0_RESULT;
+typedef APPEX_VMLAUNCH_STAGE0_RESULT *PAPPEX_VMLAUNCH_STAGE0_RESULT;
+
 // Fase 4.5D: Guest code + stack regions em pool nao paginavel
 typedef struct _APPEX_GUEST_REGION_STATE {
     UINT64  GuestCodeBase;
@@ -325,11 +341,15 @@ USHORT AppexAsmReadGs(void);
 void AppexAsmReadLdtr(PUSHORT Selector);
 void AppexVmexitStubAsm(void);  // HOST_RIP target for VMEXIT
 void AppexVmexitSafeStubAsm(void);  // safe diagnostic HOST_RIP target
+void AppexVmexitStage0StubAsm(void);  // Fase 4.5G: VMEXIT minimo absoluto
 UCHAR AppexVmlaunchSafeEnterAsm(void);  // safe ASM VMLAUNCH trampoline
 UCHAR AppexAsmVmxOffStatus(void);
 // VMLAUNCH handler (chamado pelo ASM stub apos VMEXIT)
 void AppexVmExitHandler(PAPPEX_VMLAUNCH_RESULT Result);
 void AppexVmexitSafeCapture(void);
+// Globals exported to ASM (Stage0)
+extern UINT64 g_SafeStageMarker;
+extern UINT64 g_SafeStageVmxoffStatus;
 
 #ifdef __cplusplus
 }
