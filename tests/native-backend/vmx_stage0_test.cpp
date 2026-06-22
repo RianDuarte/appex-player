@@ -124,8 +124,8 @@ static void PrintStatus(const char* label, BOOL ok, NTSTATUS st, DWORD err) {
 
 int main() {
     printf("============================================\n");
-    printf(" APPEX STAGE0 - Freeze Diagnostic\n");
-    printf(" (minimal VMEXIT, no C call, no VMREAD)\n");
+    printf(" APPEX Stage0 CPUID smoke test\n");
+    printf(" (CPUID VMEXIT trigger, no C call, no VMREAD)\n");
     printf("============================================\n\n");
 
     HANDLE hDriver = CreateFileW(L"\\\\.\\AppexHyper",
@@ -140,6 +140,14 @@ int main() {
 
     DWORD bytesRet = 0;
     BOOL ok;
+    APPEX_VMCS_CONTROLS ctls = {};
+    APPEX_HOST_STACK_STATE hs = {};
+    APPEX_GUEST_REGION_STATE gr = {};
+    APPEX_REAL_STATE_INFO info = {};
+    APPEX_VMCS_DUMP_RESULT dump = {};
+    APPEX_VMLAUNCH_RESULT vla = {};
+    NTSTATUS unloadResult = 0;
+    NTSTATUS vmxoffResult = 0;
 
     printf("--- Phase 1: VMXON ---\n");
     NTSTATUS vmxResult = 0;
@@ -154,7 +162,6 @@ int main() {
     if (!ok || vmcsResult != 0) { printf("ABORT: VMCS_LOAD failed\n"); goto cleanup_vmx; }
 
     printf("\n--- Phase 3: VMCS_SETUP_CONTROLS ---\n");
-    APPEX_VMCS_CONTROLS ctls = {};
     ctls.PinBasedCtls = 0;
     ctls.CpuBasedCtls = 0;
     ctls.CpuBasedCtls2 = 0;
@@ -167,7 +174,6 @@ int main() {
     if (!ok || ctls.Status != 0) { printf("ABORT: SETUP_CONTROLS failed\n"); goto cleanup_vmcs; }
 
     printf("\n--- Phase 4: ALLOC_HOST_STACK (64KB) ---\n");
-    APPEX_HOST_STACK_STATE hs = {};
     ok = DeviceIoControl(hDriver, IOCTL_APPEX_ALLOC_HOST_STACK, NULL, 0,
         &hs, sizeof(hs), &bytesRet, NULL);
     PrintStatus("ALLOC_HOST_STACK", ok, hs.Status, GetLastError());
@@ -175,7 +181,6 @@ int main() {
     printf("         StackBase=0x%llX StackTop=0x%llX Size=%u\n", hs.StackBase, hs.StackTop, hs.StackSize);
 
     printf("\n--- Phase 5: ALLOC_GUEST_REGIONS ---\n");
-    APPEX_GUEST_REGION_STATE gr = {};
     ok = DeviceIoControl(hDriver, IOCTL_APPEX_ALLOC_GUEST_REGIONS, NULL, 0,
         &gr, sizeof(gr), &bytesRet, NULL);
     PrintStatus("ALLOC_GUEST_REGIONS", ok, gr.Status, GetLastError());
@@ -184,14 +189,12 @@ int main() {
         gr.GuestCodeBase, gr.GuestCodeRip, gr.GuestStackBase, gr.GuestStackTop);
 
     printf("\n--- Phase 6: SETUP_REAL_STATE ---\n");
-    APPEX_REAL_STATE_INFO info = {};
     ok = DeviceIoControl(hDriver, IOCTL_APPEX_SETUP_REAL_STATE, NULL, 0,
         &info, sizeof(info), &bytesRet, NULL);
     PrintStatus("SETUP_REAL_STATE", ok, info.DriverStatus, GetLastError());
     if (!ok || info.DriverStatus != 0) { printf("ABORT: SETUP_REAL_STATE failed\n"); goto cleanup_gr; }
 
     printf("\n--- Phase 7: VMCS_DUMP_CONTROLS (diagnostic) ---\n");
-    APPEX_VMCS_DUMP_RESULT dump = {};
     ok = DeviceIoControl(hDriver, IOCTL_APPEX_VMCS_DUMP_CONTROLS, NULL, 0,
         &dump, sizeof(dump), &bytesRet, NULL);
     PrintStatus("DUMP_CONTROLS", ok, dump.DriverStatus, GetLastError());
@@ -203,9 +206,8 @@ int main() {
         }
     }
 
-    printf("\n--- Phase 8: VMLAUNCH_TEST_STAGE0 ---\n");
-    printf("  (VMEXIT minimo: marker + VMXOFF + retorno)\n");
-    APPEX_VMLAUNCH_RESULT vla = {};
+    printf("\n--- Phase 8: VMLAUNCH_TEST_STAGE0 (CPUID smoke test) ---\n");
+    printf("  (CPUID -> VMEXIT minimo: marker + VMXOFF + retorno)\n");
     ok = DeviceIoControl(hDriver, IOCTL_APPEX_VMLAUNCH_TEST_STAGE0,
         NULL, 0, &vla, sizeof(vla), &bytesRet, NULL);
     printf("\n=== VMLAUNCH STAGE0 RESULT ===\n");
@@ -217,18 +219,19 @@ int main() {
     printf("  VmlaunchStatus     = 0x%llX  (0=success, !=0=VMfail)\n", vla.VmlaunchStatus);
     printf("  DidVmlaunchEnter   = %u     (1=guest executou)\n", vla.DidVmlaunchEnter);
     printf("  SafeExitSeen       = %u     (1=g_SafeStageMarker==0xE1000001)\n", vla.SafeExitSeen);
-    printf("  SafeExitReason     = 0x%llX (g_SafeStageMarker)\n", vla.SafeExitReason);
-    printf("  ExitQualification  = 0x%llX (g_SafeStageVmxoffStatus)\n", vla.ExitQualification);
+    printf("  StageMarker        = 0x%llX (g_SafeStageMarker)\n", vla.SafeExitReason);
+    printf("  StageVmxoffStatus  = 0x%llX (g_SafeStageVmxoffStatus)\n", vla.ExitQualification);
     printf("  VmxoffStatus       = 0x%llX (0=VMXOFF ok)\n", vla.VmxoffStatus);
     printf("  GuestRipBefore     = 0x%llX\n", vla.GuestRipBefore);
     printf("  GuestRspBefore     = 0x%llX\n", vla.GuestRspBefore);
     printf("=============================\n");
 
-    printf("\n--- Verificacao do Stage0 ---\n");
-    if (vla.SafeExitSeen && vla.ExitQualification == 0) {
-        printf("  >>> STAGE0 PASS: marker=0xE1000001, VMXOFF status=0\n");
-        printf("  >>> O freeze NAO esta no VMEXIT minimo.\n");
-        printf("  >>> O problema esta no HOST_RIP, HOST_RSP, VMXOFF ou trampoline.\n");
+    printf("\n--- Verificacao do Stage0 CPUID smoke test ---\n");
+    if (ok && vla.DriverStatus == 0 && vla.VmlaunchStatus == 0 &&
+        vla.SafeExitSeen && vla.SafeExitReason == 0xE1000001 &&
+        vla.ExitQualification == 0 && vla.VmxoffStatus == 0) {
+        printf("  >>> STAGE0 CPUID PASS: IOCTL retornou, marker=0xE1000001, VMXOFF status=0\n");
+        printf("  >>> Stage0 nao le nem valida ExitReason nesta fase.\n");
     } else if (vla.DidVmlaunchEnter && vla.ExitQualification != 0) {
         printf("  >>> VMXOFF FAILED with status 0x%llX\n", vla.ExitQualification);
     } else if (!vla.DidVmlaunchEnter) {
@@ -247,14 +250,12 @@ cleanup_hs:
 
 cleanup_vmcs:
     printf("\n--- Cleanup: VMCS_UNLOAD ---\n");
-    NTSTATUS unloadResult = 0;
     ok = DeviceIoControl(hDriver, IOCTL_APPEX_VMCS_UNLOAD, NULL, 0,
         &unloadResult, sizeof(unloadResult), &bytesRet, NULL);
     PrintStatus("VMCS_UNLOAD", ok, unloadResult, GetLastError());
 
 cleanup_vmx:
     printf("\n--- Cleanup: VMXOFF ---\n");
-    NTSTATUS vmxoffResult = 0;
     ok = DeviceIoControl(hDriver, IOCTL_APPEX_VMXOFF, NULL, 0, &vmxoffResult, sizeof(vmxoffResult), &bytesRet, NULL);
     PrintStatus("VMXOFF", ok, vmxoffResult, GetLastError());
 

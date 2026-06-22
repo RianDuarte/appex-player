@@ -30,6 +30,7 @@ NTSTATUS AppexDetectCpuCapabilities(OUT PAPPEX_CPU_CAPABILITIES Caps);
 #define MSR_GS_BASE             0xC0000101
 #define CR4_VMXE                (1ULL << 13)
 #define APPEX_MAX_PROCESSORS    64
+#define CPU_BASED_PAUSE_EXITING 0x40000000ULL
 
 // VMCS field encodings
 #define VMCS_VM_INSTRUCTION_ERROR   0x00004400
@@ -156,7 +157,7 @@ typedef struct _APPEX_VMX_PROC_STATE {
     // Fase 4.5B: host stack
     PVOID   HostStackAllocation;  // non-paged pool allocation
     // Fase 4.5D: guest regions
-    PVOID   GuestCodeAllocation;  // guest HLT code
+    PVOID   GuestCodeAllocation;  // guest CPUID smoke-test code
     PVOID   GuestStackAllocation; // guest stack
     // Fase 4.5E: VMLAUNCH result buffer
     PAPPEX_VMLAUNCH_RESULT VmlaunchResult;  // written by AppexVmExitStub
@@ -1423,6 +1424,60 @@ static BOOLEAN AppexValidateVmcsEntryState(APPEX_DEVICE_EXTENSION* DevExt,
     return ok;
 }
 
+static BOOLEAN AppexValidatePauseGuestRequiresExiting(
+    APPEX_DEVICE_EXTENSION* DevExt,
+    ULONG TargetProc,
+    PAPPEX_VMLAUNCH_RESULT Result,
+    const char* PathName)
+{
+    UINT64 guestRip = 0;
+    UINT64 cpuBased = 0;
+    PVOID guestCode = NULL;
+    UCHAR b0 = 0;
+    UCHAR b1 = 0;
+
+    __vmx_vmread(VMCS_GUEST_RIP, &guestRip);
+
+    for (ULONG i = 0; i < APPEX_MAX_PROCESSORS; i++) {
+        if (DevExt->VmxState[i].GuestCodeAllocation &&
+            (UINT64)DevExt->VmxState[i].GuestCodeAllocation == guestRip) {
+            guestCode = DevExt->VmxState[i].GuestCodeAllocation;
+            break;
+        }
+    }
+    if (!guestCode && TargetProc < APPEX_MAX_PROCESSORS) {
+        guestCode = DevExt->VmxState[TargetProc].GuestCodeAllocation;
+    }
+    if (!guestCode) {
+        return TRUE;
+    }
+
+    __try {
+        b0 = *(volatile UCHAR*)guestCode;
+        b1 = *((volatile UCHAR*)guestCode + 1);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        Result->DriverStatus = STATUS_UNSUCCESSFUL;
+        Result->VmlaunchStatus = 1;
+        DbgPrint("APPEX: %s abort: unable to read guest code before VMLAUNCH\n",
+                 PathName);
+        return FALSE;
+    }
+
+    if (b0 == 0xF3 && b1 == 0x90) {
+        __vmx_vmread(VMCS_CPU_BASED_CTLS, &cpuBased);
+        if ((cpuBased & CPU_BASED_PAUSE_EXITING) == 0) {
+            Result->DriverStatus = STATUS_NOT_SUPPORTED;
+            Result->VmlaunchStatus = 1;
+            DbgPrint("APPEX: %s abort: PAUSE guest requires PAUSE exiting bit 30 "
+                     "(CpuBased=0x%llX required=0x%llX)\n",
+                     PathName, cpuBased, CPU_BASED_PAUSE_EXITING);
+            return FALSE;
+        }
+    }
+
+    return TRUE;
+}
+
 __declspec(noinline) static VOID AppexVmLaunchHelper(
     APPEX_DEVICE_EXTENSION* DevExt,
     PAPPEX_VMLAUNCH_RESULT Result,
@@ -1470,6 +1525,9 @@ __declspec(noinline) static VOID AppexVmLaunchHelper(
     }
 
     (void)AppexValidateVmcsEntryState(DevExt, targetProc);
+    if (!AppexValidatePauseGuestRequiresExiting(DevExt, targetProc, Result, "VMLAUNCH")) {
+        return;
+    }
 
     // Execute VMLAUNCH
     unsigned char st = __vmx_vmlaunch();
@@ -1552,6 +1610,9 @@ __declspec(noinline) static VOID AppexVmLaunchSafeHelper(
     }
 
     (void)AppexValidateVmcsEntryState(DevExt, targetProc);
+    if (!AppexValidatePauseGuestRequiresExiting(DevExt, targetProc, Result, "SAFE_VMLAUNCH")) {
+        return;
+    }
 
     st = AppexVmlaunchSafeEnterAsm();
     DbgPrint("APPEX: SAFE_VMLAUNCH returned status=%u g_VmlaunchOrigRsp=0x%llX g_VmlaunchContRip=0x%llX\n",
@@ -1579,7 +1640,7 @@ __declspec(noinline) static VOID AppexVmLaunchSafeHelper(
 }
 
 // ============================================================
-// AppexVmLaunchStage0Helper — Fase 4.5G: freeze diagnostic.
+// AppexVmLaunchStage0Helper - Fase 4.5G: Stage0 CPUID smoke test.
 // Sets HOST_RIP = AppexVmexitStage0StubAsm (mini ASM stub).
 // No C call inside VMEXIT. No VMREAD. No DbgPrint on critical path.
 // After VMLAUNCH return, reads g_SafeStageMarker and g_SafeStageVmxoffStatus.
@@ -1597,7 +1658,7 @@ __declspec(noinline) static VOID AppexVmLaunchStage0Helper(
         !DevExt->VmxState[targetProc].ArmedSafeExit) {
         Result->DriverStatus = STATUS_NOT_SUPPORTED;
         Result->VmlaunchStatus = 1;
-        DbgPrint("APPEX: STAGE0 blocked — ArmedSafeExit not active\n");
+        DbgPrint("APPEX: STAGE0_CPUID blocked - ArmedSafeExit not active\n");
         return;
     }
 
@@ -1613,7 +1674,7 @@ __declspec(noinline) static VOID AppexVmLaunchStage0Helper(
     if (!hostStack || ((hostStackEnd & 0xFULL) != 0)) {
         Result->DriverStatus = STATUS_DATATYPE_MISALIGNMENT;
         Result->VmlaunchStatus = 1;
-        DbgPrint("APPEX: STAGE0 abort — HOST_RSP alignment=%llX hostStack=%p\n",
+        DbgPrint("APPEX: STAGE0_CPUID abort - HOST_RSP alignment=%llX hostStack=%p\n",
                  hostStackEnd & 0xFULL, hostStack);
         return;
     }
@@ -1642,27 +1703,30 @@ __declspec(noinline) static VOID AppexVmLaunchStage0Helper(
         __vmx_vmread(VMCS_GUEST_RSP, &guestRsp);
         __vmx_vmread(VMCS_HOST_RSP, &hostRspDbg);
         __vmx_vmread(VMCS_HOST_RIP, &hostRipDbg);
-        DbgPrint("APPEX: STAGE0 pre-check GuestRIP=0x%llX GuestRSP=0x%llX\n",
+        DbgPrint("APPEX: STAGE0_CPUID pre-check GuestRIP=0x%llX GuestRSP=0x%llX\n",
                  guestRip, guestRsp);
-        DbgPrint("APPEX: STAGE0 pre-check HOST_RSP_requested=0x%llX HOST_RSP_readback=0x%llX\n",
+        DbgPrint("APPEX: STAGE0_CPUID pre-check HOST_RSP_requested=0x%llX HOST_RSP_readback=0x%llX\n",
                  hostStackEnd, hostRspDbg);
-        DbgPrint("APPEX: STAGE0 pre-check HOST_RSP_alignment=0x%llX\n",
+        DbgPrint("APPEX: STAGE0_CPUID pre-check HOST_RSP_alignment=0x%llX\n",
                  hostStackEnd & 0xFULL);
-        DbgPrint("APPEX: STAGE0 pre-check HOST_RIP_requested=0x%llX HOST_RIP_readback=0x%llX "
+        DbgPrint("APPEX: STAGE0_CPUID pre-check HOST_RIP_requested=0x%llX HOST_RIP_readback=0x%llX "
                  "Stage0Stub=0x%llX SafeEnterAsm=0x%llX\n",
                  (UINT64)AppexVmexitStage0StubAsm, hostRipDbg,
                  (UINT64)AppexVmexitStage0StubAsm, (UINT64)AppexVmlaunchSafeEnterAsm);
-        DbgPrint("APPEX: STAGE0 pre-enter g_VmlaunchOrigRsp=0x%llX g_VmlaunchContRip=0x%llX\n",
+        DbgPrint("APPEX: STAGE0_CPUID pre-enter g_VmlaunchOrigRsp=0x%llX g_VmlaunchContRip=0x%llX\n",
                  g_VmlaunchOrigRsp, g_VmlaunchContRip);
     }
 
     // Validate VMCS entry state before VMLAUNCH (DbgPrint only, never modifies)
     (void)AppexValidateVmcsEntryState(DevExt, targetProc);
+    if (!AppexValidatePauseGuestRequiresExiting(DevExt, targetProc, Result, "STAGE0_CPUID")) {
+        return;
+    }
 
     // Execute VMLAUNCH via same ASM trampoline
     // On VMEXIT: Stage0 stub writes marker, does VMXOFF, jumps back
     st = AppexVmlaunchSafeEnterAsm();
-    DbgPrint("APPEX: STAGE0 returned status=%u g_VmlaunchOrigRsp=0x%llX g_VmlaunchContRip=0x%llX\n",
+    DbgPrint("APPEX: STAGE0_CPUID returned status=%u g_VmlaunchOrigRsp=0x%llX g_VmlaunchContRip=0x%llX\n",
              st, g_VmlaunchOrigRsp, g_VmlaunchContRip);
 
     // Read Stage0 globals after return
@@ -1972,7 +2036,7 @@ static NTSTATUS AppexVmLaunchSafeTest(APPEX_DEVICE_EXTENSION* DevExt,
 }
 
 // ============================================================
-// AppexVmLaunchStage0Test — Fase 4.5G: freeze diagnostic.
+// AppexVmLaunchStage0Test - Fase 4.5G: Stage0 CPUID smoke test.
 // Uses AppexVmexitStage0StubAsm (no C call, no VMREAD inside VMEXIT).
 // Runs exactly once. After execution, service must be stopped.
 // ============================================================
@@ -1996,7 +2060,7 @@ static NTSTATUS AppexVmLaunchStage0Test(APPEX_DEVICE_EXTENSION* DevExt,
     if (targetProc >= APPEX_MAX_PROCESSORS) {
         KeReleaseSpinLock(&DevExt->VmxLock, oldIrql);
         Result->DriverStatus = STATUS_DEVICE_NOT_READY;
-        DbgPrint("APPEX: STAGE0 — no VMX processor found\n");
+        DbgPrint("APPEX: STAGE0_CPUID - no VMX processor found\n");
         return STATUS_SUCCESS;
     }
 
@@ -2004,7 +2068,7 @@ static NTSTATUS AppexVmLaunchStage0Test(APPEX_DEVICE_EXTENSION* DevExt,
     if (DevExt->VmxState[targetProc].Stage0Executed) {
         KeReleaseSpinLock(&DevExt->VmxLock, oldIrql);
         Result->DriverStatus = STATUS_ALREADY_COMMITTED;
-        DbgPrint("APPEX: STAGE0 — already executed, blocked\n");
+        DbgPrint("APPEX: STAGE0_CPUID - already executed, blocked\n");
         return STATUS_SUCCESS;
     }
 
@@ -2019,7 +2083,7 @@ static NTSTATUS AppexVmLaunchStage0Test(APPEX_DEVICE_EXTENSION* DevExt,
         if (!foundHostStack || !foundGuestCode || !foundGuestStack) {
             KeReleaseSpinLock(&DevExt->VmxLock, oldIrql);
             Result->DriverStatus = STATUS_DEVICE_NOT_READY;
-            DbgPrint("APPEX: STAGE0 — missing allocation host=%u code=%u stack=%u\n",
+            DbgPrint("APPEX: STAGE0_CPUID - missing allocation host=%u code=%u stack=%u\n",
                      foundHostStack ? 1 : 0, foundGuestCode ? 1 : 0, foundGuestStack ? 1 : 0);
             return STATUS_SUCCESS;
         }
@@ -2060,7 +2124,7 @@ static NTSTATUS AppexVmLaunchStage0Test(APPEX_DEVICE_EXTENSION* DevExt,
 
     Result->DriverStatus = STATUS_SUCCESS;
 
-    DbgPrint("APPEX: STAGE0 VmlaunchStatus=%llu DidVmlaunchEnter=%u "
+    DbgPrint("APPEX: STAGE0_CPUID VmlaunchStatus=%llu DidVmlaunchEnter=%u "
              "g_SafeStageMarker=0x%llX g_SafeStageVmxoffStatus=0x%llX\n",
              Result->VmlaunchStatus, Result->DidVmlaunchEnter,
              g_SafeStageMarker, g_SafeStageVmxoffStatus);
@@ -2561,9 +2625,9 @@ static NTSTATUS AppexGetRealState(APPEX_DEVICE_EXTENSION* DevExt,
 }
 
 // ============================================================
-// AppexAllocGuestRegions — Fase 4.5D: allocate guest HLT code
+// AppexAllocGuestRegions - Fase 4.5D: allocate guest CPUID code
 // (1 page) and guest stack (2 pages) in non-paged pool.
-// Writes HLT (0xF4) as guest code.
+// Writes CPUID (0F A2) as the Stage0 smoke-test VMEXIT trigger.
 // ============================================================
 
 static NTSTATUS AppexAllocGuestRegions(APPEX_DEVICE_EXTENSION* DevExt,
@@ -2595,9 +2659,10 @@ static NTSTATUS AppexAllocGuestRegions(APPEX_DEVICE_EXTENSION* DevExt,
         Output->Status = STATUS_INSUFFICIENT_RESOURCES;
         return STATUS_SUCCESS;
     }
-    // PAUSE instruction (0xF3 0x90) — supported on CPUs without HLT_EXITING
-    *(volatile UCHAR*)codeAlloc = 0xF3;
-    *((volatile UCHAR*)codeAlloc + 1) = 0x90;
+    // CPUID instruction (0F A2) - expected to VMEXIT before any fallback.
+    RtlZeroMemory(codeAlloc, APPEX_GUEST_CODE_SIZE);
+    *(volatile UCHAR*)codeAlloc = 0x0F;
+    *((volatile UCHAR*)codeAlloc + 1) = 0xA2;
     DevExt->VmxState[procNum].GuestCodeAllocation = codeAlloc;
 
     // Allocate guest stack
@@ -2618,8 +2683,12 @@ static NTSTATUS AppexAllocGuestRegions(APPEX_DEVICE_EXTENSION* DevExt,
     Output->StackSize = APPEX_GUEST_STACK_SIZE;
     Output->Status = STATUS_SUCCESS;
 
-    DbgPrint("APPEX: ALLOC_GUEST_REGIONS Proc %lu, code=%p stack=%p\n",
-             procNum, codeAlloc, stackAlloc);
+    DbgPrint("APPEX: ALLOC_GUEST_REGIONS Proc %lu, code=%p bytes=%02X %02X (CPUID) stack=%p\n",
+             procNum,
+             codeAlloc,
+             *(volatile UCHAR*)codeAlloc,
+             *((volatile UCHAR*)codeAlloc + 1),
+             stackAlloc);
     return STATUS_SUCCESS;
 }
 
