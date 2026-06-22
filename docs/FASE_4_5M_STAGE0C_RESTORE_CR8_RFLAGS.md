@@ -112,6 +112,22 @@ vmlaunch
 
 `AppexVmexitStage0CRestoreStateStubAsm` nao faz VMREAD, nao chama C, nao faz DbgPrint e nao faz VMRESUME.
 
+Atualizacao final antes de runtime:
+
+```text
+Foi adicionado CLD no fim do stub Stage0C, depois da restauracao/leitura de
+RFLAGS e antes de restaurar RSP + jmp para o trampoline.
+```
+
+Motivo:
+
+```text
+O BSOD anterior caiu em nt!memcpy durante IofCompleteRequest. Antes de retornar
+para codigo C/Windows, o Direction Flag precisa estar limpo. Mesmo que RFLAGS
+seja restaurado, o stub agora executa CLD explicitamente para garantir DF=0
+antes de qualquer codigo compiler-generated ou IO manager executar.
+```
+
 Resumo:
 
 ```asm
@@ -153,6 +169,8 @@ AppexVmexitStage0CRestoreStateStubAsm PROC
     pushfq
     pop rax
     mov QWORD PTR [g_VmlaunchRflagsAfterRestore], rax
+
+    cld
 
     mov rsp, QWORD PTR [g_VmlaunchOrigRsp]
     jmp QWORD PTR [g_VmlaunchContRip]
@@ -234,10 +252,29 @@ Thumbprint: 58936F9FB35A1D605B8E108628DEC0D22FC13761
 signtool verify /pa /v: OK
 Deploy: C:\APPEXTest\appexhyper.sys
 Tamanho implantado: 69000 bytes
-SHA256 final implantado: E31F0812ED38F4864FDC1B0E8400FB2F0B12EBC6EB51144767AA59E7553C9B11
+SHA256 final implantado: B8CA90391E42D7A3E9E242EEA62B9B402BC17FD853A698AA60E3725B33A8BCAE
 APPEXHyper status final: STOPPED
 Start type: DEMAND_START
 Binary path: \??\C:\APPEXTest\appexhyper.sys
 Runtime Stage0/Stage0A/Stage0B/Stage0C/SAFE/Test17/Stage1: NAO EXECUTADO
 VMLAUNCH/VMRESUME nesta fase: NAO EXECUTADO
+```
+
+## Auditoria final pre-runtime
+
+```text
+CR8 salvo imediatamente antes de vmlaunch: OK
+RFLAGS salvo imediatamente antes de vmlaunch: OK
+Stage0C executa VMXOFF no stub: OK
+Stage0C limpa CR4.VMXE no stub: OK
+Stage0C restaura CR8 no stub: OK
+Stage0C restaura RFLAGS no stub: OK
+Stage0C executa CLD antes de retornar ao C: OK
+Stage0C restaura RSP e salta para trampoline: OK
+C pos-retorno Stage0C nao executa VMXOFF novamente: OK
+C pos-retorno Stage0C nao limpa CR4.VMXE novamente: OK
+C valida/corrige CR8 antes de completar IOCTL: OK
+Stage0A bloqueado com STATUS_NOT_SUPPORTED: OK
+Stage0B bloqueado com STATUS_NOT_SUPPORTED: OK
+Runtime nesta fase: NAO EXECUTADO
 ```

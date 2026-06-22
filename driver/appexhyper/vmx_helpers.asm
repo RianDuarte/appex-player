@@ -447,6 +447,9 @@ AppexVmexitStage0CRestoreStateStubAsm PROC
     mov rcx, 0B000000Dh
     mov QWORD PTR [g_Stage0Breadcrumb], rcx
 
+    ; Windows x64 expects DF=0 before returning to compiler-generated C code.
+    cld
+
     mov rcx, 0B0000007h
     mov QWORD PTR [g_Stage0Breadcrumb], rcx
 
