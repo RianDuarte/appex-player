@@ -74,6 +74,7 @@ static const char* IoctlName(DWORD code) {
     case IOCTL_APPEX_VMXON_SMOKE_TEST_NO_LAUNCH: return "VMXON_SMOKE_SMALL_ONLY";
     case IOCTL_APPEX_VMCS_SMOKE_TEST_NO_LAUNCH: return "VMCS_SMOKE_SMALL_ONLY";
     case IOCTL_APPEX_FULL_VMCS_SETUP_SMOKE_NO_LAUNCH: return "FULL_VMCS_SETUP_SMALL_ONLY";
+    case IOCTL_APPEX_FINAL_PRELAUNCH_VMCS_EPT_NO_LAUNCH: return "FINAL_PRELAUNCH_SMALL_ONLY";
     case IOCTL_APPEX_INVALID_NO_LAUNCH: return "INVALID_IOCTL";
     default: return "UNKNOWN";
     }
@@ -210,6 +211,11 @@ int main() {
     pass = ExpectControlledFailure(driver, IOCTL_APPEX_FULL_VMCS_SETUP_SMOKE_NO_LAUNCH,
                                     tiny, sizeof(tiny)) && pass;
     pass = ExpectControlledFailure(driver, IOCTL_APPEX_FULL_VMCS_SETUP_SMOKE_NO_LAUNCH,
+                                    dummy, 0) && pass;
+    // IOCTL_APPEX_FINAL_PRELAUNCH_VMCS_EPT_NO_LAUNCH: only buffer failure tests to avoid VMXON/prelaunch in audit.
+    pass = ExpectControlledFailure(driver, IOCTL_APPEX_FINAL_PRELAUNCH_VMCS_EPT_NO_LAUNCH,
+                                    tiny, sizeof(tiny)) && pass;
+    pass = ExpectControlledFailure(driver, IOCTL_APPEX_FINAL_PRELAUNCH_VMCS_EPT_NO_LAUNCH,
                                     dummy, 0) && pass;
     pass = ExpectControlledFailure(driver, IOCTL_APPEX_INVALID_NO_LAUNCH,
                                    tiny, sizeof(tiny)) && pass;

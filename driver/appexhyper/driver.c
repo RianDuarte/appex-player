@@ -17,6 +17,7 @@
 #include "inc/appex_vmcs_smoke.h"
 #include "inc/appex_full_vmcs_smoke.h"
 #include "inc/appex_eptp_invept_smoke.h"
+#include "inc/appex_final_prelaunch_vmcs_ept.h"
 
 
 DRIVER_INITIALIZE DriverEntry;
@@ -256,6 +257,8 @@ static NTSTATUS AppexFullVmcsSetupSmokeNoLaunchWrapper(APPEX_DEVICE_EXTENSION* D
                                                         PAPPEX_FULL_VMCS_SETUP_SMOKE_RESULT Result);
 static NTSTATUS AppexEptpInveptSmokeNoLaunchWrapper(APPEX_DEVICE_EXTENSION* DevExt,
                                                      PAPPEX_EPTP_INVEPT_SMOKE_RESULT Result);
+static NTSTATUS AppexFinalPrelaunchVmcsEptNoLaunchWrapper(APPEX_DEVICE_EXTENSION* DevExt,
+                                                           PAPPEX_FINAL_PRELAUNCH_VMCS_EPT_RESULT Result);
 static VOID     AppexSyncVcpuCoreFromLegacy(APPEX_DEVICE_EXTENSION* DevExt);
 
 NTSTATUS DriverEntry(PDRIVER_OBJECT DriverObject, PUNICODE_STRING RegistryPath)
@@ -1409,6 +1412,41 @@ static NTSTATUS AppexEptpInveptSmokeNoLaunchWrapper(
     // If VmInstructionError is non-zero, set the VMERROR failure bit
     if (Result->VmInstructionError != 0) {
         Result->FailureMask |= APPEX_EPTP_INVEPT_SMOKE_FAIL_VMERROR;
+    }
+
+    return status;
+}
+
+static NTSTATUS AppexFinalPrelaunchVmcsEptNoLaunchWrapper(
+    APPEX_DEVICE_EXTENSION* DevExt,
+    PAPPEX_FINAL_PRELAUNCH_VMCS_EPT_RESULT Result)
+{
+    NTSTATUS status;
+
+    if (!DevExt || !Result) return STATUS_INVALID_PARAMETER;
+
+    {
+        APPEX_VCPU_QUERY_STATE vcpuBefore;
+        RtlZeroMemory(&vcpuBefore, sizeof(vcpuBefore));
+        AppexQueryVcpuStateNoLaunch(DevExt, &vcpuBefore);
+    }
+
+    status = AppexFinalPrelaunchVmcsEptNoLaunch(Result);
+
+    {
+        APPEX_VCPU_QUERY_STATE vcpuAfter;
+        RtlZeroMemory(&vcpuAfter, sizeof(vcpuAfter));
+        AppexQueryVcpuStateNoLaunch(DevExt, &vcpuAfter);
+        if (vcpuAfter.AnyVmxOn) {
+            Result->FailureMask |= APPEX_PRELAUNCH_FAIL_RESIDUAL_VMXON;
+        }
+        if (vcpuAfter.AnyLaunched) {
+            Result->FailureMask |= APPEX_PRELAUNCH_FAIL_RESIDUAL_LAUNCHED;
+        }
+    }
+
+    if (Result->VmInstructionError != 0) {
+        Result->FailureMask |= APPEX_PRELAUNCH_FAIL_VMERROR;
     }
 
     return status;
@@ -5369,6 +5407,22 @@ NTSTATUS AppexDeviceControl(PDEVICE_OBJECT DeviceObject, PIRP Irp)
             status = AppexEptpInveptSmokeNoLaunchWrapper(devExt,
                 (PAPPEX_EPTP_INVEPT_SMOKE_RESULT)outputBuffer);
             bytesReturned = sizeof(APPEX_EPTP_INVEPT_SMOKE_RESULT);
+            break;
+        }
+
+        case IOCTL_APPEX_FINAL_PRELAUNCH_VMCS_EPT_NO_LAUNCH:
+        {
+            status = AppexGetBufferedOutput(Irp,
+                                            irpSp,
+                                            sizeof(APPEX_FINAL_PRELAUNCH_VMCS_EPT_RESULT),
+                                            &outputBuffer);
+            if (!NT_SUCCESS(status)) {
+                break;
+            }
+            RtlZeroMemory(outputBuffer, sizeof(APPEX_FINAL_PRELAUNCH_VMCS_EPT_RESULT));
+            status = AppexFinalPrelaunchVmcsEptNoLaunchWrapper(devExt,
+                (PAPPEX_FINAL_PRELAUNCH_VMCS_EPT_RESULT)outputBuffer);
+            bytesReturned = sizeof(APPEX_FINAL_PRELAUNCH_VMCS_EPT_RESULT);
             break;
         }
 
