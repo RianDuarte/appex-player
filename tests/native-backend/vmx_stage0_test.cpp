@@ -35,6 +35,10 @@ typedef LONG NTSTATUS;
 #define BC_STAGE0_AFTER_TRAMPOLINE   0xB0000008ULL
 #define BC_STAGE0_RETURN_TO_C        0xB0000009ULL
 #define BC_STAGE0_VMXOFF_SKIPPED     0xB000000AULL
+#define BC_STAGE0_CR8_SAVED          0xB000000BULL
+#define BC_STAGE0_CR8_RESTORED       0xB000000CULL
+#define BC_STAGE0_RFLAGS_RESTORED    0xB000000DULL
+#define BC_STAGE0_SAFE_TO_COMPLETE_IRP 0xB000000EULL
 #define BC_STAGE0_FAIL_BEFORE_ENTRY  0xB00000F1ULL
 
 typedef struct _APPEX_VMCS_CONTROLS {
@@ -138,6 +142,14 @@ typedef struct _APPEX_VMLAUNCH_RESULT {
     UINT64  VmxoffStatus;
     UINT32  Reserved;
     APPEX_STAGE0_BREADCRUMBS Stage0Breadcrumbs;
+    UINT64  SavedCr8;
+    UINT64  Cr8BeforeReturn;
+    UINT64  Cr8AfterRestore;
+    UINT64  CurrentCr8InC;
+    UINT64  SavedRflags;
+    UINT64  RflagsBeforeRestore;
+    UINT64  RflagsAfterRestore;
+    UINT64  Cr8GuardFixed;
 } APPEX_VMLAUNCH_RESULT;
 
 static const char* BreadcrumbName(UINT64 value) {
@@ -152,6 +164,10 @@ static const char* BreadcrumbName(UINT64 value) {
     case BC_STAGE0_AFTER_TRAMPOLINE: return "BC_STAGE0_AFTER_TRAMPOLINE";
     case BC_STAGE0_RETURN_TO_C: return "BC_STAGE0_RETURN_TO_C";
     case BC_STAGE0_VMXOFF_SKIPPED: return "BC_STAGE0_VMXOFF_SKIPPED";
+    case BC_STAGE0_CR8_SAVED: return "BC_STAGE0_CR8_SAVED";
+    case BC_STAGE0_CR8_RESTORED: return "BC_STAGE0_CR8_RESTORED";
+    case BC_STAGE0_RFLAGS_RESTORED: return "BC_STAGE0_RFLAGS_RESTORED";
+    case BC_STAGE0_SAFE_TO_COMPLETE_IRP: return "BC_STAGE0_SAFE_TO_COMPLETE_IRP";
     case BC_STAGE0_FAIL_BEFORE_ENTRY: return "BC_STAGE0_FAIL_BEFORE_ENTRY";
     default: return "UNKNOWN";
     }
