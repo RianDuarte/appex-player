@@ -1143,8 +1143,7 @@ __declspec(noinline) VOID AppexVmexitSafeCapture(VOID)
         st->SafeGuestRflags = guestRflags;
     }
 
-    __vmx_off();
-    vmxoffStatus = 0;
+    vmxoffStatus = AppexAsmVmxOffStatus();
     __writecr4(__readcr4() & ~CR4_VMXE);
 
     if (devExt && cpu < APPEX_MAX_PROCESSORS) {
@@ -1503,6 +1502,13 @@ __declspec(noinline) static VOID AppexVmLaunchSafeHelper(
         }
     }
     hostStackEnd = ((UINT64)hostStack + APPEX_HOST_STACK_SIZE) & ~(UINT64)0xFULL;
+    if (!hostStack || ((hostStackEnd & 0xFULL) != 0)) {
+        Result->DriverStatus = STATUS_DATATYPE_MISALIGNMENT;
+        Result->VmlaunchStatus = 1;
+        DbgPrint("APPEX: SAFE_VMLAUNCH abort HOST_RSP_requested=0x%llX HOST_RSP_alignment=0x%llX hostStack=%p\n",
+                 hostStackEnd, hostStackEnd & 0xFULL, hostStack);
+        return;
+    }
 
     g_VmlaunchResultPtr = Result;
     g_VmlaunchOrigRsp = 0;
@@ -1527,10 +1533,14 @@ __declspec(noinline) static VOID AppexVmLaunchSafeHelper(
                  guestRip, guestRsp);
         DbgPrint("APPEX: SAFE_VMLAUNCH pre-check HOST_RSP_requested=0x%llX HOST_RSP_readback=0x%llX\n",
                  hostStackEnd, hostRspDbg);
+        DbgPrint("APPEX: SAFE_VMLAUNCH pre-check HOST_RSP_alignment=0x%llX\n",
+                 hostStackEnd & 0xFULL);
         DbgPrint("APPEX: SAFE_VMLAUNCH pre-check HOST_RIP_requested=0x%llX HOST_RIP_readback=0x%llX "
                  "SafeStub=0x%llX SafeEnterAsm=0x%llX\n",
                  (UINT64)AppexVmexitSafeStubAsm, hostRipDbg,
                  (UINT64)AppexVmexitSafeStubAsm, (UINT64)AppexVmlaunchSafeEnterAsm);
+        DbgPrint("APPEX: SAFE_VMLAUNCH pre-enter g_VmlaunchOrigRsp=0x%llX g_VmlaunchContRip=0x%llX\n",
+                 g_VmlaunchOrigRsp, g_VmlaunchContRip);
     }
 
     (void)AppexValidateVmcsEntryState(DevExt, targetProc);
@@ -1548,8 +1558,7 @@ __declspec(noinline) static VOID AppexVmLaunchSafeHelper(
         Result->DidVmlaunchEnter = 0;
         Result->SafeExitSeen = 0;
 
-        __vmx_off();
-        vmxoffStatus = 0;
+        vmxoffStatus = AppexAsmVmxOffStatus();
         __writecr4(__readcr4() & ~CR4_VMXE);
         Result->VmxoffStatus = vmxoffStatus;
         DevExt->VmxState[targetProc].SafeVmxoffStatus = vmxoffStatus;

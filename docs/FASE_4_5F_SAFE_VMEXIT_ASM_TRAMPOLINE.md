@@ -48,6 +48,24 @@ Fluxo novo:
 11. `AppexVmexitSafeStubAsm` restaura `rsp` para `g_VmlaunchOrigRsp` e pula para a label ASM interna.
 12. A label ASM executa o epilogo do wrapper e retorna para C normalmente.
 
+## Ajustes pre-runtime adicionais
+
+Antes de qualquer runtime SAFE, foram aplicados tres endurecimentos pequenos:
+
+1. Validacao de alinhamento de `HOST_RSP`:
+   - O helper SAFE valida `(hostStackEnd & 0xF) == 0`.
+   - Se falhar, aborta antes de VM entry.
+   - Logs adicionados: `HOST_RSP_requested`, `HOST_RSP_readback`, `HOST_RSP_alignment`, `HOST_RIP_requested`, `HOST_RIP_readback`, endereco de `AppexVmexitSafeStubAsm`, `g_VmlaunchOrigRsp` e `g_VmlaunchContRip`.
+
+2. Status real de `VMXOFF`:
+   - Foi criado `AppexAsmVmxOffStatus()` em ASM.
+   - O SAFE capture e o caminho de VMfail antes de entrar no guest usam esse helper.
+   - `SafeVmxoffStatus` recebe o status retornado pelo helper.
+
+3. Garantia contra segundo `VMXOFF`:
+   - Quando `AppexVmlaunchSafeEnterAsm()` retorna `0` pelo caminho pos-VMEXIT, o helper C nao executa VMXOFF novamente.
+   - VMXOFF fica restrito ao capture pos-VMEXIT ou ao caminho de VMfail antes da entrada no guest.
+
 ## Status do servico APPEXHyper
 
 Confirmado `STOPPED` apos o patch.
@@ -68,7 +86,7 @@ Nao foi executado:
 
 Hash SHA256 do driver implantado:
 
-`C835E6B0AA91DECDE021A9C21C8CE7994836E53BDC7A47B156B0986BA0C6EF0F`
+`16A00054CEDB00C1F24EFF77849BC7C0F304AC977E3ECA1DA8A99F91829EBE91`
 
 Assinatura:
 

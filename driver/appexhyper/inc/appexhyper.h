@@ -326,6 +326,7 @@ void AppexAsmReadLdtr(PUSHORT Selector);
 void AppexVmexitStubAsm(void);  // HOST_RIP target for VMEXIT
 void AppexVmexitSafeStubAsm(void);  // safe diagnostic HOST_RIP target
 UCHAR AppexVmlaunchSafeEnterAsm(void);  // safe ASM VMLAUNCH trampoline
+UCHAR AppexAsmVmxOffStatus(void);
 // VMLAUNCH handler (chamado pelo ASM stub apos VMEXIT)
 void AppexVmExitHandler(PAPPEX_VMLAUNCH_RESULT Result);
 void AppexVmexitSafeCapture(void);

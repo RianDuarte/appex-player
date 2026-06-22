@@ -170,6 +170,25 @@ AppexVmlaunchSafeReturn:
 AppexVmlaunchSafeEnterAsm ENDP
 
 ;==============================================================================
+; UCHAR AppexAsmVmxOffStatus(void)
+;
+; Executes VMXOFF and returns VMX instruction status using the same compact
+; convention used by AppexVmlaunchSafeEnterAsm:
+;   0 = success
+;   1 = VMfailValid
+;   2 = VMfailInvalid
+;==============================================================================
+AppexAsmVmxOffStatus PROC
+    vmxoff
+    setz al
+    setc dl
+    movzx eax, al
+    shl dl, 1
+    or al, dl
+    ret
+AppexAsmVmxOffStatus ENDP
+
+;==============================================================================
 ; AppexVmexitSafeStubAsm — safe diagnostic HOST_RIP target after first VMEXIT
 ;
 ; On entry: RSP = HOST_RSP (dedicated nonpaged host stack).
