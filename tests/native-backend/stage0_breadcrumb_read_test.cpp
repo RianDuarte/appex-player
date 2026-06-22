@@ -30,6 +30,8 @@ static const char* BreadcrumbName(UINT64 value) {
         return "BC_STAGE0_AFTER_TRAMPOLINE";
     case BC_STAGE0_RETURN_TO_C:
         return "BC_STAGE0_RETURN_TO_C";
+    case BC_STAGE0_VMXOFF_SKIPPED:
+        return "BC_STAGE0_VMXOFF_SKIPPED";
     case BC_STAGE0_FAIL_BEFORE_ENTRY:
         return "BC_STAGE0_FAIL_BEFORE_ENTRY";
     default:
