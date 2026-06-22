@@ -161,3 +161,80 @@ VMLAUNCH/VMRESUME: NAO EXECUTADO
 ## Status da fase
 
 Nenhum runtime destrutivo foi executado nesta fase. O driver foi buildado, assinado, implantado e deixado com `APPEXHyper` parado. A proxima execucao autorizada deve usar somente `guest_code_exec_audit_test.exe` se a intencao for auditar o IOCTL novo sem entrar no guest.
+
+## Resultado da auditoria runtime
+
+Execucao autorizada em 2026-06-22:
+
+```text
+Teste executado: build\native-backend\guest_code_exec_audit_test.exe
+Log salvo em: logs\guest_code_exec_audit_20260622_024700.log
+Exit code: 0
+IOCTL returned: TRUE
+DriverStatus: 0x00000000
+GetLastError: 0
+Bytes returned: 184
+TargetProcessor: 4
+Resultado: PASS
+```
+
+Valores criticos retornados:
+
+```text
+GuestCodeSource: DRIVER_TEXT (2)
+PreviousSource: POOL_NX (1)
+GuestCodeVA: 0xFFFFF8068278A2B0
+GuestCodePA: 0x000000033481F2B0
+GuestCodeSize: 0x10
+GuestCodeAlignment: 0x0
+GuestCodeBytes: 0x01010FFEEBF4A20F
+Primeiros bytes: 0F A2 F4
+DriverTextStubVA: 0xFFFFF8068278A2B0
+DriverTextStubPA: 0x000000033481F2B0
+DriverImageBase: 0xFFFFF80682780000
+DriverImageSize: 0x15000
+ExceptionBitmap: 0x67D7B
+```
+
+PASS/FAIL por campo:
+
+```text
+IOCTL retorna sucesso: PASS
+Guest code source = driver .text: PASS
+Primeiros bytes = 0F A2 F4: PASS
+VA dentro da imagem do driver: PASS
+PA traduzido valido: PASS
+Guest code nao e pool NX: PASS
+Executavel com Host CR3: PASS
+Exception bitmap contem #PF vector 14: PASS
+Nenhum VMLAUNCH/VMRESUME executado: PASS
+Servico parou normalmente: PASS
+```
+
+Estado final do servico:
+
+```text
+APPEXHyper: STOPPED
+Start type: DEMAND_START
+Binary path: \??\C:\APPEXTest\appexhyper.sys
+```
+
+Confirmacao operacional:
+
+```text
+Stage0: NAO EXECUTADO
+SAFE antigo: NAO EXECUTADO
+Test 17 antigo: NAO EXECUTADO
+Stage1: NAO EXECUTADO
+VMLAUNCH: NAO EXECUTADO
+VMRESUME: NAO EXECUTADO
+```
+
+Proximo passo recomendado:
+
+```text
+Preparar a proxima execucao Stage0 CPUID usando GuestRIP em AppexGuestCpuidCodeAsm (.text),
+mantendo ExceptionBitmap com #PF e preservando o criterio de uma unica execucao autorizada.
+Antes disso, revisar se o handler de VMEXIT Stage0 ainda consegue retornar sem depender de
+VMREAD no proprio Stage0.
+```
