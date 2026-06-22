@@ -5,6 +5,8 @@ EXTERN AppexVmExitHandler:PROC
 EXTERN AppexVmexitSafeCapture:PROC
 EXTERN g_SafeStageMarker:QWORD
 EXTERN g_SafeStageVmxoffStatus:QWORD
+EXTERN g_Stage0Breadcrumb:QWORD
+EXTERN g_Stage0VmxoffStatus:QWORD
 
 .CODE
 
@@ -168,6 +170,8 @@ AppexVmlaunchSafeEnterAsm PROC
     jmp AppexVmlaunchSafeReturn
 
 AppexVmlaunchSafeAfterVmexit:
+    mov rax, 0B0000008h
+    mov QWORD PTR [g_Stage0Breadcrumb], rax
     xor eax, eax
 
 AppexVmlaunchSafeReturn:
@@ -268,6 +272,10 @@ AppexVmexitSafeStubAsm ENDP
 ; Does NOT save/restore GPRs (no call, no stack use).
 ;==============================================================================
 AppexVmexitStage0StubAsm PROC
+    ; Breadcrumb first: CPU reached HOST_RIP after VMEXIT.
+    mov rax, 0B0000006h
+    mov QWORD PTR [g_Stage0Breadcrumb], rax
+
     ; Step 1: Write marker to global nonpaged memory
     mov rax, 0E1000001h
     mov QWORD PTR [g_SafeStageMarker], rax
@@ -283,6 +291,9 @@ AppexVmexitStage0StubAsm PROC
 
     ; Step 3: Store VMXOFF status to global
     mov QWORD PTR [g_SafeStageVmxoffStatus], rax
+    mov QWORD PTR [g_Stage0VmxoffStatus], rax
+    mov rcx, 0B0000007h
+    mov QWORD PTR [g_Stage0Breadcrumb], rcx
 
     ; Step 4: Restore original RSP
     mov rsp, QWORD PTR [g_VmlaunchOrigRsp]

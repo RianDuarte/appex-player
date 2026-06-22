@@ -51,6 +51,8 @@ extern "C" {
 #define IOCTL_APPEX_HOST_STATE_AUDIT_NO_LAUNCH CTL_CODE(FILE_DEVICE_UNKNOWN, 0x82C, METHOD_BUFFERED, FILE_ANY_ACCESS)
 // Fase 4.5I: guest code executable-source audit. No VMLAUNCH, no VMRESUME.
 #define IOCTL_APPEX_GUEST_CODE_EXEC_AUDIT_NO_LAUNCH CTL_CODE(FILE_DEVICE_UNKNOWN, 0x82D, METHOD_BUFFERED, FILE_ANY_ACCESS)
+// Fase 4.5J: read Stage0 breadcrumbs only. No VMXON, no VMLAUNCH, no VMRESUME.
+#define IOCTL_APPEX_STAGE0_READ_BREADCRUMBS CTL_CODE(FILE_DEVICE_UNKNOWN, 0x82E, METHOD_BUFFERED, FILE_ANY_ACCESS)
 #define IOCTL_APPEX_FREE_GUEST_REGIONS    CTL_CODE(FILE_DEVICE_UNKNOWN, 0x826, METHOD_BUFFERED, FILE_ANY_ACCESS)
 #define IOCTL_APPEX_GET_GUEST_REGIONS     CTL_CODE(FILE_DEVICE_UNKNOWN, 0x827, METHOD_BUFFERED, FILE_ANY_ACCESS)
 
@@ -404,6 +406,30 @@ typedef struct _APPEX_GUEST_CODE_EXEC_AUDIT {
 } APPEX_GUEST_CODE_EXEC_AUDIT;
 typedef APPEX_GUEST_CODE_EXEC_AUDIT *PAPPEX_GUEST_CODE_EXEC_AUDIT;
 
+// Fase 4.5J: persistent Stage0 breadcrumbs.
+#define BC_STAGE0_BEGIN              0xB0000001ULL
+#define BC_STAGE0_VMCS_READY         0xB0000002ULL
+#define BC_STAGE0_HOST_READY         0xB0000003ULL
+#define BC_STAGE0_GUEST_READY        0xB0000004ULL
+#define BC_STAGE0_BEFORE_VMLAUNCH    0xB0000005ULL
+#define BC_STAGE0_AFTER_VMEXIT_STUB  0xB0000006ULL
+#define BC_STAGE0_AFTER_VMXOFF       0xB0000007ULL
+#define BC_STAGE0_AFTER_TRAMPOLINE   0xB0000008ULL
+#define BC_STAGE0_RETURN_TO_C        0xB0000009ULL
+#define BC_STAGE0_FAIL_BEFORE_ENTRY  0xB00000F1ULL
+
+typedef struct _APPEX_STAGE0_BREADCRUMBS {
+    UINT64 Breadcrumb;
+    UINT64 LastCpu;
+    UINT64 LaunchStatus;
+    UINT64 VmxoffStatus;
+    UINT64 HostRip;
+    UINT64 HostRsp;
+    UINT64 GuestRip;
+    UINT64 GuestRsp;
+} APPEX_STAGE0_BREADCRUMBS;
+typedef APPEX_STAGE0_BREADCRUMBS *PAPPEX_STAGE0_BREADCRUMBS;
+
 // Fase 4.5E.1: Diagnostico de controles VMCS
 #define APPEX_DUMP_CONTROL_COUNT 5
 
@@ -450,6 +476,7 @@ typedef struct _APPEX_VMLAUNCH_RESULT {
     UINT64  SafeGuestRsp;
     UINT64  VmxoffStatus;
     UINT32  Reserved;
+    APPEX_STAGE0_BREADCRUMBS Stage0Breadcrumbs;
 } APPEX_VMLAUNCH_RESULT;
 typedef APPEX_VMLAUNCH_RESULT *PAPPEX_VMLAUNCH_RESULT;
 
@@ -511,6 +538,14 @@ void AppexVmexitSafeCapture(void);
 // Globals exported to ASM (Stage0)
 extern UINT64 g_SafeStageMarker;
 extern UINT64 g_SafeStageVmxoffStatus;
+extern volatile UINT64 g_Stage0Breadcrumb;
+extern volatile UINT64 g_Stage0LastCpu;
+extern volatile UINT64 g_Stage0LaunchStatus;
+extern volatile UINT64 g_Stage0VmxoffStatus;
+extern volatile UINT64 g_Stage0HostRip;
+extern volatile UINT64 g_Stage0HostRsp;
+extern volatile UINT64 g_Stage0GuestRip;
+extern volatile UINT64 g_Stage0GuestRsp;
 
 #ifdef __cplusplus
 }

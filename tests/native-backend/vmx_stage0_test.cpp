@@ -23,6 +23,18 @@ typedef LONG NTSTATUS;
 #define IOCTL_APPEX_VMCS_DUMP_CONTROLS CTL_CODE(FILE_DEVICE_UNKNOWN, 0x829, METHOD_BUFFERED, FILE_ANY_ACCESS)
 #define IOCTL_APPEX_VMLAUNCH_TEST_SAFE CTL_CODE(FILE_DEVICE_UNKNOWN, 0x82A, METHOD_BUFFERED, FILE_ANY_ACCESS)
 #define IOCTL_APPEX_VMLAUNCH_TEST_STAGE0 CTL_CODE(FILE_DEVICE_UNKNOWN, 0x82B, METHOD_BUFFERED, FILE_ANY_ACCESS)
+#define IOCTL_APPEX_STAGE0_READ_BREADCRUMBS CTL_CODE(FILE_DEVICE_UNKNOWN, 0x82E, METHOD_BUFFERED, FILE_ANY_ACCESS)
+
+#define BC_STAGE0_BEGIN              0xB0000001ULL
+#define BC_STAGE0_VMCS_READY         0xB0000002ULL
+#define BC_STAGE0_HOST_READY         0xB0000003ULL
+#define BC_STAGE0_GUEST_READY        0xB0000004ULL
+#define BC_STAGE0_BEFORE_VMLAUNCH    0xB0000005ULL
+#define BC_STAGE0_AFTER_VMEXIT_STUB  0xB0000006ULL
+#define BC_STAGE0_AFTER_VMXOFF       0xB0000007ULL
+#define BC_STAGE0_AFTER_TRAMPOLINE   0xB0000008ULL
+#define BC_STAGE0_RETURN_TO_C        0xB0000009ULL
+#define BC_STAGE0_FAIL_BEFORE_ENTRY  0xB00000F1ULL
 
 typedef struct _APPEX_VMCS_CONTROLS {
     UINT64 PinBasedCtls;
@@ -92,6 +104,17 @@ typedef struct _APPEX_VMCS_DUMP_RESULT {
     APPEX_VMCS_CONTROL_DUMP Controls[APPEX_DUMP_CONTROL_COUNT];
 } APPEX_VMCS_DUMP_RESULT;
 
+typedef struct _APPEX_STAGE0_BREADCRUMBS {
+    UINT64 Breadcrumb;
+    UINT64 LastCpu;
+    UINT64 LaunchStatus;
+    UINT64 VmxoffStatus;
+    UINT64 HostRip;
+    UINT64 HostRsp;
+    UINT64 GuestRip;
+    UINT64 GuestRsp;
+} APPEX_STAGE0_BREADCRUMBS;
+
 typedef struct _APPEX_VMLAUNCH_RESULT {
     NTSTATUS DriverStatus;
     UINT32  VmInstructionError;
@@ -113,7 +136,50 @@ typedef struct _APPEX_VMLAUNCH_RESULT {
     UINT64  SafeGuestRsp;
     UINT64  VmxoffStatus;
     UINT32  Reserved;
+    APPEX_STAGE0_BREADCRUMBS Stage0Breadcrumbs;
 } APPEX_VMLAUNCH_RESULT;
+
+static const char* BreadcrumbName(UINT64 value) {
+    switch (value) {
+    case BC_STAGE0_BEGIN: return "BC_STAGE0_BEGIN";
+    case BC_STAGE0_VMCS_READY: return "BC_STAGE0_VMCS_READY";
+    case BC_STAGE0_HOST_READY: return "BC_STAGE0_HOST_READY";
+    case BC_STAGE0_GUEST_READY: return "BC_STAGE0_GUEST_READY";
+    case BC_STAGE0_BEFORE_VMLAUNCH: return "BC_STAGE0_BEFORE_VMLAUNCH";
+    case BC_STAGE0_AFTER_VMEXIT_STUB: return "BC_STAGE0_AFTER_VMEXIT_STUB";
+    case BC_STAGE0_AFTER_VMXOFF: return "BC_STAGE0_AFTER_VMXOFF";
+    case BC_STAGE0_AFTER_TRAMPOLINE: return "BC_STAGE0_AFTER_TRAMPOLINE";
+    case BC_STAGE0_RETURN_TO_C: return "BC_STAGE0_RETURN_TO_C";
+    case BC_STAGE0_FAIL_BEFORE_ENTRY: return "BC_STAGE0_FAIL_BEFORE_ENTRY";
+    default: return "UNKNOWN";
+    }
+}
+
+static void PrintBreadcrumbs(const char* title, const APPEX_STAGE0_BREADCRUMBS& bc) {
+    printf("\n--- %s ---\n", title);
+    printf("  Breadcrumb   = 0x%llX (%s)\n", bc.Breadcrumb, BreadcrumbName(bc.Breadcrumb));
+    printf("  LastCpu      = 0x%llX\n", bc.LastCpu);
+    printf("  LaunchStatus = 0x%llX\n", bc.LaunchStatus);
+    printf("  VmxoffStatus = 0x%llX\n", bc.VmxoffStatus);
+    printf("  HostRip      = 0x%llX\n", bc.HostRip);
+    printf("  HostRsp      = 0x%llX\n", bc.HostRsp);
+    printf("  GuestRip     = 0x%llX\n", bc.GuestRip);
+    printf("  GuestRsp     = 0x%llX\n", bc.GuestRsp);
+}
+
+static void ReadAndPrintBreadcrumbs(HANDLE hDriver, const char* title) {
+    APPEX_STAGE0_BREADCRUMBS bc = {};
+    DWORD bytesRet = 0;
+    BOOL ok = DeviceIoControl(hDriver, IOCTL_APPEX_STAGE0_READ_BREADCRUMBS,
+        NULL, 0, &bc, sizeof(bc), &bytesRet, NULL);
+    printf("\nREAD_BREADCRUMBS %s: %s bytes=%lu", title, ok ? "OK" : "FAIL", bytesRet);
+    if (!ok) {
+        printf(" err=%lu\n", GetLastError());
+        return;
+    }
+    printf("\n");
+    PrintBreadcrumbs(title, bc);
+}
 
 static void PrintStatus(const char* label, BOOL ok, NTSTATUS st, DWORD err) {
     printf("  [%s] DeviceIoControl=%s", label, ok ? "OK" : "FAIL");
@@ -137,6 +203,7 @@ int main() {
         return 1;
     }
     printf("[OK] Driver opened.\n\n");
+    ReadAndPrintBreadcrumbs(hDriver, "before Stage0");
 
     DWORD bytesRet = 0;
     BOOL ok;
@@ -224,7 +291,9 @@ int main() {
     printf("  VmxoffStatus       = 0x%llX (0=VMXOFF ok)\n", vla.VmxoffStatus);
     printf("  GuestRipBefore     = 0x%llX\n", vla.GuestRipBefore);
     printf("  GuestRspBefore     = 0x%llX\n", vla.GuestRspBefore);
+    PrintBreadcrumbs("Stage0 result snapshot", vla.Stage0Breadcrumbs);
     printf("=============================\n");
+    ReadAndPrintBreadcrumbs(hDriver, "after Stage0");
 
     printf("\n--- Verificacao do Stage0 CPUID smoke test ---\n");
     if (ok && vla.DriverStatus == 0 && vla.VmlaunchStatus == 0 &&
