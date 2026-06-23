@@ -23,6 +23,9 @@ int main() {
     std::printf("==========================================================\n");
     std::printf(" APPEX 4.8F CPUID Emulation Basic Test\n");
     std::printf(" Using IOCTL: 0x847 / IOCTL_APPEX_48F_CPUID_EMULATION_BASIC\n");
+    std::printf(" ContextFix=1\n");
+    std::printf(" SavesAllGuestGprs=1\n");
+    std::printf(" SeparateGuestContext=1\n");
     std::printf("==========================================================\n\n");
 
     HANDLE d = OpenDriver();

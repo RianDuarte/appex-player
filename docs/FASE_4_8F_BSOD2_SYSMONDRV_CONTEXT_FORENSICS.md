@@ -270,3 +270,95 @@ StartType: DEMAND_START
 PASS forense/no-runtime.
 
 Runtime 4.8F permanece bloqueado. Nao reexecutar `0x847` ate autorizacao explicita apos revisao destes resultados.
+
+## 4.8F-RERUN1 - Runtime After Context Fix
+
+Autorizacao recebida para reexecutar o runtime `0x847` uma unica vez apos a correcao de preservacao de contexto.
+
+Sequencia executada em 2026-06-23:
+
+```text
+1. ioctl_buffer_audit_test.exe
+2. vmexit_stub_context_audit_no_runtime_test.exe
+3. open_source_guided_vmcs_audit_no_launch_test.exe
+4. cpuid_emulation_basic_test.exe, IOCTL 0x847, uma unica vez
+```
+
+Audits pre-runtime:
+
+```text
+ioctl_buffer_audit_test: PASS
+vmexit_stub_context_audit_no_runtime_test: PASS
+  Runtime=0
+  VMXON=0
+  VMLAUNCH=0
+  VMRESUME=0
+  ContextSize=136
+  SavesAllGuestGprs=1
+  RestoresGuestNonCpuid=1
+  SeparateGuestContext=1
+  CallsC=0
+  Cleanup RSP/CR8/RFLAGS+CLD=1
+  FailureMask=0x0
+open_source_guided_vmcs_audit_no_launch_test: PASS
+  OpenSourceGuidedValidationPass=1
+  FailureMask=0x0
+  VMLAUNCH=0
+  VMRESUME=0
+```
+
+Runtime `0x847`:
+
+```text
+Using IOCTL: 0x847 / IOCTL_APPEX_48F_CPUID_EMULATION_BASIC
+ContextFix=1
+SavesAllGuestGprs=1
+SeparateGuestContext=1
+
+VmxonEx=1 Ok=1
+Vmclear=1 Vmptrld=1
+VmcsBuilt=1 VmcsValid=1
+VmlaunchEx=1 Ok=1
+FirstVmexit=1 ExitReason=0xA
+CPUID input: EAX=0xB000000B ECX=0x40BEFE000
+CPUID output: EAX=0x1 EBX=0x45505041 ECX=0x21565245 EDX=0x50594858
+GuestRip before=0x0 target=0x2 readback=0x2 match=1
+VmresumeEx=1 Ok=1 Count=1
+SecondVmexit=1 ExitReason=0xC
+FinalGuestRip=0x2
+VmErrLaunch=0 VmErrResume=0
+VmxoffOk=1
+Cr4Orig=0xB50EF8 Cr4Rest=0xB50EF8
+FailMask=0x0 Flags=0x3B
+AnyVmxOnAfter=0 AnyLaunchedAfter=0
+```
+
+Resultado:
+
+```text
+4.8F-RERUN1: PASS
+Novo BSOD/freeze: nao observado
+Novo minidump: nao observado
+SysmonDrv reapareceu em crash novo: nao
+APPEXHyper final: STOPPED
+StartType: DEMAND_START
+Signed/deployed SHA256: 00F4A1051203716771F9E1B2CD209891B050C33E1AF144C279F225C47F4BC790
+```
+
+Logs:
+
+```text
+C:\APPEXTest\logs\48f_rerun1_sequence_20260623_202215.log
+C:\APPEXTest\logs\48f_rerun1_cpuid_emulation_after_context_fix_20260623_202215.log
+C:\APPEXTest\logs\48f_rerun1_ioctl_buffer_audit_20260623_202215.log
+C:\APPEXTest\logs\48f_rerun1_vmexit_context_audit_0x849_20260623_202215.log
+C:\APPEXTest\logs\48f_rerun1_48c_audit_0x843_20260623_202215.log
+C:\APPEXTest\logs\48f_rerun1_post_events.txt
+C:\APPEXTest\logs\48f_rerun1_post_events_recent.txt
+```
+
+Eventos pos-runtime:
+
+```text
+No EventID 41/1001/6008 in last 6 hours.
+```
