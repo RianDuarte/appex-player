@@ -10,3 +10,6 @@ NTSTATUS Appex48cOpenSourceGuidedFirstVmlaunch(
 
 NTSTATUS Appex48dFirstVmresumeCpuidHlt(
     PAPPEX_48D_FIRST_VMRESUME_CPUID_HLT_RESULT Result);
+
+NTSTATUS Appex48eLimitedVmexitLoopCpuidCpuidHlt(
+    PAPPEX_48E_LIMITED_VMEXIT_LOOP_RESULT Result);

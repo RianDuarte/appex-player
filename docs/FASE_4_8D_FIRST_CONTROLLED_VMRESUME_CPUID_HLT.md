@@ -351,3 +351,21 @@ Conclusao:
 - Nao houve loop de VMEXIT.
 - Nao houve BSOD/freeze.
 - `VMRESUME` nao passou de 1 nesta fase.
+
+## Continuidade
+
+A fase seguinte `4.8E - Limited VMEXIT Loop CPUID CPUID HLT` foi criada para validar dois `VMRESUME` limitados e tres VMEXITs sequenciais com guest code `CPUID; CPUID; HLT`.
+
+Resultado resumido da 4.8E:
+
+```text
+IOCTL = 0x846
+Guest bytes = 0F A2 0F A2 F4
+ExitCount = 3
+VmresumeCount = 2
+Exit[0] = CPUID, RIP 0 -> 2
+Exit[1] = CPUID, RIP 2 -> 4
+Exit[2] = HLT, RIP 4
+FailureMask = 0x0
+Final status = PASS
+```

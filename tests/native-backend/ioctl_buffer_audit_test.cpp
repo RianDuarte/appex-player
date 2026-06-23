@@ -79,6 +79,7 @@ static const char* IoctlName(DWORD code) {
     case IOCTL_APPEX_48C_OPEN_SOURCE_GUIDED_VMCS_AUDIT_NO_LAUNCH: return "48C_OPEN_SOURCE_AUDIT_SMALL_ONLY";
     case IOCTL_APPEX_48C_OPEN_SOURCE_GUIDED_FIRST_VMLAUNCH: return "48C_OPEN_SOURCE_FIRST_SMALL_ONLY";
     case IOCTL_APPEX_48D_FIRST_VMRESUME_CPUID_HLT: return "48D_FIRST_VMRESUME_SMALL_ONLY";
+    case IOCTL_APPEX_48E_LIMITED_VMEXIT_LOOP_CPUID_CPUID_HLT: return "48E_LIMITED_LOOP_SMALL_ONLY";
     case IOCTL_APPEX_INVALID_NO_LAUNCH: return "INVALID_IOCTL";
     default: return "UNKNOWN";
     }
@@ -239,6 +240,11 @@ int main() {
     pass = ExpectControlledFailure(driver, IOCTL_APPEX_48D_FIRST_VMRESUME_CPUID_HLT,
                                     tiny, sizeof(tiny)) && pass;
     pass = ExpectControlledFailure(driver, IOCTL_APPEX_48D_FIRST_VMRESUME_CPUID_HLT,
+                                    dummy, 0) && pass;
+    // IOCTL_APPEX_48E_LIMITED_VMEXIT_LOOP_CPUID_CPUID_HLT: only buffer failure tests to avoid runtime here.
+    pass = ExpectControlledFailure(driver, IOCTL_APPEX_48E_LIMITED_VMEXIT_LOOP_CPUID_CPUID_HLT,
+                                    tiny, sizeof(tiny)) && pass;
+    pass = ExpectControlledFailure(driver, IOCTL_APPEX_48E_LIMITED_VMEXIT_LOOP_CPUID_CPUID_HLT,
                                     dummy, 0) && pass;
     pass = ExpectControlledFailure(driver, IOCTL_APPEX_INVALID_NO_LAUNCH,
                                    tiny, sizeof(tiny)) && pass;

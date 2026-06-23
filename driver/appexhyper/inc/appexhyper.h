@@ -98,6 +98,8 @@ extern "C" {
 #define IOCTL_APPEX_48C_OPEN_SOURCE_GUIDED_FIRST_VMLAUNCH        CTL_CODE(FILE_DEVICE_UNKNOWN, 0x844, METHOD_BUFFERED, FILE_ANY_ACCESS)
 // Fase 4.8D: VMLAUNCH CPUID exit -> advance RIP -> one VMRESUME -> HLT exit.
 #define IOCTL_APPEX_48D_FIRST_VMRESUME_CPUID_HLT                 CTL_CODE(FILE_DEVICE_UNKNOWN, 0x845, METHOD_BUFFERED, FILE_ANY_ACCESS)
+// Fase 4.8E: limited VMEXIT loop over CPUID; CPUID; HLT, max 2 VMRESUMEs.
+#define IOCTL_APPEX_48E_LIMITED_VMEXIT_LOOP_CPUID_CPUID_HLT      CTL_CODE(FILE_DEVICE_UNKNOWN, 0x846, METHOD_BUFFERED, FILE_ANY_ACCESS)
 #define IOCTL_APPEX_FREE_GUEST_REGIONS    CTL_CODE(FILE_DEVICE_UNKNOWN, 0x826, METHOD_BUFFERED, FILE_ANY_ACCESS)
 #define IOCTL_APPEX_GET_GUEST_REGIONS     CTL_CODE(FILE_DEVICE_UNKNOWN, 0x827, METHOD_BUFFERED, FILE_ANY_ACCESS)
 
@@ -1686,6 +1688,83 @@ typedef APPEX_48D_FIRST_VMRESUME_CPUID_HLT_RESULT *PAPPEX_48D_FIRST_VMRESUME_CPU
 #define APPEX_48D_FLAG_SECOND_HLT_EXIT       0x00000010ULL
 #define APPEX_48D_FLAG_FINAL_PASS            0x00000020ULL
 
+// Fase 4.8E: limited VMEXIT loop CPUID; CPUID; HLT.
+typedef struct _APPEX_48E_LIMITED_VMEXIT_LOOP_RESULT {
+    UINT32 Size;
+    UINT32 Version;
+    UINT64 TargetCpu;
+
+    UINT64 VmxonExecuted;
+    UINT64 VmxonSucceeded;
+    UINT64 VmclearExecuted;
+    UINT64 VmclearSucceeded;
+    UINT64 VmptrldExecuted;
+    UINT64 VmptrldSucceeded;
+    UINT64 VmcsBuilt;
+    UINT64 VmcsValidated;
+
+    UINT64 GuestCodeBytes;
+    UINT64 VmlaunchExecuted;
+    UINT64 VmlaunchSucceeded;
+    UINT64 ExitCount;
+    UINT64 VmresumeCount;
+    UINT64 ExitReason[4];
+    UINT64 ExitReasonBasic[4];
+    UINT64 ExitRipBeforeAdvance[4];
+    UINT64 ExitInstructionLength[4];
+    UINT64 ExitRipTarget[4];
+    UINT64 ExitRipReadbackAfterWrite[4];
+    UINT64 ExitRipReadbackMatchesTarget[4];
+    UINT64 VmwriteGuestRipStatus[4];
+    UINT64 VmreadGuestRipAfterWriteStatus[4];
+    UINT64 FinalExitReason;
+    UINT64 FinalExitReasonBasic;
+    UINT64 FinalGuestRip;
+    UINT64 VmInstructionErrorAfterLaunch;
+    UINT64 VmInstructionErrorAfterResume;
+    UINT64 FinalVmclearExecuted;
+    UINT64 FinalVmclearSucceeded;
+    UINT64 FinalVmclearStatus;
+    UINT64 VmxoffExecuted;
+    UINT64 VmxoffSucceeded;
+    UINT64 VmxoffStatus;
+    UINT64 Cr4Original;
+    UINT64 Cr4Restored;
+    UINT64 AnyVmxOnAfter;
+    UINT64 AnyVmcsLoadedAfter;
+    UINT64 AnyLaunchedAfter;
+    UINT64 FailureMask;
+    UINT64 Flags;
+} APPEX_48E_LIMITED_VMEXIT_LOOP_RESULT;
+typedef APPEX_48E_LIMITED_VMEXIT_LOOP_RESULT *PAPPEX_48E_LIMITED_VMEXIT_LOOP_RESULT;
+
+#define APPEX_48E_FAIL_VMXON                 0x00000001ULL
+#define APPEX_48E_FAIL_VMCLEAR               0x00000002ULL
+#define APPEX_48E_FAIL_VMPTRLD               0x00000004ULL
+#define APPEX_48E_FAIL_VMCS_BUILD            0x00000008ULL
+#define APPEX_48E_FAIL_VMLAUNCH              0x00000010ULL
+#define APPEX_48E_FAIL_EXIT_COUNT            0x00000020ULL
+#define APPEX_48E_FAIL_EXIT0_NOT_CPUID       0x00000040ULL
+#define APPEX_48E_FAIL_EXIT1_NOT_CPUID       0x00000080ULL
+#define APPEX_48E_FAIL_EXIT2_NOT_HLT         0x00000100ULL
+#define APPEX_48E_FAIL_INSTRUCTION_LENGTH    0x00000200ULL
+#define APPEX_48E_FAIL_RIP_ADVANCE           0x00000400ULL
+#define APPEX_48E_FAIL_GUEST_RIP_VMWRITE     0x00000800ULL
+#define APPEX_48E_FAIL_GUEST_RIP_READBACK    0x00001000ULL
+#define APPEX_48E_FAIL_VMRESUME              0x00002000ULL
+#define APPEX_48E_FAIL_TOO_MANY_RESUMES      0x00004000ULL
+#define APPEX_48E_FAIL_VMXOFF                0x00008000ULL
+#define APPEX_48E_FAIL_FINAL_VMCLEAR         0x00010000ULL
+#define APPEX_48E_FAIL_CR4_NOT_RESTORED      0x00020000ULL
+#define APPEX_48E_FAIL_EXCEPTION             0x00040000ULL
+
+#define APPEX_48E_FLAG_EXIT0_CPUID           0x00000001ULL
+#define APPEX_48E_FLAG_EXIT1_CPUID           0x00000002ULL
+#define APPEX_48E_FLAG_EXIT2_HLT             0x00000004ULL
+#define APPEX_48E_FLAG_RIP_0_2_4             0x00000008ULL
+#define APPEX_48E_FLAG_TWO_VMRESUMES         0x00000010ULL
+#define APPEX_48E_FLAG_FINAL_PASS            0x00000020ULL
+
 // ASM helpers (implementados em vmx_helpers.asm)
 void AppexAsmReadGdtr(PAPPEX_DTR Dtr);
 void AppexAsmReadIdtr(PAPPEX_DTR Dtr);
@@ -1707,6 +1786,7 @@ void AppexVmexitStage1ExitReasonStubAsm(void); // Fase 4.5N: VMEXIT stub reads V
 void AppexVmexitStage2AdvanceRipStubAsm(void); // Fase 4.5O: VMEXIT stub advances GUEST_RIP, no VMRESUME
 void AppexVmlaunchFirstCpuidExitStub(void); // Fase 4.8A: First VMLAUNCH CPUID exit ASM stub
 void Appex48dFirstVmresumeCpuidHltStub(void); // Fase 4.8D: CPUID exit, one VMRESUME, HLT exit
+void Appex48eLimitedVmexitLoopCpuidCpuidHltStub(void); // Fase 4.8E: CPUID, CPUID, HLT limited loop
 void AppexGuestCpuidCodeAsm(void);  // Fase 4.5I: guest code in executable driver .text
 UCHAR AppexVmlaunchSafeEnterAsm(void);  // safe ASM VMLAUNCH trampoline
 UCHAR AppexAsmVmxOffStatus(void);
@@ -1783,6 +1863,22 @@ extern volatile UINT64 g_48dVmInstructionErrorAfterResume;
 extern volatile UINT64 g_48dFinalVmclearStatus;
 extern volatile UINT64 g_48dVmxoffStatus;
 extern volatile UINT64 g_48dVmcsPa;
+
+extern volatile UINT64 g_48eExitCount;
+extern volatile UINT64 g_48eVmresumeCount;
+extern volatile UINT64 g_48eExitReason[4];
+extern volatile UINT64 g_48eExitInstructionLen[4];
+extern volatile UINT64 g_48eExitRipBeforeAdvance[4];
+extern volatile UINT64 g_48eExitRipTarget[4];
+extern volatile UINT64 g_48eExitRipReadbackAfterWrite[4];
+extern volatile UINT64 g_48eExitRipReadbackMatchesTarget[4];
+extern volatile UINT64 g_48eVmwriteGuestRipStatus[4];
+extern volatile UINT64 g_48eVmreadGuestRipAfterWriteStatus[4];
+extern volatile UINT64 g_48eVmresumeStatus;
+extern volatile UINT64 g_48eVmInstructionErrorAfterResume;
+extern volatile UINT64 g_48eFinalVmclearStatus;
+extern volatile UINT64 g_48eVmxoffStatus;
+extern volatile UINT64 g_48eVmcsPa;
 
 #ifdef __cplusplus
 }

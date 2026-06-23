@@ -274,6 +274,9 @@ static NTSTATUS Appex48cOpenSourceGuidedFirstVmlaunchWrapper(
 static NTSTATUS Appex48dFirstVmresumeCpuidHltWrapper(
     APPEX_DEVICE_EXTENSION* DevExt,
     PAPPEX_48D_FIRST_VMRESUME_CPUID_HLT_RESULT Result);
+static NTSTATUS Appex48eLimitedVmexitLoopCpuidCpuidHltWrapper(
+    APPEX_DEVICE_EXTENSION* DevExt,
+    PAPPEX_48E_LIMITED_VMEXIT_LOOP_RESULT Result);
 static VOID     AppexSyncVcpuCoreFromLegacy(APPEX_DEVICE_EXTENSION* DevExt);
 
 NTSTATUS DriverEntry(PDRIVER_OBJECT DriverObject, PUNICODE_STRING RegistryPath)
@@ -1566,6 +1569,30 @@ static NTSTATUS Appex48dFirstVmresumeCpuidHltWrapper(
 
     if (!DevExt || !Result) return STATUS_INVALID_PARAMETER;
     status = Appex48dFirstVmresumeCpuidHlt(Result);
+
+    {
+        APPEX_VCPU_QUERY_STATE vcpuAfter;
+        RtlZeroMemory(&vcpuAfter, sizeof(vcpuAfter));
+        AppexQueryVcpuStateNoLaunch(DevExt, &vcpuAfter);
+        if (vcpuAfter.AnyVmxOn) {
+            Result->AnyVmxOnAfter = vcpuAfter.AnyVmxOn;
+        }
+        if (vcpuAfter.AnyLaunched) {
+            Result->AnyLaunchedAfter = vcpuAfter.AnyLaunched;
+        }
+    }
+
+    return status;
+}
+
+static NTSTATUS Appex48eLimitedVmexitLoopCpuidCpuidHltWrapper(
+    APPEX_DEVICE_EXTENSION* DevExt,
+    PAPPEX_48E_LIMITED_VMEXIT_LOOP_RESULT Result)
+{
+    NTSTATUS status;
+
+    if (!DevExt || !Result) return STATUS_INVALID_PARAMETER;
+    status = Appex48eLimitedVmexitLoopCpuidCpuidHlt(Result);
 
     {
         APPEX_VCPU_QUERY_STATE vcpuAfter;
@@ -5633,6 +5660,22 @@ NTSTATUS AppexDeviceControl(PDEVICE_OBJECT DeviceObject, PIRP Irp)
             status = Appex48dFirstVmresumeCpuidHltWrapper(devExt,
                 (PAPPEX_48D_FIRST_VMRESUME_CPUID_HLT_RESULT)outputBuffer);
             bytesReturned = sizeof(APPEX_48D_FIRST_VMRESUME_CPUID_HLT_RESULT);
+            break;
+        }
+
+        case IOCTL_APPEX_48E_LIMITED_VMEXIT_LOOP_CPUID_CPUID_HLT:
+        {
+            status = AppexGetBufferedOutput(Irp,
+                                            irpSp,
+                                            sizeof(APPEX_48E_LIMITED_VMEXIT_LOOP_RESULT),
+                                            &outputBuffer);
+            if (!NT_SUCCESS(status)) {
+                break;
+            }
+            RtlZeroMemory(outputBuffer, sizeof(APPEX_48E_LIMITED_VMEXIT_LOOP_RESULT));
+            status = Appex48eLimitedVmexitLoopCpuidCpuidHltWrapper(devExt,
+                (PAPPEX_48E_LIMITED_VMEXIT_LOOP_RESULT)outputBuffer);
+            bytesReturned = sizeof(APPEX_48E_LIMITED_VMEXIT_LOOP_RESULT);
             break;
         }
 

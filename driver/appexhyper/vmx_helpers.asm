@@ -67,6 +67,23 @@ EXTERN g_48dFinalVmclearStatus:QWORD
 EXTERN g_48dVmxoffStatus:QWORD
 EXTERN g_48dVmcsPa:QWORD
 
+; Fase 4.8E: limited CPUID, CPUID, HLT VMEXIT loop globals
+EXTERN g_48eExitCount:QWORD
+EXTERN g_48eVmresumeCount:QWORD
+EXTERN g_48eExitReason:QWORD
+EXTERN g_48eExitInstructionLen:QWORD
+EXTERN g_48eExitRipBeforeAdvance:QWORD
+EXTERN g_48eExitRipTarget:QWORD
+EXTERN g_48eExitRipReadbackAfterWrite:QWORD
+EXTERN g_48eExitRipReadbackMatchesTarget:QWORD
+EXTERN g_48eVmwriteGuestRipStatus:QWORD
+EXTERN g_48eVmreadGuestRipAfterWriteStatus:QWORD
+EXTERN g_48eVmresumeStatus:QWORD
+EXTERN g_48eVmInstructionErrorAfterResume:QWORD
+EXTERN g_48eFinalVmclearStatus:QWORD
+EXTERN g_48eVmxoffStatus:QWORD
+EXTERN g_48eVmcsPa:QWORD
+
 .CODE
 
 ;==============================================================================
@@ -1019,5 +1036,150 @@ Appex48dCleanup:
     mov rsp, QWORD PTR [g_VmlaunchOrigRsp]
     jmp QWORD PTR [g_VmlaunchContRip]
 Appex48dFirstVmresumeCpuidHltStub ENDP
+
+;==============================================================================
+; Appex48eLimitedVmexitLoopCpuidCpuidHltStub - Fase 4.8E.
+; Guest bytes: CPUID; CPUID; HLT. At most two VMRESUMEs.
+; No C call, no DbgPrint, no unbounded loop.
+;==============================================================================
+Appex48eLimitedVmexitLoopCpuidCpuidHltStub PROC
+    mov rax, QWORD PTR [g_48eExitCount]
+    inc rax
+    mov QWORD PTR [g_48eExitCount], rax
+    cmp rax, 3
+    ja Appex48eCleanup
+
+    mov rbx, rax
+    dec rbx
+
+    ; VM_EXIT_REASON encoding 0x4402.
+    mov rcx, 04402h
+    vmread rax, rcx
+    lea r12, g_48eExitReason
+    mov QWORD PTR [r12 + rbx * 8], rax
+    mov r11, rax
+    and r11, 0FFFFh
+
+    ; VM_EXIT_INSTRUCTION_LEN encoding 0x440C.
+    mov rcx, 0440Ch
+    vmread rax, rcx
+    lea r12, g_48eExitInstructionLen
+    mov QWORD PTR [r12 + rbx * 8], rax
+
+    ; GUEST_RIP encoding 0x681E.
+    mov rcx, 0681Eh
+    vmread rax, rcx
+    lea r12, g_48eExitRipBeforeAdvance
+    mov QWORD PTR [r12 + rbx * 8], rax
+
+    cmp r11, 0Ah
+    je Appex48eCpuidExit
+    cmp r11, 0Ch
+    je Appex48eCleanup
+    jmp Appex48eCleanup
+
+Appex48eCpuidExit:
+    mov rax, QWORD PTR [g_48eVmresumeCount]
+    cmp rax, 2
+    jae Appex48eCleanup
+
+    lea r12, g_48eExitRipBeforeAdvance
+    mov r9, QWORD PTR [r12 + rbx * 8]
+    lea r12, g_48eExitInstructionLen
+    add r9, QWORD PTR [r12 + rbx * 8]
+    lea r12, g_48eExitRipTarget
+    mov QWORD PTR [r12 + rbx * 8], r9
+
+    ; MASM operand order used by APPEX stubs: field, value.
+    ; RCX = GUEST_RIP field encoding, R9 = GuestRipTarget.
+    mov rcx, 0681Eh
+    vmwrite rcx, r9
+    setz al
+    setc dl
+    movzx eax, al
+    shl dl, 1
+    or al, dl
+    movzx eax, al
+    lea r12, g_48eVmwriteGuestRipStatus
+    mov QWORD PTR [r12 + rbx * 8], rax
+    test rax, rax
+    jne Appex48eCleanup
+
+    mov rcx, 0681Eh
+    vmread rax, rcx
+    setz dl
+    setc r8b
+    movzx edx, dl
+    shl r8b, 1
+    or dl, r8b
+    movzx edx, dl
+    lea r12, g_48eVmreadGuestRipAfterWriteStatus
+    mov QWORD PTR [r12 + rbx * 8], rdx
+    lea r12, g_48eExitRipReadbackAfterWrite
+    mov QWORD PTR [r12 + rbx * 8], rax
+    xor r10, r10
+    lea r12, g_48eExitRipTarget
+    cmp rax, QWORD PTR [r12 + rbx * 8]
+    sete r10b
+    lea r12, g_48eExitRipReadbackMatchesTarget
+    mov QWORD PTR [r12 + rbx * 8], r10
+    test rdx, rdx
+    jne Appex48eCleanup
+    test r10, r10
+    je Appex48eCleanup
+
+    mov rax, QWORD PTR [g_48eVmresumeCount]
+    inc rax
+    mov QWORD PTR [g_48eVmresumeCount], rax
+
+    vmresume
+
+    ; VMRESUME returns here only on VMfail.
+    setz al
+    setc dl
+    movzx eax, al
+    shl dl, 1
+    or al, dl
+    movzx eax, al
+    mov QWORD PTR [g_48eVmresumeStatus], rax
+    mov rcx, 04400h
+    vmread rax, rcx
+    mov QWORD PTR [g_48eVmInstructionErrorAfterResume], rax
+
+Appex48eCleanup:
+    vmclear QWORD PTR [g_48eVmcsPa]
+    setz al
+    setc dl
+    movzx eax, al
+    shl dl, 1
+    or al, dl
+    movzx eax, al
+    mov QWORD PTR [g_48eFinalVmclearStatus], rax
+
+    vmxoff
+    setz al
+    setc dl
+    movzx eax, al
+    shl dl, 1
+    or al, dl
+    movzx eax, al
+    mov QWORD PTR [g_48eVmxoffStatus], rax
+
+    mov rax, cr4
+    mov rcx, 0FFFFFFFFFFFFDFFFh
+    and rax, rcx
+    mov cr4, rax
+
+    mov rax, QWORD PTR [g_VmlaunchSavedCr8]
+    mov cr8, rax
+
+    mov rax, QWORD PTR [g_VmlaunchSavedRflags]
+    push rax
+    popfq
+    cld
+
+    mov rsp, QWORD PTR [g_VmlaunchOrigRsp]
+    jmp QWORD PTR [g_VmlaunchContRip]
+Appex48eLimitedVmexitLoopCpuidCpuidHltStub ENDP
 
 END
