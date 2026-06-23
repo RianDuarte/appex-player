@@ -75,6 +75,9 @@ static const char* IoctlName(DWORD code) {
     case IOCTL_APPEX_VMCS_SMOKE_TEST_NO_LAUNCH: return "VMCS_SMOKE_SMALL_ONLY";
     case IOCTL_APPEX_FULL_VMCS_SETUP_SMOKE_NO_LAUNCH: return "FULL_VMCS_SETUP_SMALL_ONLY";
     case IOCTL_APPEX_FINAL_PRELAUNCH_VMCS_EPT_NO_LAUNCH: return "FINAL_PRELAUNCH_SMALL_ONLY";
+    case IOCTL_APPEX_FIRST_VMLAUNCH_CPUID_EXIT: return "FIRST_VMLAUNCH_SMALL_ONLY";
+    case IOCTL_APPEX_48C_OPEN_SOURCE_GUIDED_VMCS_AUDIT_NO_LAUNCH: return "48C_OPEN_SOURCE_AUDIT_SMALL_ONLY";
+    case IOCTL_APPEX_48C_OPEN_SOURCE_GUIDED_FIRST_VMLAUNCH: return "48C_OPEN_SOURCE_FIRST_SMALL_ONLY";
     case IOCTL_APPEX_INVALID_NO_LAUNCH: return "INVALID_IOCTL";
     default: return "UNKNOWN";
     }
@@ -133,7 +136,6 @@ int main() {
     APPEX_EPT_BUILD_DRY_RUN eptBuildDryRun = {};
     APPEX_VMLAUNCH_RESULT launchResult = {};
     BYTE tiny[1] = {};
-    BYTE zeroBuf[1] = {};
     BYTE dummy[1] = {};
 
     pass = ExpectSuccess(driver, IOCTL_APPEX_GET_VERSION,
@@ -216,6 +218,21 @@ int main() {
     pass = ExpectControlledFailure(driver, IOCTL_APPEX_FINAL_PRELAUNCH_VMCS_EPT_NO_LAUNCH,
                                     tiny, sizeof(tiny)) && pass;
     pass = ExpectControlledFailure(driver, IOCTL_APPEX_FINAL_PRELAUNCH_VMCS_EPT_NO_LAUNCH,
+                                    dummy, 0) && pass;
+    // IOCTL_APPEX_FIRST_VMLAUNCH_CPUID_EXIT: only buffer failure tests to avoid VMLAUNCH in audit.
+    pass = ExpectControlledFailure(driver, IOCTL_APPEX_FIRST_VMLAUNCH_CPUID_EXIT,
+                                    tiny, sizeof(tiny)) && pass;
+    pass = ExpectControlledFailure(driver, IOCTL_APPEX_FIRST_VMLAUNCH_CPUID_EXIT,
+                                    dummy, 0) && pass;
+    // 4.8C audit/launch paths: only buffer failure tests here. The dedicated
+    // 4.8C tests control VMXON/no-launch and the single VMLAUNCH separately.
+    pass = ExpectControlledFailure(driver, IOCTL_APPEX_48C_OPEN_SOURCE_GUIDED_VMCS_AUDIT_NO_LAUNCH,
+                                    tiny, sizeof(tiny)) && pass;
+    pass = ExpectControlledFailure(driver, IOCTL_APPEX_48C_OPEN_SOURCE_GUIDED_VMCS_AUDIT_NO_LAUNCH,
+                                    dummy, 0) && pass;
+    pass = ExpectControlledFailure(driver, IOCTL_APPEX_48C_OPEN_SOURCE_GUIDED_FIRST_VMLAUNCH,
+                                    tiny, sizeof(tiny)) && pass;
+    pass = ExpectControlledFailure(driver, IOCTL_APPEX_48C_OPEN_SOURCE_GUIDED_FIRST_VMLAUNCH,
                                     dummy, 0) && pass;
     pass = ExpectControlledFailure(driver, IOCTL_APPEX_INVALID_NO_LAUNCH,
                                    tiny, sizeof(tiny)) && pass;

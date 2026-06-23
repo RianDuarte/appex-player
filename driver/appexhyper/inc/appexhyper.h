@@ -89,6 +89,13 @@ extern "C" {
 #define IOCTL_APPEX_EPTP_INVEPT_SMOKE_NO_LAUNCH     CTL_CODE(FILE_DEVICE_UNKNOWN, 0x83F, METHOD_BUFFERED, FILE_ANY_ACCESS)
 // Fase 4.7E: Final pre-launch VMCS with EPT enabled. No VMLAUNCH, no VMRESUME, no guest code execution.
 #define IOCTL_APPEX_FINAL_PRELAUNCH_VMCS_EPT_NO_LAUNCH CTL_CODE(FILE_DEVICE_UNKNOWN, 0x840, METHOD_BUFFERED, FILE_ANY_ACCESS)
+// Fase 4.8A: First clean VMLAUNCH with CPUID exit. No VMRESUME, no Stage0/Stage1/Stage2.
+#define IOCTL_APPEX_FIRST_VMLAUNCH_CPUID_EXIT         CTL_CODE(FILE_DEVICE_UNKNOWN, 0x841, METHOD_BUFFERED, FILE_ANY_ACCESS)
+// Fase 4.8A-DIAG: Guest state prelaunch audit (no-launch). Set up VMCS, read all fields, no VMLAUNCH.
+#define IOCTL_APPEX_QUERY_48A_GUEST_STATE_PRELAUNCH_AUDIT_NO_LAUNCH CTL_CODE(FILE_DEVICE_UNKNOWN, 0x842, METHOD_BUFFERED, FILE_ANY_ACCESS)
+// Fase 4.8C: Open-source guided VMCS audit and first launch. No VMRESUME.
+#define IOCTL_APPEX_48C_OPEN_SOURCE_GUIDED_VMCS_AUDIT_NO_LAUNCH CTL_CODE(FILE_DEVICE_UNKNOWN, 0x843, METHOD_BUFFERED, FILE_ANY_ACCESS)
+#define IOCTL_APPEX_48C_OPEN_SOURCE_GUIDED_FIRST_VMLAUNCH        CTL_CODE(FILE_DEVICE_UNKNOWN, 0x844, METHOD_BUFFERED, FILE_ANY_ACCESS)
 #define IOCTL_APPEX_FREE_GUEST_REGIONS    CTL_CODE(FILE_DEVICE_UNKNOWN, 0x826, METHOD_BUFFERED, FILE_ANY_ACCESS)
 #define IOCTL_APPEX_GET_GUEST_REGIONS     CTL_CODE(FILE_DEVICE_UNKNOWN, 0x827, METHOD_BUFFERED, FILE_ANY_ACCESS)
 
@@ -660,6 +667,9 @@ typedef struct _APPEX_VMCS_BUILD_PLAN {
     UINT64  GuestRsp;
     UINT64  GuestRflags;
     UINT64  GuestEfer;
+    UINT64  GuestDr7;
+    UINT64  GuestIa32Debugctl;
+    UINT64  GuestIa32Pat;
     UINT64  GuestCodePa;
     UINT64  GuestCodeBytes;
 
@@ -1228,6 +1238,352 @@ typedef APPEX_FINAL_PRELAUNCH_VMCS_EPT_RESULT *PAPPEX_FINAL_PRELAUNCH_VMCS_EPT_R
 #define APPEX_PRELAUNCH_FLAG_EPT_ENABLED         0x00000010ULL
 #define APPEX_PRELAUNCH_FLAG_PRELAUNCH_PASS      0x00000020ULL
 
+// Fase 4.8A: First clean VMLAUNCH CPUID exit result
+typedef struct _APPEX_FIRST_VMLAUNCH_CPUID_EXIT_RESULT {
+    UINT32 Size;
+    UINT32 Version;
+
+    UINT64 TargetCpu;
+    UINT64 RuntimeExecuted;
+    UINT64 VmxonExecuted;
+    UINT64 VmxonSucceeded;
+    UINT64 VmclearExecuted;
+    UINT64 VmclearSucceeded;
+    UINT64 VmptrldExecuted;
+    UINT64 VmptrldSucceeded;
+    UINT64 FullVmcsWritten;
+    UINT64 FullVmcsValidated;
+    UINT64 EptEnabledInControls;
+    UINT64 Eptp;
+    UINT64 GuestBackingPa;
+    UINT64 GuestRip;
+    UINT64 GuestCodeBytes;
+    UINT64 GuestDr7;
+    UINT64 GuestIa32Debugctl;
+    UINT64 GuestIa32Pat;
+    UINT64 GuestIa32Efer;
+    UINT64 VmEntryControls;
+    UINT64 VmlaunchExecuted;
+    UINT64 VmlaunchSucceeded;
+    UINT64 VmexitReached;
+    UINT64 ExitReason;
+    UINT64 ExitQualification;
+    UINT64 GuestRipAfterExit;
+    UINT64 GuestRspAfterExit;
+    UINT64 GuestRflagsAfterExit;
+    UINT64 InstructionLength;
+    UINT64 VmInstructionError;
+    UINT64 VmxoffExecuted;
+    UINT64 VmxoffSucceeded;
+    UINT64 Cr4Original;
+    UINT64 Cr4Restored;
+    UINT64 AnyVmxOnAfter;
+    UINT64 AnyVmcsLoadedAfter;
+    UINT64 AnyLaunchedAfter;
+    UINT64 VmxonRegionPa;
+    UINT64 FailureMask;
+    UINT64 Flags;
+} APPEX_FIRST_VMLAUNCH_CPUID_EXIT_RESULT;
+typedef APPEX_FIRST_VMLAUNCH_CPUID_EXIT_RESULT *PAPPEX_FIRST_VMLAUNCH_CPUID_EXIT_RESULT;
+
+#define APPEX_FIRST_LAUNCH_FAIL_VMXON            0x00000001ULL
+#define APPEX_FIRST_LAUNCH_FAIL_VMCLEAR          0x00000002ULL
+#define APPEX_FIRST_LAUNCH_FAIL_VMPTRLD          0x00000004ULL
+#define APPEX_FIRST_LAUNCH_FAIL_VMCS_SETUP       0x00000008ULL
+#define APPEX_FIRST_LAUNCH_FAIL_EPT_SETUP        0x00000010ULL
+#define APPEX_FIRST_LAUNCH_FAIL_EPT_ALLOC        0x00000020ULL
+#define APPEX_FIRST_LAUNCH_FAIL_HSTACK_ALLOC     0x00000040ULL
+#define APPEX_FIRST_LAUNCH_FAIL_GUEST_BACKING    0x00000080ULL
+#define APPEX_FIRST_LAUNCH_FAIL_HOST_RIP_INVALID 0x00000100ULL
+#define APPEX_FIRST_LAUNCH_FAIL_VMLAUNCH         0x00000200ULL
+#define APPEX_FIRST_LAUNCH_FAIL_VMERROR          0x00000400ULL
+#define APPEX_FIRST_LAUNCH_FAIL_VMEXIT_NOT_SEEN  0x00000800ULL
+#define APPEX_FIRST_LAUNCH_FAIL_EXIT_REASON      0x00001000ULL
+#define APPEX_FIRST_LAUNCH_FAIL_EXIT_NOT_CPUID   0x00002000ULL
+#define APPEX_FIRST_LAUNCH_FAIL_INSLEN_INVALID   0x00004000ULL
+#define APPEX_FIRST_LAUNCH_FAIL_VMXOFF           0x00008000ULL
+#define APPEX_FIRST_LAUNCH_FAIL_CR4_NOT_RESTORED 0x00010000ULL
+#define APPEX_FIRST_LAUNCH_FAIL_RESIDUAL_VMXON   0x00020000ULL
+#define APPEX_FIRST_LAUNCH_FAIL_RESIDUAL_VMCS    0x00040000ULL
+#define APPEX_FIRST_LAUNCH_FAIL_RESIDUAL_LAUNCHED 0x00080000ULL
+#define APPEX_FIRST_LAUNCH_FAIL_EXCEPTION        0x00100000ULL
+#define APPEX_FIRST_LAUNCH_FAIL_VMXON_ALLOC      0x00200000ULL
+#define APPEX_FIRST_LAUNCH_FAIL_VMCS_ALLOC       0x00400000ULL
+
+#define APPEX_FIRST_LAUNCH_FLAG_VMLAUNCH_OK      0x00000001ULL
+#define APPEX_FIRST_LAUNCH_FLAG_VMEXIT_OK        0x00000002ULL
+#define APPEX_FIRST_LAUNCH_FLAG_CPUID_EXIT       0x00000004ULL
+#define APPEX_FIRST_LAUNCH_FLAG_NO_RESUME        0x00000008ULL
+#define APPEX_FIRST_LAUNCH_FLAG_FIRST_LAUNCH_PASS 0x00000010ULL
+
+// Fase 4.8A-DIAG: Guest state prelaunch audit (no-launch)
+typedef struct _APPEX_48A_GUEST_STATE_AUDIT {
+    UINT32 Size;
+    UINT32 Version;
+
+    // Written values vs readback values for every guest field
+    UINT64 w_Cr0;     UINT64 r_Cr0;
+    UINT64 w_Cr3;     UINT64 r_Cr3;
+    UINT64 w_Cr4;     UINT64 r_Cr4;
+    UINT64 w_Efer;    UINT64 r_Efer;
+    UINT64 w_Rip;     UINT64 r_Rip;
+    UINT64 w_Rsp;     UINT64 r_Rsp;
+    UINT64 w_Rflags;  UINT64 r_Rflags;
+    UINT64 w_Activity; UINT64 r_Activity;
+    UINT64 w_IntState; UINT64 r_IntState;
+    UINT64 w_PendingDbg; UINT64 r_PendingDbg;
+    UINT64 GuestDr7Write; UINT64 GuestDr7Read;
+    UINT64 GuestIa32DebugctlWrite; UINT64 GuestIa32DebugctlRead;
+    UINT64 GuestIa32PatWrite; UINT64 GuestIa32PatRead;
+    UINT64 GuestIa32EferWrite; UINT64 GuestIa32EferRead;
+    UINT64 VmEntryControlsWrite; UINT64 VmEntryControlsRead;
+
+    // Segment: CS
+    UINT64 w_CsSel;   UINT64 r_CsSel;
+    UINT64 w_CsBase;  UINT64 r_CsBase;
+    UINT64 w_CsLimit; UINT64 r_CsLimit;
+    UINT64 w_CsAr;    UINT64 r_CsAr;
+
+    // Segment: SS
+    UINT64 w_SsSel;   UINT64 r_SsSel;
+    UINT64 w_SsBase;  UINT64 r_SsBase;
+    UINT64 w_SsLimit; UINT64 r_SsLimit;
+    UINT64 w_SsAr;    UINT64 r_SsAr;
+
+    // Segment: DS
+    UINT64 w_DsSel;   UINT64 r_DsSel;
+    UINT64 w_DsBase;  UINT64 r_DsBase;
+    UINT64 w_DsLimit; UINT64 r_DsLimit;
+    UINT64 w_DsAr;    UINT64 r_DsAr;
+
+    // Segment: ES
+    UINT64 w_EsSel;   UINT64 r_EsSel;
+    UINT64 w_EsBase;  UINT64 r_EsBase;
+    UINT64 w_EsLimit; UINT64 r_EsLimit;
+    UINT64 w_EsAr;    UINT64 r_EsAr;
+
+    // Segment: FS
+    UINT64 w_FsSel;   UINT64 r_FsSel;
+    UINT64 w_FsBase;  UINT64 r_FsBase;
+    UINT64 w_FsLimit; UINT64 r_FsLimit;
+    UINT64 w_FsAr;    UINT64 r_FsAr;
+
+    // Segment: GS
+    UINT64 w_GsSel;   UINT64 r_GsSel;
+    UINT64 w_GsBase;  UINT64 r_GsBase;
+    UINT64 w_GsLimit; UINT64 r_GsLimit;
+    UINT64 w_GsAr;    UINT64 r_GsAr;
+
+    // Segment: TR
+    UINT64 w_TrSel;   UINT64 r_TrSel;
+    UINT64 w_TrBase;  UINT64 r_TrBase;
+    UINT64 w_TrLimit; UINT64 r_TrLimit;
+    UINT64 w_TrAr;    UINT64 r_TrAr;
+
+    // Segment: LDTR
+    UINT64 w_LdtrSel;   UINT64 r_LdtrSel;
+    UINT64 w_LdtrBase;  UINT64 r_LdtrBase;
+    UINT64 w_LdtrLimit; UINT64 r_LdtrLimit;
+    UINT64 w_LdtrAr;    UINT64 r_LdtrAr;
+
+    // Descriptor tables
+    UINT64 w_GdtrBase;  UINT64 r_GdtrBase;
+    UINT64 w_GdtrLimit; UINT64 r_GdtrLimit;
+    UINT64 w_IdtrBase;  UINT64 r_IdtrBase;
+    UINT64 w_IdtrLimit; UINT64 r_IdtrLimit;
+
+    // SYSENTER
+    UINT64 w_SysenterCs;   UINT64 r_SysenterCs;
+    UINT64 w_SysenterEsp;  UINT64 r_SysenterEsp;
+    UINT64 w_SysenterEip;  UINT64 r_SysenterEip;
+
+    // Host state (written values for context)
+    UINT64 hostCr0;
+    UINT64 hostCr3;
+    UINT64 hostCr4;
+    UINT64 hostEfer;
+    UINT64 hostRip;
+    UINT64 hostRsp;
+    USHORT hostCsSel;
+    USHORT hostSsSel;
+    USHORT hostDsSel;
+    USHORT hostEsSel;
+    USHORT hostFsSel;
+    USHORT hostGsSel;
+    USHORT hostTrSel;
+
+    // Controls
+    UINT64 pinCtls;
+    UINT64 procCtls;
+    UINT64 procCtls2;
+    UINT64 exitCtls;
+    UINT64 entryCtls;
+    UINT64 exceptionBitmap;
+    UINT64 linkPtr;
+
+    // Config summary
+    UINT64 eptEnabled;
+    UINT64 eptp;
+    UINT64 noLaunchExecuted;
+    UINT64 vmInstructionError;
+    UINT64 targetCpu;
+    UINT64 failureMask;
+    UINT64 flags;
+    UINT64 guestCodePa;
+    UINT64 guestCodeBytes;
+    UINT64 GuestDr7Valid;
+    UINT64 GuestDebugctlValid;
+    UINT64 GuestPatValid;
+    UINT64 GuestEferValid;
+    UINT64 EntryControlsDependenciesValid;
+    UINT64 EntryLoadDebugControls;
+    UINT64 EntryLoadIa32Pat;
+    UINT64 EntryLoadIa32Efer;
+    UINT64 EntryIa32eModeGuest;
+} APPEX_48A_GUEST_STATE_AUDIT;
+typedef APPEX_48A_GUEST_STATE_AUDIT *PAPPEX_48A_GUEST_STATE_AUDIT;
+
+// Fase 4.8C: open-source guided VMCS audit/launch result.
+typedef struct _APPEX_48C_VMCS_SEGMENT {
+    UINT64 Selector;
+    UINT64 Base;
+    UINT64 Limit;
+    UINT64 AccessRights;
+} APPEX_48C_VMCS_SEGMENT;
+typedef APPEX_48C_VMCS_SEGMENT *PAPPEX_48C_VMCS_SEGMENT;
+
+typedef struct _APPEX_48C_OPEN_SOURCE_GUIDED_VMCS_RESULT {
+    UINT32 Size;
+    UINT32 Version;
+
+    UINT64 TargetCpu;
+    UINT64 NoLaunchExecuted;
+    UINT64 RuntimeExecuted;
+    UINT64 VmxonExecuted;
+    UINT64 VmxonSucceeded;
+    UINT64 VmclearExecuted;
+    UINT64 VmclearSucceeded;
+    UINT64 VmptrldExecuted;
+    UINT64 VmptrldSucceeded;
+    UINT64 FullVmcsWritten;
+    UINT64 FullVmcsValidated;
+    UINT64 OpenSourceGuidedValidationPass;
+    UINT64 SegmentValidationPass;
+    UINT64 ControlsValidationPass;
+    UINT64 EptTranslationPlanValid;
+    UINT64 EptPointerEncodingValid;
+
+    UINT64 PinBasedControls;
+    UINT64 CpuBasedControls;
+    UINT64 SecondaryControls;
+    UINT64 ExitControls;
+    UINT64 EntryControls;
+    UINT64 ExceptionBitmap;
+    UINT64 LinkPointer;
+    UINT64 EptPointerEncoding;
+    UINT64 Eptp;
+    UINT64 EptpReadback;
+    UINT64 EptEnabledInControls;
+    UINT64 ActivateSecondaryControls;
+    UINT64 CpuidExiting;
+    UINT64 HltExiting;
+    UINT64 VmEntryIa32eMode;
+    UINT64 VmEntryLoadEfer;
+    UINT64 VmExitHost64;
+    UINT64 VmExitLoadEfer;
+
+    UINT64 GuestCr0;
+    UINT64 GuestCr3;
+    UINT64 GuestCr4;
+    UINT64 GuestRip;
+    UINT64 GuestRsp;
+    UINT64 GuestRflags;
+    UINT64 GuestIa32Efer;
+    UINT64 GuestDr7;
+    UINT64 GuestIa32Debugctl;
+    UINT64 GuestIa32Pat;
+    UINT64 GuestBackingPa;
+    UINT64 GuestStackBackingPa;
+    UINT64 GuestCodeBytes;
+    UINT64 GuestPml4Gpa;
+    UINT64 GuestPdptGpa;
+    UINT64 GuestPdGpa;
+    UINT64 GuestPtGpa;
+
+    UINT64 HostCr0;
+    UINT64 HostCr3;
+    UINT64 HostCr4;
+    UINT64 HostIa32Efer;
+    UINT64 HostRsp;
+    UINT64 HostRip;
+    UINT64 HostFsBase;
+    UINT64 HostGsBase;
+    UINT64 HostTrBase;
+    UINT64 HostGdtrBase;
+    UINT64 HostIdtrBase;
+
+    APPEX_48C_VMCS_SEGMENT GuestCs;
+    APPEX_48C_VMCS_SEGMENT GuestSs;
+    APPEX_48C_VMCS_SEGMENT GuestDs;
+    APPEX_48C_VMCS_SEGMENT GuestEs;
+    APPEX_48C_VMCS_SEGMENT GuestFs;
+    APPEX_48C_VMCS_SEGMENT GuestGs;
+    APPEX_48C_VMCS_SEGMENT GuestLdtr;
+    APPEX_48C_VMCS_SEGMENT GuestTr;
+
+    UINT64 VmlaunchExecuted;
+    UINT64 VmlaunchSucceeded;
+    UINT64 VmresumeExecuted;
+    UINT64 VmexitReached;
+    UINT64 ExitReason;
+    UINT64 ExitReasonBasic;
+    UINT64 ExitQualification;
+    UINT64 InstructionLength;
+    UINT64 GuestRipAfterExit;
+    UINT64 GuestRspAfterExit;
+    UINT64 GuestRflagsAfterExit;
+    UINT64 VmInstructionError;
+    UINT64 FirstLaunchVmreadStatus;
+    UINT64 VmxoffExecuted;
+    UINT64 VmxoffSucceeded;
+    UINT64 Cr4Original;
+    UINT64 Cr4Restored;
+    UINT64 AnyVmxOnAfter;
+    UINT64 AnyVmcsLoadedAfter;
+    UINT64 AnyLaunchedAfter;
+    UINT64 VmxonRegionPa;
+    UINT64 VmcsRegionPa;
+    UINT64 FailureMask;
+    UINT64 Flags;
+} APPEX_48C_OPEN_SOURCE_GUIDED_VMCS_RESULT;
+typedef APPEX_48C_OPEN_SOURCE_GUIDED_VMCS_RESULT *PAPPEX_48C_OPEN_SOURCE_GUIDED_VMCS_RESULT;
+
+#define APPEX_48C_FAIL_VMXON                 0x00000001ULL
+#define APPEX_48C_FAIL_VMCLEAR               0x00000002ULL
+#define APPEX_48C_FAIL_VMPTRLD               0x00000004ULL
+#define APPEX_48C_FAIL_VMCS_SETUP            0x00000008ULL
+#define APPEX_48C_FAIL_ALLOC                 0x00000010ULL
+#define APPEX_48C_FAIL_EPT_SETUP             0x00000020ULL
+#define APPEX_48C_FAIL_SEGMENT_MODEL         0x00000040ULL
+#define APPEX_48C_FAIL_CONTROL_MODEL         0x00000080ULL
+#define APPEX_48C_FAIL_EPTP_ENCODING         0x00000100ULL
+#define APPEX_48C_FAIL_VMREAD_VALIDATE       0x00000200ULL
+#define APPEX_48C_FAIL_VMLAUNCH              0x00000400ULL
+#define APPEX_48C_FAIL_VMERROR               0x00000800ULL
+#define APPEX_48C_FAIL_VMEXIT_NOT_SEEN       0x00001000ULL
+#define APPEX_48C_FAIL_EXIT_NOT_CPUID        0x00002000ULL
+#define APPEX_48C_FAIL_INSLEN_INVALID        0x00004000ULL
+#define APPEX_48C_FAIL_VMXOFF                0x00008000ULL
+#define APPEX_48C_FAIL_CR4_NOT_RESTORED      0x00010000ULL
+#define APPEX_48C_FAIL_EXCEPTION             0x00020000ULL
+
+#define APPEX_48C_FLAG_NO_RESUME             0x00000001ULL
+#define APPEX_48C_FLAG_AUDIT_PASS            0x00000002ULL
+#define APPEX_48C_FLAG_VMLAUNCH_OK           0x00000004ULL
+#define APPEX_48C_FLAG_VMEXIT_OK             0x00000008ULL
+#define APPEX_48C_FLAG_CPUID_EXIT            0x00000010ULL
+#define APPEX_48C_FLAG_FIRST_LAUNCH_PASS     0x00000020ULL
+
 // ASM helpers (implementados em vmx_helpers.asm)
 void AppexAsmReadGdtr(PAPPEX_DTR Dtr);
 void AppexAsmReadIdtr(PAPPEX_DTR Dtr);
@@ -1247,6 +1603,7 @@ void AppexVmexitStage0BVmxoffStubAsm(void);    // Fase 4.5L: VMEXIT stub with VM
 void AppexVmexitStage0CRestoreStateStubAsm(void); // Fase 4.5M: VMEXIT stub restores CR8/RFLAGS
 void AppexVmexitStage1ExitReasonStubAsm(void); // Fase 4.5N: VMEXIT stub reads VM_EXIT_REASON
 void AppexVmexitStage2AdvanceRipStubAsm(void); // Fase 4.5O: VMEXIT stub advances GUEST_RIP, no VMRESUME
+void AppexVmlaunchFirstCpuidExitStub(void); // Fase 4.8A: First VMLAUNCH CPUID exit ASM stub
 void AppexGuestCpuidCodeAsm(void);  // Fase 4.5I: guest code in executable driver .text
 UCHAR AppexVmlaunchSafeEnterAsm(void);  // safe ASM VMLAUNCH trampoline
 UCHAR AppexAsmVmxOffStatus(void);
@@ -1291,6 +1648,17 @@ extern volatile UINT64 g_Stage2VmreadStatusInstructionLen;
 extern volatile UINT64 g_Stage2VmreadStatusGuestRipBefore;
 extern volatile UINT64 g_Stage2VmwriteStatusGuestRip;
 extern volatile UINT64 g_Stage2VmreadStatusGuestRipAfter;
+
+// Fase 4.8A: First VMLAUNCH CPUID exit globals (exported to ASM stub)
+extern volatile UINT64 g_FirstLaunchExitReason;
+extern volatile UINT64 g_FirstLaunchExitQualification;
+extern volatile UINT64 g_FirstLaunchGuestRip;
+extern volatile UINT64 g_FirstLaunchGuestRsp;
+extern volatile UINT64 g_FirstLaunchGuestRflags;
+extern volatile UINT64 g_FirstLaunchInstructionLen;
+extern volatile UINT64 g_FirstLaunchVmxoffStatus;
+extern volatile UINT64 g_FirstLaunchVmreadStatus;
+extern volatile UINT64 g_FirstLaunchPhase;
 
 #ifdef __cplusplus
 }

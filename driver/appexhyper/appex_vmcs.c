@@ -17,17 +17,41 @@
 #define IA32_VMX_CR4_FIXED0             0x00000488
 #define IA32_VMX_CR4_FIXED1             0x00000489
 #define IA32_EFER                       0xC0000080
+#define IA32_PAT                        0x00000277
 #define MSR_FS_BASE                     0xC0000100
 #define MSR_GS_BASE                     0xC0000101
 #define IA32_SYSENTER_CS                0x00000174
 #define IA32_SYSENTER_ESP               0x00000175
 #define IA32_SYSENTER_EIP               0x00000176
 
+#define VM_ENTRY_LOAD_DEBUG_CTLS        (1ULL << 2)
+#define VM_ENTRY_IA32E_MODE_GUEST       (1ULL << 9)
+#define VM_ENTRY_LOAD_IA32_PAT          (1ULL << 14)
+#define VM_ENTRY_LOAD_IA32_EFER         (1ULL << 15)
+#define GUEST_DR7_SAFE_VALUE            0x400ULL
+#define GUEST_DEBUGCTL_SAFE_VALUE       0ULL
+
 static UINT64 AppexVmcsAdjustControl(UINT64 Desired, UINT64 MsrValue)
 {
     UINT64 mustBe1 = MsrValue & 0xFFFFFFFFULL;
     UINT64 allowed1 = (MsrValue >> 32) & 0xFFFFFFFFULL;
     return (Desired | mustBe1) & allowed1;
+}
+
+static BOOLEAN AppexVmcsIsValidPat(UINT64 pat)
+{
+    ULONG i;
+    for (i = 0; i < 8; ++i) {
+        UINT64 entry = (pat >> (i * 8)) & 0xFFULL;
+        UINT64 type = entry & 0x7ULL;
+        if ((entry & ~0x7ULL) != 0) {
+            return FALSE;
+        }
+        if (!(type == 0 || type == 1 || type == 4 || type == 5 || type == 6 || type == 7)) {
+            return FALSE;
+        }
+    }
+    return TRUE;
 }
 
 NTSTATUS AppexVmcsBuildControlPlan(PAPPEX_VMCS_BUILD_PLAN Plan)
@@ -186,6 +210,9 @@ NTSTATUS AppexVmcsBuildGuestStatePlan(APPEX_DEVICE_EXTENSION* DevExt,
     Plan->GuestCr4 = Plan->HostCr4;
     Plan->GuestEfer = Plan->HostEfer;
     Plan->GuestRflags = 0x2;
+    Plan->GuestDr7 = GUEST_DR7_SAFE_VALUE;
+    Plan->GuestIa32Debugctl = GUEST_DEBUGCTL_SAFE_VALUE;
+    Plan->GuestIa32Pat = __readmsr(IA32_PAT);
 
     for (i = 0; i < APPEX_MAX_PROCESSORS; i++) {
         if (DevExt->VmxState[i].GuestCodeAllocation && guestRip == 0) {
@@ -367,6 +394,23 @@ NTSTATUS AppexVmcsValidatePlan(PAPPEX_VMCS_BUILD_PLAN Plan)
         UINT64 entryIa32e = (Plan->VmEntryControls & (1ULL << 9)) != 0;
         UINT64 exitHostAddr = (Plan->VmExitControls & (1ULL << 9)) != 0;
         BOOLEAN controlsOk = entryIa32e && exitHostAddr;
+        if ((Plan->VmEntryControls & VM_ENTRY_LOAD_DEBUG_CTLS) != 0) {
+            controlsOk = controlsOk &&
+                (Plan->GuestDr7 == GUEST_DR7_SAFE_VALUE) &&
+                (Plan->GuestIa32Debugctl == GUEST_DEBUGCTL_SAFE_VALUE);
+        }
+        if ((Plan->VmEntryControls & VM_ENTRY_LOAD_IA32_PAT) != 0) {
+            controlsOk = controlsOk && AppexVmcsIsValidPat(Plan->GuestIa32Pat);
+        }
+        if ((Plan->VmEntryControls & VM_ENTRY_LOAD_IA32_EFER) != 0) {
+            controlsOk = controlsOk &&
+                ((Plan->GuestEfer & ((1ULL << 8) | (1ULL << 10))) == ((1ULL << 8) | (1ULL << 10)));
+        }
+        if ((Plan->VmEntryControls & VM_ENTRY_IA32E_MODE_GUEST) != 0) {
+            controlsOk = controlsOk &&
+                ((Plan->GuestCr0 & ((1ULL << 0) | (1ULL << 31))) == ((1ULL << 0) | (1ULL << 31))) &&
+                ((Plan->GuestCr4 & (1ULL << 5)) != 0);
+        }
         if (controlsOk) {
             Plan->ValidationMask |= APPEX_VMCS_PLAN_VALIDATION_CONTROLS;
         } else {

@@ -18,6 +18,8 @@
 #include "inc/appex_full_vmcs_smoke.h"
 #include "inc/appex_eptp_invept_smoke.h"
 #include "inc/appex_final_prelaunch_vmcs_ept.h"
+#include "inc/appex_first_vmlaunch_cpuid_exit.h"
+#include "inc/appex_48c_open_source_guided.h"
 
 
 DRIVER_INITIALIZE DriverEntry;
@@ -259,6 +261,16 @@ static NTSTATUS AppexEptpInveptSmokeNoLaunchWrapper(APPEX_DEVICE_EXTENSION* DevE
                                                      PAPPEX_EPTP_INVEPT_SMOKE_RESULT Result);
 static NTSTATUS AppexFinalPrelaunchVmcsEptNoLaunchWrapper(APPEX_DEVICE_EXTENSION* DevExt,
                                                            PAPPEX_FINAL_PRELAUNCH_VMCS_EPT_RESULT Result);
+static NTSTATUS AppexFirstVmlaunchCpuidExitWrapper(APPEX_DEVICE_EXTENSION* DevExt,
+                                                     PAPPEX_FIRST_VMLAUNCH_CPUID_EXIT_RESULT Result);
+static NTSTATUS AppexQuery48aGuestStatePrelaunchAuditNoLaunchWrapper(APPEX_DEVICE_EXTENSION* DevExt,
+                                                                      PAPPEX_48A_GUEST_STATE_AUDIT Result);
+static NTSTATUS Appex48cOpenSourceGuidedVmcsAuditNoLaunchWrapper(
+    APPEX_DEVICE_EXTENSION* DevExt,
+    PAPPEX_48C_OPEN_SOURCE_GUIDED_VMCS_RESULT Result);
+static NTSTATUS Appex48cOpenSourceGuidedFirstVmlaunchWrapper(
+    APPEX_DEVICE_EXTENSION* DevExt,
+    PAPPEX_48C_OPEN_SOURCE_GUIDED_VMCS_RESULT Result);
 static VOID     AppexSyncVcpuCoreFromLegacy(APPEX_DEVICE_EXTENSION* DevExt);
 
 NTSTATUS DriverEntry(PDRIVER_OBJECT DriverObject, PUNICODE_STRING RegistryPath)
@@ -1447,6 +1459,97 @@ static NTSTATUS AppexFinalPrelaunchVmcsEptNoLaunchWrapper(
 
     if (Result->VmInstructionError != 0) {
         Result->FailureMask |= APPEX_PRELAUNCH_FAIL_VMERROR;
+    }
+
+    return status;
+}
+
+static NTSTATUS AppexFirstVmlaunchCpuidExitWrapper(
+    APPEX_DEVICE_EXTENSION* DevExt,
+    PAPPEX_FIRST_VMLAUNCH_CPUID_EXIT_RESULT Result)
+{
+    NTSTATUS status;
+
+    if (!DevExt || !Result) return STATUS_INVALID_PARAMETER;
+
+    {
+        APPEX_VCPU_QUERY_STATE vcpuBefore;
+        RtlZeroMemory(&vcpuBefore, sizeof(vcpuBefore));
+        AppexQueryVcpuStateNoLaunch(DevExt, &vcpuBefore);
+    }
+
+    status = AppexFirstVmlaunchCpuidExit(Result);
+
+    {
+        APPEX_VCPU_QUERY_STATE vcpuAfter;
+        RtlZeroMemory(&vcpuAfter, sizeof(vcpuAfter));
+        AppexQueryVcpuStateNoLaunch(DevExt, &vcpuAfter);
+        if (vcpuAfter.AnyVmxOn) {
+            Result->FailureMask |= APPEX_FIRST_LAUNCH_FAIL_RESIDUAL_VMXON;
+        }
+        if (vcpuAfter.AnyLaunched) {
+            Result->FailureMask |= APPEX_FIRST_LAUNCH_FAIL_RESIDUAL_LAUNCHED;
+        }
+    }
+
+    if (Result->VmInstructionError != 0) {
+        Result->FailureMask |= APPEX_FIRST_LAUNCH_FAIL_VMERROR;
+    }
+
+    return status;
+}
+
+static NTSTATUS AppexQuery48aGuestStatePrelaunchAuditNoLaunchWrapper(
+    APPEX_DEVICE_EXTENSION* DevExt,
+    PAPPEX_48A_GUEST_STATE_AUDIT Result)
+{
+    if (!DevExt || !Result) return STATUS_INVALID_PARAMETER;
+    return AppexQuery48aGuestStatePrelaunchAuditNoLaunch(Result);
+}
+
+static NTSTATUS Appex48cOpenSourceGuidedVmcsAuditNoLaunchWrapper(
+    APPEX_DEVICE_EXTENSION* DevExt,
+    PAPPEX_48C_OPEN_SOURCE_GUIDED_VMCS_RESULT Result)
+{
+    NTSTATUS status;
+
+    if (!DevExt || !Result) return STATUS_INVALID_PARAMETER;
+    status = Appex48cOpenSourceGuidedVmcsAuditNoLaunch(Result);
+
+    {
+        APPEX_VCPU_QUERY_STATE vcpuAfter;
+        RtlZeroMemory(&vcpuAfter, sizeof(vcpuAfter));
+        AppexQueryVcpuStateNoLaunch(DevExt, &vcpuAfter);
+        if (vcpuAfter.AnyVmxOn) {
+            Result->AnyVmxOnAfter = vcpuAfter.AnyVmxOn;
+        }
+        if (vcpuAfter.AnyLaunched) {
+            Result->AnyLaunchedAfter = vcpuAfter.AnyLaunched;
+        }
+    }
+
+    return status;
+}
+
+static NTSTATUS Appex48cOpenSourceGuidedFirstVmlaunchWrapper(
+    APPEX_DEVICE_EXTENSION* DevExt,
+    PAPPEX_48C_OPEN_SOURCE_GUIDED_VMCS_RESULT Result)
+{
+    NTSTATUS status;
+
+    if (!DevExt || !Result) return STATUS_INVALID_PARAMETER;
+    status = Appex48cOpenSourceGuidedFirstVmlaunch(Result);
+
+    {
+        APPEX_VCPU_QUERY_STATE vcpuAfter;
+        RtlZeroMemory(&vcpuAfter, sizeof(vcpuAfter));
+        AppexQueryVcpuStateNoLaunch(DevExt, &vcpuAfter);
+        if (vcpuAfter.AnyVmxOn) {
+            Result->AnyVmxOnAfter = vcpuAfter.AnyVmxOn;
+        }
+        if (vcpuAfter.AnyLaunched) {
+            Result->AnyLaunchedAfter = vcpuAfter.AnyLaunched;
+        }
     }
 
     return status;
@@ -5423,6 +5526,70 @@ NTSTATUS AppexDeviceControl(PDEVICE_OBJECT DeviceObject, PIRP Irp)
             status = AppexFinalPrelaunchVmcsEptNoLaunchWrapper(devExt,
                 (PAPPEX_FINAL_PRELAUNCH_VMCS_EPT_RESULT)outputBuffer);
             bytesReturned = sizeof(APPEX_FINAL_PRELAUNCH_VMCS_EPT_RESULT);
+            break;
+        }
+
+        case IOCTL_APPEX_FIRST_VMLAUNCH_CPUID_EXIT:
+        {
+            status = AppexGetBufferedOutput(Irp,
+                                            irpSp,
+                                            sizeof(APPEX_FIRST_VMLAUNCH_CPUID_EXIT_RESULT),
+                                            &outputBuffer);
+            if (!NT_SUCCESS(status)) {
+                break;
+            }
+            RtlZeroMemory(outputBuffer, sizeof(APPEX_FIRST_VMLAUNCH_CPUID_EXIT_RESULT));
+            status = AppexFirstVmlaunchCpuidExitWrapper(devExt,
+                (PAPPEX_FIRST_VMLAUNCH_CPUID_EXIT_RESULT)outputBuffer);
+            bytesReturned = sizeof(APPEX_FIRST_VMLAUNCH_CPUID_EXIT_RESULT);
+            break;
+        }
+
+        case IOCTL_APPEX_QUERY_48A_GUEST_STATE_PRELAUNCH_AUDIT_NO_LAUNCH:
+        {
+            status = AppexGetBufferedOutput(Irp,
+                                            irpSp,
+                                            sizeof(APPEX_48A_GUEST_STATE_AUDIT),
+                                            &outputBuffer);
+            if (!NT_SUCCESS(status)) {
+                break;
+            }
+            RtlZeroMemory(outputBuffer, sizeof(APPEX_48A_GUEST_STATE_AUDIT));
+            status = AppexQuery48aGuestStatePrelaunchAuditNoLaunchWrapper(devExt,
+                (PAPPEX_48A_GUEST_STATE_AUDIT)outputBuffer);
+            bytesReturned = sizeof(APPEX_48A_GUEST_STATE_AUDIT);
+            break;
+        }
+
+        case IOCTL_APPEX_48C_OPEN_SOURCE_GUIDED_VMCS_AUDIT_NO_LAUNCH:
+        {
+            status = AppexGetBufferedOutput(Irp,
+                                            irpSp,
+                                            sizeof(APPEX_48C_OPEN_SOURCE_GUIDED_VMCS_RESULT),
+                                            &outputBuffer);
+            if (!NT_SUCCESS(status)) {
+                break;
+            }
+            RtlZeroMemory(outputBuffer, sizeof(APPEX_48C_OPEN_SOURCE_GUIDED_VMCS_RESULT));
+            status = Appex48cOpenSourceGuidedVmcsAuditNoLaunchWrapper(devExt,
+                (PAPPEX_48C_OPEN_SOURCE_GUIDED_VMCS_RESULT)outputBuffer);
+            bytesReturned = sizeof(APPEX_48C_OPEN_SOURCE_GUIDED_VMCS_RESULT);
+            break;
+        }
+
+        case IOCTL_APPEX_48C_OPEN_SOURCE_GUIDED_FIRST_VMLAUNCH:
+        {
+            status = AppexGetBufferedOutput(Irp,
+                                            irpSp,
+                                            sizeof(APPEX_48C_OPEN_SOURCE_GUIDED_VMCS_RESULT),
+                                            &outputBuffer);
+            if (!NT_SUCCESS(status)) {
+                break;
+            }
+            RtlZeroMemory(outputBuffer, sizeof(APPEX_48C_OPEN_SOURCE_GUIDED_VMCS_RESULT));
+            status = Appex48cOpenSourceGuidedFirstVmlaunchWrapper(devExt,
+                (PAPPEX_48C_OPEN_SOURCE_GUIDED_VMCS_RESULT)outputBuffer);
+            bytesReturned = sizeof(APPEX_48C_OPEN_SOURCE_GUIDED_VMCS_RESULT);
             break;
         }
 

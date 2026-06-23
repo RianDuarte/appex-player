@@ -34,6 +34,17 @@ EXTERN g_Stage2VmreadStatusGuestRipBefore:QWORD
 EXTERN g_Stage2VmwriteStatusGuestRip:QWORD
 EXTERN g_Stage2VmreadStatusGuestRipAfter:QWORD
 
+; Fase 4.8A: First VMLAUNCH CPUID exit globals
+EXTERN g_FirstLaunchExitReason:QWORD
+EXTERN g_FirstLaunchExitQualification:QWORD
+EXTERN g_FirstLaunchGuestRip:QWORD
+EXTERN g_FirstLaunchGuestRsp:QWORD
+EXTERN g_FirstLaunchGuestRflags:QWORD
+EXTERN g_FirstLaunchInstructionLen:QWORD
+EXTERN g_FirstLaunchVmxoffStatus:QWORD
+EXTERN g_FirstLaunchVmreadStatus:QWORD
+EXTERN g_FirstLaunchPhase:QWORD
+
 .CODE
 
 ;==============================================================================
@@ -751,5 +762,88 @@ AppexAsmInvept PROC
     or al, dl
     ret
 AppexAsmInvept ENDP
+
+;==============================================================================
+; AppexVmlaunchFirstCpuidExitStub - Fase 4.8A first clean VMLAUNCH CPUID exit.
+; Captures VM_EXIT_REASON, EXIT_QUALIFICATION, GUEST_RIP, GUEST_RSP,
+; GUEST_RFLAGS, VM_EXIT_INSTRUCTION_LEN, then VMXOFF + CR4 restore + return.
+; No C call, no DbgPrint, no VMRESUME, no Stage0/Stage1/Stage2 globals used.
+;==============================================================================
+AppexVmlaunchFirstCpuidExitStub PROC
+    ; Set phase marker: in stub.
+    mov rax, 1
+    mov QWORD PTR [g_FirstLaunchPhase], rax
+
+    ; VM_EXIT_REASON encoding 0x4402.
+    mov rcx, 04402h
+    vmread rax, rcx
+    setz dl
+    setc r8b
+    movzx edx, dl
+    shl r8b, 1
+    or dl, r8b
+    movzx edx, dl
+    mov QWORD PTR [g_FirstLaunchVmreadStatus], rdx
+    mov QWORD PTR [g_FirstLaunchExitReason], rax
+
+    ; EXIT_QUALIFICATION encoding 0x6400.
+    mov rcx, 06400h
+    vmread rax, rcx
+    mov QWORD PTR [g_FirstLaunchExitQualification], rax
+
+    ; GUEST_RIP encoding 0x681E.
+    mov rcx, 0681Eh
+    vmread rax, rcx
+    mov QWORD PTR [g_FirstLaunchGuestRip], rax
+
+    ; GUEST_RSP encoding 0x681C.
+    mov rcx, 0681Ch
+    vmread rax, rcx
+    mov QWORD PTR [g_FirstLaunchGuestRsp], rax
+
+    ; GUEST_RFLAGS encoding 0x6820.
+    mov rcx, 06820h
+    vmread rax, rcx
+    mov QWORD PTR [g_FirstLaunchGuestRflags], rax
+
+    ; VM_EXIT_INSTRUCTION_LEN encoding 0x440C.
+    mov rcx, 0440Ch
+    vmread rax, rcx
+    mov QWORD PTR [g_FirstLaunchInstructionLen], rax
+
+    ; VMXOFF inline.
+    vmxoff
+    setz al
+    setc dl
+    movzx eax, al
+    shl dl, 1
+    or al, dl
+    movzx eax, al
+    mov QWORD PTR [g_FirstLaunchVmxoffStatus], rax
+
+    ; Clear CR4.VMXE (bit 13).
+    mov rax, cr4
+    mov rcx, 0FFFFFFFFFFFFDFFFh
+    and rax, rcx
+    mov cr4, rax
+
+    ; Restore CR8.
+    mov rax, QWORD PTR [g_VmlaunchSavedCr8]
+    mov cr8, rax
+
+    ; Restore RFLAGS.
+    mov rax, QWORD PTR [g_VmlaunchSavedRflags]
+    push rax
+    popfq
+
+    cld
+
+    ; Set phase marker: returning.
+    mov rax, 2
+    mov QWORD PTR [g_FirstLaunchPhase], rax
+
+    mov rsp, QWORD PTR [g_VmlaunchOrigRsp]
+    jmp QWORD PTR [g_VmlaunchContRip]
+AppexVmlaunchFirstCpuidExitStub ENDP
 
 END

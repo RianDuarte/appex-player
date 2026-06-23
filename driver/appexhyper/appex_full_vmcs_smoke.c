@@ -13,6 +13,7 @@
 
 #define IA32_VMX_BASIC          0x00000480
 #define IA32_EFER               0xC0000080
+#define IA32_PAT                0x00000277
 #define MSR_FS_BASE             0xC0000100
 #define MSR_GS_BASE             0xC0000101
 #define IA32_SYSENTER_CS        0x00000174
@@ -66,7 +67,10 @@
 #define VMCS_GUEST_GDTR_LIMIT       0x00004810
 #define VMCS_GUEST_IDTR_BASE        0x00006818
 #define VMCS_GUEST_IDTR_LIMIT       0x00004812
+#define VMCS_GUEST_IA32_DEBUGCTL    0x00002802
+#define VMCS_GUEST_IA32_PAT         0x00002804
 #define VMCS_GUEST_IA32_EFER        0x00002806
+#define VMCS_GUEST_DR7              0x0000681A
 #define VMCS_GUEST_INTERRUPTIBILITY 0x00004824
 #define VMCS_GUEST_ACTIVITY         0x00004826
 #define VMCS_GUEST_SYSENTER_CS      0x0000482A
@@ -114,7 +118,10 @@
 #define FULL_HOST_COUNT  21
 
 // Guest state field count
-#define FULL_GUEST_COUNT 39
+#define FULL_GUEST_COUNT 42
+
+#define GUEST_DR7_SAFE_VALUE        0x400ULL
+#define GUEST_DEBUGCTL_SAFE_VALUE   0ULL
 
 typedef struct _VMCS_FIELD_ENTRY {
     UINT64 Encoding;
@@ -455,7 +462,10 @@ NTSTATUS AppexFullVmcsSetupSmokeNoLaunch(PAPPEX_FULL_VMCS_SETUP_SMOKE_RESULT Res
             guestFields[35].Encoding = VMCS_GUEST_RSP;             guestFields[35].Value = hostRsp;
             guestFields[36].Encoding = VMCS_GUEST_RIP;             guestFields[36].Value = hostRsp;
             guestFields[37].Encoding = VMCS_GUEST_RFLAGS;          guestFields[37].Value = 0x2;
-            guestFields[38].Encoding = VMCS_GUEST_IA32_EFER;       guestFields[38].Value = hostEfer;
+            guestFields[38].Encoding = VMCS_GUEST_DR7;             guestFields[38].Value = GUEST_DR7_SAFE_VALUE;
+            guestFields[39].Encoding = VMCS_GUEST_IA32_DEBUGCTL;   guestFields[39].Value = GUEST_DEBUGCTL_SAFE_VALUE;
+            guestFields[40].Encoding = VMCS_GUEST_IA32_PAT;        guestFields[40].Value = __readmsr(IA32_PAT);
+            guestFields[41].Encoding = VMCS_GUEST_IA32_EFER;       guestFields[41].Value = hostEfer;
 
             // Write guest state fields
             for (i = 0; i < FULL_GUEST_COUNT; i++, Result->VmwriteCount++) {

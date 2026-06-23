@@ -1,0 +1,10 @@
+#pragma once
+#include "appex_device.h"
+#include "appexhyper.h"
+
+NTSTATUS Appex48cOpenSourceGuidedVmcsAuditNoLaunch(
+    PAPPEX_48C_OPEN_SOURCE_GUIDED_VMCS_RESULT Result);
+
+NTSTATUS Appex48cOpenSourceGuidedFirstVmlaunch(
+    PAPPEX_48C_OPEN_SOURCE_GUIDED_VMCS_RESULT Result);
+
