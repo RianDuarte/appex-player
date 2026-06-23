@@ -107,6 +107,7 @@ EXTERN g_48fVmInstructionErrorAfterResume:QWORD
 EXTERN g_48fFinalVmclearStatus:QWORD
 EXTERN g_48fVmxoffStatus:QWORD
 EXTERN g_48fVmcsPa:QWORD
+EXTERN g_48fGuestContext:QWORD
 
 .CODE
 
@@ -1213,15 +1214,35 @@ Appex48eLimitedVmexitLoopCpuidCpuidHltStub ENDP
 ; No C call, no DbgPrint, no second VMRESUME.
 ;==============================================================================
 Appex48fCpuidEmulationBasicStub PROC
-    ; Check if this is first VMEXIT (g_48fVmresumeCount == 0)
-    mov r15, QWORD PTR [g_48fVmresumeCount]
-    test r15, r15
+    ; Save guest GPRs immediately. VMEXIT enters with guest GPR values, while
+    ; the host nonvolatile registers are restored later by AppexVmlaunchSafeEnterAsm.
+    mov QWORD PTR [g_48fGuestContext + 000h], rax
+    mov QWORD PTR [g_48fGuestContext + 008h], rcx
+    mov QWORD PTR [g_48fGuestContext + 010h], rdx
+    mov QWORD PTR [g_48fGuestContext + 018h], rbx
+    mov QWORD PTR [g_48fGuestContext + 028h], rbp
+    mov QWORD PTR [g_48fGuestContext + 030h], rsi
+    mov QWORD PTR [g_48fGuestContext + 038h], rdi
+    mov QWORD PTR [g_48fGuestContext + 040h], r8
+    mov QWORD PTR [g_48fGuestContext + 048h], r9
+    mov QWORD PTR [g_48fGuestContext + 050h], r10
+    mov QWORD PTR [g_48fGuestContext + 058h], r11
+    mov QWORD PTR [g_48fGuestContext + 060h], r12
+    mov QWORD PTR [g_48fGuestContext + 068h], r13
+    mov QWORD PTR [g_48fGuestContext + 070h], r14
+    mov QWORD PTR [g_48fGuestContext + 078h], r15
+
+    ; Check if this is first VMEXIT (g_48fVmresumeCount == 0).
+    mov r8, QWORD PTR [g_48fVmresumeCount]
+    test r8, r8
     jnz Appex48fSecondExit
 
     ; === First VMEXIT (CPUID) ===
     ; Save input GPRs (RAX=CPUID leaf, RCX=subleaf)
+    mov rax, QWORD PTR [g_48fGuestContext + 000h]
     mov QWORD PTR [g_48fGprRax], rax
-    mov QWORD PTR [g_48fGprRcx], rcx
+    mov rax, QWORD PTR [g_48fGuestContext + 008h]
+    mov QWORD PTR [g_48fGprRcx], rax
 
     ; Emulate CPUID leaf 0: EAX=1, vendor="APPEXHYPERV!"
     ; EBX='APPE'=0x45505041, EDX='XHYP'=0x50594858, ECX='ERV!'=0x21565245
@@ -1229,12 +1250,6 @@ Appex48fCpuidEmulationBasicStub PROC
     mov QWORD PTR [g_48fGprResultRbx], 045505041h
     mov QWORD PTR [g_48fGprResultRdx], 050594858h
     mov QWORD PTR [g_48fGprResultRcx], 021565245h
-
-    ; Copy output GPRs to registers for VMRESUME
-    mov rax, QWORD PTR [g_48fGprResultRax]
-    mov rbx, QWORD PTR [g_48fGprResultRbx]
-    mov rcx, QWORD PTR [g_48fGprResultRcx]
-    mov rdx, QWORD PTR [g_48fGprResultRdx]
 
     ; VM_EXIT_REASON
     mov rcx, 04402h
@@ -1250,6 +1265,16 @@ Appex48fCpuidEmulationBasicStub PROC
     mov rcx, 0681Eh
     vmread r10, rcx
     mov QWORD PTR [g_48fGuestRipBefore], r10
+
+    ; GUEST_RSP
+    mov rcx, 0681Ch
+    vmread rax, rcx
+    mov QWORD PTR [g_48fGuestContext + 020h], rax
+
+    ; GUEST_RFLAGS
+    mov rcx, 06820h
+    vmread rax, rcx
+    mov QWORD PTR [g_48fGuestContext + 080h], rax
 
     ; GuestRipTarget = RIP + len
     mov r11, r10
@@ -1280,25 +1305,40 @@ Appex48fCpuidEmulationBasicStub PROC
     movzx edx, dl
     mov QWORD PTR [g_48fVmreadStatus], rdx
     mov QWORD PTR [g_48fGuestRipReadback], rax
-    xor r12, r12
+    xor r10, r10
     cmp rax, QWORD PTR [g_48fGuestRipTarget]
-    sete r12b
-    mov QWORD PTR [g_48fGuestRipMatch], r12
+    sete r10b
+    mov QWORD PTR [g_48fGuestRipMatch], r10
     test rdx, rdx
     jne Appex48fCleanup
-    test r12, r12
+    test r10, r10
     je Appex48fCleanup
 
-    ; Restore output GPRs before VMRESUME
+    ; Count the one permitted VMRESUME before restoring guest GPRs.
+    mov r8, QWORD PTR [g_48fVmresumeCount]
+    inc r8
+    mov QWORD PTR [g_48fVmresumeCount], r8
+
+    ; Restore guest GPRs that CPUID must not modify. Do not touch RSP here:
+    ; VMRESUME loads guest RSP from the VMCS GUEST_RSP field.
+    mov rbp, QWORD PTR [g_48fGuestContext + 028h]
+    mov rsi, QWORD PTR [g_48fGuestContext + 030h]
+    mov rdi, QWORD PTR [g_48fGuestContext + 038h]
+    mov r8,  QWORD PTR [g_48fGuestContext + 040h]
+    mov r9,  QWORD PTR [g_48fGuestContext + 048h]
+    mov r10, QWORD PTR [g_48fGuestContext + 050h]
+    mov r11, QWORD PTR [g_48fGuestContext + 058h]
+    mov r12, QWORD PTR [g_48fGuestContext + 060h]
+    mov r13, QWORD PTR [g_48fGuestContext + 068h]
+    mov r14, QWORD PTR [g_48fGuestContext + 070h]
+    mov r15, QWORD PTR [g_48fGuestContext + 078h]
+
+    ; CPUID architectural outputs.
     mov rax, QWORD PTR [g_48fGprResultRax]
     mov rbx, QWORD PTR [g_48fGprResultRbx]
     mov rcx, QWORD PTR [g_48fGprResultRcx]
     mov rdx, QWORD PTR [g_48fGprResultRdx]
 
-    ; VMRESUME
-    mov r8, QWORD PTR [g_48fVmresumeCount]
-    inc r8
-    mov QWORD PTR [g_48fVmresumeCount], r8
     vmresume
 
     ; VMRESUME returns here only on VMfail

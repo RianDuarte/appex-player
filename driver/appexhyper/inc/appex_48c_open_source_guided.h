@@ -16,3 +16,6 @@ NTSTATUS Appex48eLimitedVmexitLoopCpuidCpuidHlt(
 
 NTSTATUS Appex48fCpuidEmulationBasic(
     PAPPEX_48F_CPUID_EMULATION_RESULT Result);
+
+NTSTATUS Appex48fVmexitStubContextAuditNoRuntime(
+    PAPPEX_48F_VMEXIT_STUB_CONTEXT_AUDIT Audit);

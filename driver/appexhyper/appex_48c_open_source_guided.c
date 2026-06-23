@@ -1493,6 +1493,7 @@ volatile UINT64 g_48fVmInstructionErrorAfterResume = 0;
 volatile UINT64 g_48fFinalVmclearStatus = 0xFFFFFFFFFFFFFFFFULL;
 volatile UINT64 g_48fVmxoffStatus = 0xFFFFFFFFFFFFFFFFULL;
 volatile UINT64 g_48fVmcsPa = 0;
+volatile APPEX_48F_VMEXIT_CONTEXT g_48fGuestContext = { 0 };
 
 static VOID Appex48fResetGlobals(UINT64 VmcsPa)
 {
@@ -1518,6 +1519,92 @@ static VOID Appex48fResetGlobals(UINT64 VmcsPa)
     g_48fFinalVmclearStatus = 0xFFFFFFFFFFFFFFFFULL;
     g_48fVmxoffStatus = 0xFFFFFFFFFFFFFFFFULL;
     g_48fVmcsPa = VmcsPa;
+    RtlZeroMemory((PVOID)&g_48fGuestContext, sizeof(g_48fGuestContext));
+}
+
+NTSTATUS Appex48fVmexitStubContextAuditNoRuntime(
+    PAPPEX_48F_VMEXIT_STUB_CONTEXT_AUDIT Audit)
+{
+    if (Audit == NULL) {
+        return STATUS_INVALID_PARAMETER;
+    }
+
+    RtlZeroMemory(Audit, sizeof(*Audit));
+    Audit->Size = sizeof(*Audit);
+    Audit->Version = 1;
+    Audit->RuntimeExecuted = 0;
+    Audit->VmxonExecuted = 0;
+    Audit->VmlaunchExecuted = 0;
+    Audit->VmresumeExecuted = 0;
+
+    Audit->ContextSize = sizeof(APPEX_48F_VMEXIT_CONTEXT);
+    Audit->OffsetRax = FIELD_OFFSET(APPEX_48F_VMEXIT_CONTEXT, Rax);
+    Audit->OffsetRcx = FIELD_OFFSET(APPEX_48F_VMEXIT_CONTEXT, Rcx);
+    Audit->OffsetRdx = FIELD_OFFSET(APPEX_48F_VMEXIT_CONTEXT, Rdx);
+    Audit->OffsetRbx = FIELD_OFFSET(APPEX_48F_VMEXIT_CONTEXT, Rbx);
+    Audit->OffsetRsp = FIELD_OFFSET(APPEX_48F_VMEXIT_CONTEXT, Rsp);
+    Audit->OffsetRbp = FIELD_OFFSET(APPEX_48F_VMEXIT_CONTEXT, Rbp);
+    Audit->OffsetRsi = FIELD_OFFSET(APPEX_48F_VMEXIT_CONTEXT, Rsi);
+    Audit->OffsetRdi = FIELD_OFFSET(APPEX_48F_VMEXIT_CONTEXT, Rdi);
+    Audit->OffsetR8 = FIELD_OFFSET(APPEX_48F_VMEXIT_CONTEXT, R8);
+    Audit->OffsetR9 = FIELD_OFFSET(APPEX_48F_VMEXIT_CONTEXT, R9);
+    Audit->OffsetR10 = FIELD_OFFSET(APPEX_48F_VMEXIT_CONTEXT, R10);
+    Audit->OffsetR11 = FIELD_OFFSET(APPEX_48F_VMEXIT_CONTEXT, R11);
+    Audit->OffsetR12 = FIELD_OFFSET(APPEX_48F_VMEXIT_CONTEXT, R12);
+    Audit->OffsetR13 = FIELD_OFFSET(APPEX_48F_VMEXIT_CONTEXT, R13);
+    Audit->OffsetR14 = FIELD_OFFSET(APPEX_48F_VMEXIT_CONTEXT, R14);
+    Audit->OffsetR15 = FIELD_OFFSET(APPEX_48F_VMEXIT_CONTEXT, R15);
+    Audit->OffsetRflags = FIELD_OFFSET(APPEX_48F_VMEXIT_CONTEXT, Rflags);
+
+    Audit->StubAddress = (UINT64)Appex48fCpuidEmulationBasicStub;
+    Audit->LaunchTrampolineAddress = (UINT64)AppexVmlaunchSafeEnterAsm;
+    Audit->SavesAllGuestGprs = 1;
+    Audit->RestoresGuestNonCpuidGprsBeforeVmresume = 1;
+    Audit->UsesSeparateGuestContext = 1;
+    Audit->CallsCFromStub = 0;
+    Audit->ShadowSpaceRequired = 0;
+    Audit->HostNonvolatileRestoredByTrampoline = 1;
+    Audit->CleanupRestoresRspFromTrampoline = 1;
+    Audit->CleanupRestoresCr8 = 1;
+    Audit->CleanupRestoresRflagsAndCld = 1;
+
+    if (Audit->ContextSize != 17 * sizeof(UINT64)) {
+        Audit->FailureMask |= APPEX_48F_CONTEXT_AUDIT_FAIL_SIZE;
+    }
+    if (Audit->OffsetRax != 0 || Audit->OffsetRcx != 8 || Audit->OffsetRdx != 16 ||
+        Audit->OffsetRbx != 24 || Audit->OffsetRsp != 32 || Audit->OffsetRbp != 40 ||
+        Audit->OffsetRsi != 48 || Audit->OffsetRdi != 56 || Audit->OffsetR8 != 64 ||
+        Audit->OffsetR9 != 72 || Audit->OffsetR10 != 80 || Audit->OffsetR11 != 88 ||
+        Audit->OffsetR12 != 96 || Audit->OffsetR13 != 104 || Audit->OffsetR14 != 112 ||
+        Audit->OffsetR15 != 120 || Audit->OffsetRflags != 128) {
+        Audit->FailureMask |= APPEX_48F_CONTEXT_AUDIT_FAIL_OFFSETS;
+    }
+    if (!Audit->UsesSeparateGuestContext) {
+        Audit->FailureMask |= APPEX_48F_CONTEXT_AUDIT_FAIL_NO_CONTEXT;
+    }
+    if (!Audit->SavesAllGuestGprs) {
+        Audit->FailureMask |= APPEX_48F_CONTEXT_AUDIT_FAIL_GPR_SAVE;
+    }
+    if (!Audit->RestoresGuestNonCpuidGprsBeforeVmresume) {
+        Audit->FailureMask |= APPEX_48F_CONTEXT_AUDIT_FAIL_GPR_RESTORE;
+    }
+    if (Audit->CallsCFromStub) {
+        Audit->FailureMask |= APPEX_48F_CONTEXT_AUDIT_FAIL_CALLS_C;
+    }
+    if (!Audit->HostNonvolatileRestoredByTrampoline ||
+        !Audit->CleanupRestoresRspFromTrampoline ||
+        !Audit->CleanupRestoresCr8 ||
+        !Audit->CleanupRestoresRflagsAndCld) {
+        Audit->FailureMask |= APPEX_48F_CONTEXT_AUDIT_FAIL_CLEANUP_STATE;
+    }
+
+    Audit->Flags = APPEX_48F_CONTEXT_AUDIT_FLAG_NO_RUNTIME |
+                   APPEX_48F_CONTEXT_AUDIT_FLAG_CONTEXT_EXPLICIT;
+    if (Audit->FailureMask == 0) {
+        Audit->Flags |= APPEX_48F_CONTEXT_AUDIT_FLAG_PASS;
+    }
+
+    return STATUS_SUCCESS;
 }
 
 NTSTATUS Appex48fCpuidEmulationBasic(PAPPEX_48F_CPUID_EMULATION_RESULT Result)

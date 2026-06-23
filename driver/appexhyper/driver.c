@@ -280,6 +280,9 @@ static NTSTATUS Appex48eLimitedVmexitLoopCpuidCpuidHltWrapper(
 static NTSTATUS Appex48fCpuidEmulationBasicWrapper(
     APPEX_DEVICE_EXTENSION* DevExt,
     PAPPEX_48F_CPUID_EMULATION_RESULT Result);
+static NTSTATUS Appex48fVmexitStubContextAuditNoRuntimeWrapper(
+    APPEX_DEVICE_EXTENSION* DevExt,
+    PAPPEX_48F_VMEXIT_STUB_CONTEXT_AUDIT Audit);
 static VOID     AppexSyncVcpuCoreFromLegacy(APPEX_DEVICE_EXTENSION* DevExt);
 
 NTSTATUS DriverEntry(PDRIVER_OBJECT DriverObject, PUNICODE_STRING RegistryPath)
@@ -1622,6 +1625,16 @@ static NTSTATUS Appex48fCpuidEmulationBasicWrapper(
     status = Appex48fCpuidEmulationBasic(Result);
 
     return status;
+}
+
+static NTSTATUS Appex48fVmexitStubContextAuditNoRuntimeWrapper(
+    APPEX_DEVICE_EXTENSION* DevExt,
+    PAPPEX_48F_VMEXIT_STUB_CONTEXT_AUDIT Audit)
+{
+    UNREFERENCED_PARAMETER(DevExt);
+
+    if (!Audit) return STATUS_INVALID_PARAMETER;
+    return Appex48fVmexitStubContextAuditNoRuntime(Audit);
 }
 
 static NTSTATUS AppexAllocHostStack(APPEX_DEVICE_EXTENSION* DevExt,
@@ -5707,6 +5720,22 @@ NTSTATUS AppexDeviceControl(PDEVICE_OBJECT DeviceObject, PIRP Irp)
             status = Appex48fCpuidEmulationBasicWrapper(devExt,
                 (PAPPEX_48F_CPUID_EMULATION_RESULT)outputBuffer);
             bytesReturned = sizeof(APPEX_48F_CPUID_EMULATION_RESULT);
+            break;
+        }
+
+        case IOCTL_APPEX_48F_VMEXIT_STUB_CONTEXT_AUDIT_NO_RUNTIME:
+        {
+            status = AppexGetBufferedOutput(Irp,
+                                            irpSp,
+                                            sizeof(APPEX_48F_VMEXIT_STUB_CONTEXT_AUDIT),
+                                            &outputBuffer);
+            if (!NT_SUCCESS(status)) {
+                break;
+            }
+            RtlZeroMemory(outputBuffer, sizeof(APPEX_48F_VMEXIT_STUB_CONTEXT_AUDIT));
+            status = Appex48fVmexitStubContextAuditNoRuntimeWrapper(devExt,
+                (PAPPEX_48F_VMEXIT_STUB_CONTEXT_AUDIT)outputBuffer);
+            bytesReturned = sizeof(APPEX_48F_VMEXIT_STUB_CONTEXT_AUDIT);
             break;
         }
 
