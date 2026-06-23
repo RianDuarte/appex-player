@@ -277,6 +277,9 @@ static NTSTATUS Appex48dFirstVmresumeCpuidHltWrapper(
 static NTSTATUS Appex48eLimitedVmexitLoopCpuidCpuidHltWrapper(
     APPEX_DEVICE_EXTENSION* DevExt,
     PAPPEX_48E_LIMITED_VMEXIT_LOOP_RESULT Result);
+static NTSTATUS Appex48fCpuidEmulationBasicWrapper(
+    APPEX_DEVICE_EXTENSION* DevExt,
+    PAPPEX_48F_CPUID_EMULATION_RESULT Result);
 static VOID     AppexSyncVcpuCoreFromLegacy(APPEX_DEVICE_EXTENSION* DevExt);
 
 NTSTATUS DriverEntry(PDRIVER_OBJECT DriverObject, PUNICODE_STRING RegistryPath)
@@ -1605,6 +1608,18 @@ static NTSTATUS Appex48eLimitedVmexitLoopCpuidCpuidHltWrapper(
             Result->AnyLaunchedAfter = vcpuAfter.AnyLaunched;
         }
     }
+
+    return status;
+}
+
+static NTSTATUS Appex48fCpuidEmulationBasicWrapper(
+    APPEX_DEVICE_EXTENSION* DevExt,
+    PAPPEX_48F_CPUID_EMULATION_RESULT Result)
+{
+    NTSTATUS status;
+
+    if (!DevExt || !Result) return STATUS_INVALID_PARAMETER;
+    status = Appex48fCpuidEmulationBasic(Result);
 
     return status;
 }
@@ -5676,6 +5691,22 @@ NTSTATUS AppexDeviceControl(PDEVICE_OBJECT DeviceObject, PIRP Irp)
             status = Appex48eLimitedVmexitLoopCpuidCpuidHltWrapper(devExt,
                 (PAPPEX_48E_LIMITED_VMEXIT_LOOP_RESULT)outputBuffer);
             bytesReturned = sizeof(APPEX_48E_LIMITED_VMEXIT_LOOP_RESULT);
+            break;
+        }
+
+        case IOCTL_APPEX_48F_CPUID_EMULATION_BASIC:
+        {
+            status = AppexGetBufferedOutput(Irp,
+                                            irpSp,
+                                            sizeof(APPEX_48F_CPUID_EMULATION_RESULT),
+                                            &outputBuffer);
+            if (!NT_SUCCESS(status)) {
+                break;
+            }
+            RtlZeroMemory(outputBuffer, sizeof(APPEX_48F_CPUID_EMULATION_RESULT));
+            status = Appex48fCpuidEmulationBasicWrapper(devExt,
+                (PAPPEX_48F_CPUID_EMULATION_RESULT)outputBuffer);
+            bytesReturned = sizeof(APPEX_48F_CPUID_EMULATION_RESULT);
             break;
         }
 

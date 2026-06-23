@@ -84,6 +84,30 @@ EXTERN g_48eFinalVmclearStatus:QWORD
 EXTERN g_48eVmxoffStatus:QWORD
 EXTERN g_48eVmcsPa:QWORD
 
+; Fase 4.8F: CPUID emulation basic globals
+EXTERN g_48fFirstExitReason:QWORD
+EXTERN g_48fFirstInstLen:QWORD
+EXTERN g_48fGuestRipBefore:QWORD
+EXTERN g_48fGuestRipTarget:QWORD
+EXTERN g_48fGuestRipReadback:QWORD
+EXTERN g_48fGuestRipMatch:QWORD
+EXTERN g_48fVmwriteStatus:QWORD
+EXTERN g_48fVmreadStatus:QWORD
+EXTERN g_48fGprRax:QWORD
+EXTERN g_48fGprRcx:QWORD
+EXTERN g_48fGprResultRax:QWORD
+EXTERN g_48fGprResultRbx:QWORD
+EXTERN g_48fGprResultRcx:QWORD
+EXTERN g_48fGprResultRdx:QWORD
+EXTERN g_48fVmresumeCount:QWORD
+EXTERN g_48fSecondExitReason:QWORD
+EXTERN g_48fSecondInstLen:QWORD
+EXTERN g_48fFinalGuestRip:QWORD
+EXTERN g_48fVmInstructionErrorAfterResume:QWORD
+EXTERN g_48fFinalVmclearStatus:QWORD
+EXTERN g_48fVmxoffStatus:QWORD
+EXTERN g_48fVmcsPa:QWORD
+
 .CODE
 
 ;==============================================================================
@@ -1181,5 +1205,166 @@ Appex48eCleanup:
     mov rsp, QWORD PTR [g_VmlaunchOrigRsp]
     jmp QWORD PTR [g_VmlaunchContRip]
 Appex48eLimitedVmexitLoopCpuidCpuidHltStub ENDP
+
+;==============================================================================
+; Appex48fCpuidEmulationBasicStub - Fase 4.8F.
+; First VMEXIT: CPUID -> save GPRs -> emul CPUID leaf0 -> set GPRs ->
+; advance RIP -> one VMRESUME. Second VMEXIT: HLT -> capture -> VMCLEAR/VMXOFF.
+; No C call, no DbgPrint, no second VMRESUME.
+;==============================================================================
+Appex48fCpuidEmulationBasicStub PROC
+    ; Check if this is first VMEXIT (g_48fVmresumeCount == 0)
+    mov r15, QWORD PTR [g_48fVmresumeCount]
+    test r15, r15
+    jnz Appex48fSecondExit
+
+    ; === First VMEXIT (CPUID) ===
+    ; Save input GPRs (RAX=CPUID leaf, RCX=subleaf)
+    mov QWORD PTR [g_48fGprRax], rax
+    mov QWORD PTR [g_48fGprRcx], rcx
+
+    ; Emulate CPUID leaf 0: EAX=1, vendor="APPEXHYPERV!"
+    ; EBX='APPE'=0x45505041, EDX='XHYP'=0x50594858, ECX='ERV!'=0x21565245
+    mov QWORD PTR [g_48fGprResultRax], 1
+    mov QWORD PTR [g_48fGprResultRbx], 045505041h
+    mov QWORD PTR [g_48fGprResultRdx], 050594858h
+    mov QWORD PTR [g_48fGprResultRcx], 021565245h
+
+    ; Copy output GPRs to registers for VMRESUME
+    mov rax, QWORD PTR [g_48fGprResultRax]
+    mov rbx, QWORD PTR [g_48fGprResultRbx]
+    mov rcx, QWORD PTR [g_48fGprResultRcx]
+    mov rdx, QWORD PTR [g_48fGprResultRdx]
+
+    ; VM_EXIT_REASON
+    mov rcx, 04402h
+    vmread r8, rcx
+    mov QWORD PTR [g_48fFirstExitReason], r8
+
+    ; VM_EXIT_INSTRUCTION_LEN
+    mov rcx, 0440Ch
+    vmread r9, rcx
+    mov QWORD PTR [g_48fFirstInstLen], r9
+
+    ; GUEST_RIP
+    mov rcx, 0681Eh
+    vmread r10, rcx
+    mov QWORD PTR [g_48fGuestRipBefore], r10
+
+    ; GuestRipTarget = RIP + len
+    mov r11, r10
+    add r11, r9
+    mov QWORD PTR [g_48fGuestRipTarget], r11
+
+    ; VMWRITE GUEST_RIP = target
+    mov rcx, 0681Eh
+    vmwrite rcx, r11
+    setz al
+    setc dl
+    movzx eax, al
+    shl dl, 1
+    or al, dl
+    movzx eax, al
+    mov QWORD PTR [g_48fVmwriteStatus], rax
+    test rax, rax
+    jne Appex48fCleanup
+
+    ; Read back GUEST_RIP
+    mov rcx, 0681Eh
+    vmread rax, rcx
+    setz dl
+    setc r8b
+    movzx edx, dl
+    shl r8b, 1
+    or dl, r8b
+    movzx edx, dl
+    mov QWORD PTR [g_48fVmreadStatus], rdx
+    mov QWORD PTR [g_48fGuestRipReadback], rax
+    xor r12, r12
+    cmp rax, QWORD PTR [g_48fGuestRipTarget]
+    sete r12b
+    mov QWORD PTR [g_48fGuestRipMatch], r12
+    test rdx, rdx
+    jne Appex48fCleanup
+    test r12, r12
+    je Appex48fCleanup
+
+    ; Restore output GPRs before VMRESUME
+    mov rax, QWORD PTR [g_48fGprResultRax]
+    mov rbx, QWORD PTR [g_48fGprResultRbx]
+    mov rcx, QWORD PTR [g_48fGprResultRcx]
+    mov rdx, QWORD PTR [g_48fGprResultRdx]
+
+    ; VMRESUME
+    mov r8, QWORD PTR [g_48fVmresumeCount]
+    inc r8
+    mov QWORD PTR [g_48fVmresumeCount], r8
+    vmresume
+
+    ; VMRESUME returns here only on VMfail
+    setz al
+    setc dl
+    movzx eax, al
+    shl dl, 1
+    or al, dl
+    movzx eax, al
+    mov QWORD PTR [g_48fVmxoffStatus], rax
+    mov rcx, 04400h
+    vmread rax, rcx
+    mov QWORD PTR [g_48fVmInstructionErrorAfterResume], rax
+    jmp Appex48fCleanup
+
+Appex48fSecondExit:
+    ; Second VMEXIT (expected HLT)
+    mov rcx, 04402h
+    vmread rax, rcx
+    mov QWORD PTR [g_48fSecondExitReason], rax
+
+    mov rcx, 0440Ch
+    vmread rax, rcx
+    mov QWORD PTR [g_48fSecondInstLen], rax
+
+    mov rcx, 0681Eh
+    vmread rax, rcx
+    mov QWORD PTR [g_48fFinalGuestRip], rax
+
+Appex48fCleanup:
+    vmclear QWORD PTR [g_48fVmcsPa]
+    setz al
+    setc dl
+    movzx eax, al
+    shl dl, 1
+    or al, dl
+    movzx eax, al
+    mov QWORD PTR [g_48fFinalVmclearStatus], rax
+
+    vmxoff
+    setz al
+    setc dl
+    movzx eax, al
+    shl dl, 1
+    or al, dl
+    movzx eax, al
+    mov QWORD PTR [g_48fVmxoffStatus], rax
+
+    ; Clear CR4.VMXE
+    mov rax, cr4
+    mov rcx, 0FFFFFFFFFFFFDFFFh
+    and rax, rcx
+    mov cr4, rax
+
+    ; Restore CR8
+    mov rax, QWORD PTR [g_VmlaunchSavedCr8]
+    mov cr8, rax
+
+    ; Restore RFLAGS
+    mov rax, QWORD PTR [g_VmlaunchSavedRflags]
+    push rax
+    popfq
+    cld
+
+    mov rsp, QWORD PTR [g_VmlaunchOrigRsp]
+    jmp QWORD PTR [g_VmlaunchContRip]
+Appex48fCpuidEmulationBasicStub ENDP
 
 END

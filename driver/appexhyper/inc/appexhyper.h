@@ -100,6 +100,8 @@ extern "C" {
 #define IOCTL_APPEX_48D_FIRST_VMRESUME_CPUID_HLT                 CTL_CODE(FILE_DEVICE_UNKNOWN, 0x845, METHOD_BUFFERED, FILE_ANY_ACCESS)
 // Fase 4.8E: limited VMEXIT loop over CPUID; CPUID; HLT, max 2 VMRESUMEs.
 #define IOCTL_APPEX_48E_LIMITED_VMEXIT_LOOP_CPUID_CPUID_HLT      CTL_CODE(FILE_DEVICE_UNKNOWN, 0x846, METHOD_BUFFERED, FILE_ANY_ACCESS)
+// Fase 4.8F: CPUID emulation basic. One VMLAUNCH, one VMRESUME, CPUID leaf 0 emulation.
+#define IOCTL_APPEX_48F_CPUID_EMULATION_BASIC                    CTL_CODE(FILE_DEVICE_UNKNOWN, 0x847, METHOD_BUFFERED, FILE_ANY_ACCESS)
 #define IOCTL_APPEX_FREE_GUEST_REGIONS    CTL_CODE(FILE_DEVICE_UNKNOWN, 0x826, METHOD_BUFFERED, FILE_ANY_ACCESS)
 #define IOCTL_APPEX_GET_GUEST_REGIONS     CTL_CODE(FILE_DEVICE_UNKNOWN, 0x827, METHOD_BUFFERED, FILE_ANY_ACCESS)
 
@@ -1765,6 +1767,83 @@ typedef APPEX_48E_LIMITED_VMEXIT_LOOP_RESULT *PAPPEX_48E_LIMITED_VMEXIT_LOOP_RES
 #define APPEX_48E_FLAG_TWO_VMRESUMES         0x00000010ULL
 #define APPEX_48E_FLAG_FINAL_PASS            0x00000020ULL
 
+// Fase 4.8F: CPUID emulation basic result
+typedef struct _APPEX_48F_CPUID_EMULATION_RESULT {
+    UINT32 Size;
+    UINT32 Version;
+    UINT64 TargetCpu;
+
+    UINT64 VmxonExecuted;
+    UINT64 VmxonSucceeded;
+    UINT64 VmclearExecuted;
+    UINT64 VmclearSucceeded;
+    UINT64 VmptrldExecuted;
+    UINT64 VmptrldSucceeded;
+    UINT64 VmcsBuilt;
+    UINT64 VmcsValidated;
+
+    UINT64 VmlaunchExecuted;
+    UINT64 VmlaunchSucceeded;
+    UINT64 FirstVmexitReached;
+    UINT64 FirstExitReason;
+    UINT64 FirstExitReasonBasic;
+    UINT64 FirstExitInstructionLength;
+    UINT64 CpuidInputEax;
+    UINT64 CpuidInputEcx;
+    UINT64 CpuidOutputEax;
+    UINT64 CpuidOutputEbx;
+    UINT64 CpuidOutputEcx;
+    UINT64 CpuidOutputEdx;
+    UINT64 GuestRipBeforeAdvance;
+    UINT64 GuestRipTarget;
+    UINT64 GuestRipReadbackAfterWrite;
+    UINT64 GuestRipReadbackMatchesTarget;
+    UINT64 VmresumeExecuted;
+    UINT64 VmresumeSucceeded;
+    UINT64 VmresumeCount;
+    UINT64 SecondVmexitReached;
+    UINT64 SecondExitReason;
+    UINT64 SecondExitReasonBasic;
+    UINT64 SecondExitInstructionLength;
+    UINT64 FinalGuestRip;
+    UINT64 VmInstructionErrorAfterLaunch;
+    UINT64 VmInstructionErrorAfterResume;
+    UINT64 VmxoffExecuted;
+    UINT64 VmxoffSucceeded;
+    UINT64 Cr4Original;
+    UINT64 Cr4Restored;
+    UINT64 FailureMask;
+    UINT64 Flags;
+} APPEX_48F_CPUID_EMULATION_RESULT;
+typedef APPEX_48F_CPUID_EMULATION_RESULT *PAPPEX_48F_CPUID_EMULATION_RESULT;
+
+#define APPEX_48F_FAIL_VMXON                 0x00000001ULL
+#define APPEX_48F_FAIL_VMCLEAR               0x00000002ULL
+#define APPEX_48F_FAIL_VMPTRLD               0x00000004ULL
+#define APPEX_48F_FAIL_VMCS_BUILD            0x00000008ULL
+#define APPEX_48F_FAIL_VMLAUNCH              0x00000010ULL
+#define APPEX_48F_FAIL_FIRST_EXIT            0x00000020ULL
+#define APPEX_48F_FAIL_FIRST_NOT_CPUID       0x00000040ULL
+#define APPEX_48F_FAIL_FIRST_INSLEN          0x00000080ULL
+#define APPEX_48F_FAIL_RIP_ADVANCE           0x00000100ULL
+#define APPEX_48F_FAIL_GUEST_RIP_VMWRITE     0x00000200ULL
+#define APPEX_48F_FAIL_GUEST_RIP_READBACK    0x00000400ULL
+#define APPEX_48F_FAIL_VMRESUME              0x00000800ULL
+#define APPEX_48F_FAIL_TOO_MANY_RESUMES      0x00001000ULL
+#define APPEX_48F_FAIL_SECOND_EXIT           0x00002000ULL
+#define APPEX_48F_FAIL_SECOND_NOT_HLT        0x00004000ULL
+#define APPEX_48F_FAIL_VMXOFF                0x00008000ULL
+#define APPEX_48F_FAIL_CR4_NOT_RESTORED      0x00010000ULL
+#define APPEX_48F_FAIL_EXCEPTION             0x00020000ULL
+#define APPEX_48F_FAIL_CPUID_OUTPUT          0x00040000ULL
+
+#define APPEX_48F_FLAG_VMLAUNCH_OK           0x00000001ULL
+#define APPEX_48F_FLAG_FIRST_CPUID_EXIT      0x00000002ULL
+#define APPEX_48F_FLAG_RIP_ADVANCED          0x00000004ULL
+#define APPEX_48F_FLAG_VMRESUME_OK           0x00000008ULL
+#define APPEX_48F_FLAG_SECOND_HLT_EXIT       0x00000010ULL
+#define APPEX_48F_FLAG_FINAL_PASS            0x00000020ULL
+
 // ASM helpers (implementados em vmx_helpers.asm)
 void AppexAsmReadGdtr(PAPPEX_DTR Dtr);
 void AppexAsmReadIdtr(PAPPEX_DTR Dtr);
@@ -1787,6 +1866,7 @@ void AppexVmexitStage2AdvanceRipStubAsm(void); // Fase 4.5O: VMEXIT stub advance
 void AppexVmlaunchFirstCpuidExitStub(void); // Fase 4.8A: First VMLAUNCH CPUID exit ASM stub
 void Appex48dFirstVmresumeCpuidHltStub(void); // Fase 4.8D: CPUID exit, one VMRESUME, HLT exit
 void Appex48eLimitedVmexitLoopCpuidCpuidHltStub(void); // Fase 4.8E: CPUID, CPUID, HLT limited loop
+void Appex48fCpuidEmulationBasicStub(void); // Fase 4.8F: CPUID emulation with GPR save/restore + VMRESUME
 void AppexGuestCpuidCodeAsm(void);  // Fase 4.5I: guest code in executable driver .text
 UCHAR AppexVmlaunchSafeEnterAsm(void);  // safe ASM VMLAUNCH trampoline
 UCHAR AppexAsmVmxOffStatus(void);

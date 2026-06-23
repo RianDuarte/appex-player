@@ -13,3 +13,6 @@ NTSTATUS Appex48dFirstVmresumeCpuidHlt(
 
 NTSTATUS Appex48eLimitedVmexitLoopCpuidCpuidHlt(
     PAPPEX_48E_LIMITED_VMEXIT_LOOP_RESULT Result);
+
+NTSTATUS Appex48fCpuidEmulationBasic(
+    PAPPEX_48F_CPUID_EMULATION_RESULT Result);
