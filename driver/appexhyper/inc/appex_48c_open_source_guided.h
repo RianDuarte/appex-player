@@ -8,3 +8,5 @@ NTSTATUS Appex48cOpenSourceGuidedVmcsAuditNoLaunch(
 NTSTATUS Appex48cOpenSourceGuidedFirstVmlaunch(
     PAPPEX_48C_OPEN_SOURCE_GUIDED_VMCS_RESULT Result);
 
+NTSTATUS Appex48dFirstVmresumeCpuidHlt(
+    PAPPEX_48D_FIRST_VMRESUME_CPUID_HLT_RESULT Result);

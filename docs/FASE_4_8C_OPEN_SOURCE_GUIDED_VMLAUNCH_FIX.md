@@ -325,3 +325,31 @@ PASS final da fase:
 - VMXOFF no stub: PASS.
 - CR4 restaurado: PASS.
 - FailureMask final: `0x0`.
+
+## Nota Pos-4.8D
+
+Em 2026-06-22, a fase seguinte `4.8D - First Controlled VMRESUME CPUID-to-HLT` foi implementada e executada uma unica vez.
+
+O PASS da 4.8C permanece valido:
+
+```text
+Audit 0x843 = PASS
+Launch 0x844 = PASS
+ExitReasonBasic = 0xA CPUID
+InstructionLength = 2
+FailureMask = 0
+```
+
+Resultado da 4.8D:
+
+```text
+VMLAUNCH = PASS
+First VMEXIT = CPUID 0xA
+VMRESUME count = 1
+Second VMEXIT = CPUID 0xA, nao HLT 0xC
+FailureMask = 0x800
+Sem BSOD/freeze
+Servico final STOPPED
+```
+
+Interpretacao: a 4.8D nao invalida a 4.8C. Ela indica um problema novo e mais estreito no caminho de `VMWRITE GUEST_RIP`/readback antes do `VMRESUME`.
