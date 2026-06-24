@@ -147,6 +147,11 @@ extern "C" {
 // Fase 4.8S: external flat guest payload loader
 #define IOCTL_APPEX_48S_EXTERNAL_FLAT_GUEST_PAYLOAD     CTL_CODE(FILE_DEVICE_UNKNOWN, 0x860, METHOD_BUFFERED, FILE_ANY_ACCESS)
 #define IOCTL_APPEX_48S_PAYLOAD_LOADER_AUDIT_NO_RUNTIME CTL_CODE(FILE_DEVICE_UNKNOWN, 0x861, METHOD_BUFFERED, FILE_ANY_ACCESS)
+// Fase 4.8T: guest payload header loader
+#define IOCTL_APPEX_48T_GUEST_PAYLOAD_HEADER_LOADER     CTL_CODE(FILE_DEVICE_UNKNOWN, 0x862, METHOD_BUFFERED, FILE_ANY_ACCESS)
+#define IOCTL_APPEX_48T_PAYLOAD_HEADER_AUDIT_NO_RUNTIME CTL_CODE(FILE_DEVICE_UNKNOWN, 0x863, METHOD_BUFFERED, FILE_ANY_ACCESS)
+// Fase 4.8U-BSOD1: toolchain payload forensics audit no-runtime
+#define IOCTL_APPEX_48U_TOOLCHAIN_PAYLOAD_AUDIT_NO_RUNTIME CTL_CODE(FILE_DEVICE_UNKNOWN, 0x864, METHOD_BUFFERED, FILE_ANY_ACCESS)
 #define IOCTL_APPEX_FREE_GUEST_REGIONS    CTL_CODE(FILE_DEVICE_UNKNOWN, 0x826, METHOD_BUFFERED, FILE_ANY_ACCESS)
 #define IOCTL_APPEX_GET_GUEST_REGIONS     CTL_CODE(FILE_DEVICE_UNKNOWN, 0x827, METHOD_BUFFERED, FILE_ANY_ACCESS)
 
@@ -3381,6 +3386,213 @@ typedef APPEX_48S_PAYLOAD_LOADER_AUDIT_RESULT *PAPPEX_48S_PAYLOAD_LOADER_AUDIT_R
 #define APPEX_48S_AUDIT_FLAG_RECORDER_OK    0x00000004ULL
 #define APPEX_48S_AUDIT_FLAG_GATE_READY     0x00000008ULL
 #define APPEX_48S_AUDIT_FLAG_FINAL_PASS     0x00000010ULL
+
+#define APPEX_48T_HEADER_MAGIC              0x50585041  // 'APXP'
+#define APPEX_48T_HEADER_VERSION            1
+#define APPEX_48T_HEADER_VERSION_2          2
+#define APPEX_48T_HEADER_FLAG_SERIAL_UCMH   0x00000001ULL
+#define APPEX_48T_MAX_PAYLOAD_SIZE          4096
+
+typedef struct _APPEX_GUEST_PAYLOAD_HEADER {
+    UINT32 Magic;
+    UINT16 Version;
+    UINT16 HeaderSize;
+    UINT32 PayloadSize;
+    UINT32 TotalSize;
+    UINT64 EntryGpa;
+    UINT64 LoadGpa;
+    UINT64 StackGpa;
+    UINT64 HandlerGpa;
+    UINT64 GdtGpa;
+    UINT64 IdtGpa;
+    UINT64 PageTablesGpa;
+    UINT64 PfTestGla;
+    UINT64 ExpectedMagic;
+    UINT32 Flags;
+    UINT32 Checksum32;
+    UINT8  Sha256[32];
+} APPEX_GUEST_PAYLOAD_HEADER;
+typedef APPEX_GUEST_PAYLOAD_HEADER *PAPPEX_GUEST_PAYLOAD_HEADER;
+
+typedef struct _APPEX_48T_GUEST_PAYLOAD_HEADER_RESULT {
+    UINT32 Size;
+    UINT32 Version;
+    UINT64 TargetCpu;
+    UINT64 HeaderValid;
+    UINT64 PayloadLoaded;
+    UINT64 PayloadSize;
+    UINT64 EntryGpa;
+    UINT64 LoadGpa;
+    UINT64 ChecksumMatches;
+    UINT64 VmlaunchExecuted;
+    UINT64 VmlaunchSucceeded;
+    UINT64 ExitCount;
+    UINT64 VmresumeCount;
+    UINT64 MaxVmresumeLimit;
+    UINT64 SerialBufferLength;
+    UCHAR SerialBuffer[16];
+    UINT64 CpuidExitSeen;
+    UINT64 CpuidLeaf0Seen;
+    UINT64 RdmsrExitSeen;
+    UINT64 RdmsrIndex;
+    UINT64 RdmsrValue;
+    UINT64 WrmsrExitSeen;
+    UINT64 WrmsrIndex;
+    UINT64 WrmsrValue;
+    UINT64 PageFaultSeen;
+    UINT64 PageFaultInjected;
+    UINT64 PfLinearAddress;
+    UINT64 PfHandlerReached;
+    UINT64 HandlerMagicRax;
+    UINT64 ExpectedMagicRax;
+    UINT64 MagicMatches;
+    UINT64 FinalExitReason;
+    UINT64 FinalExitReasonBasic;
+    UINT64 FinalGuestRip;
+    UINT64 VmEntryIntrInfo;
+    UINT64 VmEntryExceptionErrorCode;
+    UINT64 VmInstructionErrorAfterLaunch;
+    UINT64 VmInstructionErrorAfterResume;
+    UINT64 VmxoffSucceeded;
+    UINT64 Cr4Original;
+    UINT64 Cr4Restored;
+    // Fase 4.8U-FIX2: dynamic expected serial
+    UINT64 ExpectedSerialLength;
+    UCHAR ExpectedSerial[16];
+    UINT64 SerialMatches;
+    UINT64 FailureMask;
+    UINT64 Flags;
+} APPEX_48T_GUEST_PAYLOAD_HEADER_RESULT;
+typedef APPEX_48T_GUEST_PAYLOAD_HEADER_RESULT *PAPPEX_48T_GUEST_PAYLOAD_HEADER_RESULT;
+
+#define APPEX_48T_FAIL_HEADER_MAGIC         0x00000001ULL
+#define APPEX_48T_FAIL_HEADER_VERSION       0x00000002ULL
+#define APPEX_48T_FAIL_HEADER_SIZE          0x00000004ULL
+#define APPEX_48T_FAIL_HEADER_TOTAL         0x00000008ULL
+#define APPEX_48T_FAIL_PAYLOAD_SIZE         0x00000010ULL
+#define APPEX_48T_FAIL_CHECKSUM             0x00000020ULL
+#define APPEX_48T_FAIL_ENTRY                0x00000040ULL
+#define APPEX_48T_FAIL_LAYOUT               0x00000080ULL
+#define APPEX_48T_FAIL_VMLAUNCH             0x00000100ULL
+#define APPEX_48T_FAIL_EXIT_COUNT           0x00000200ULL
+#define APPEX_48T_FAIL_SERIAL               0x00000400ULL
+#define APPEX_48T_FAIL_CPUID                0x00000800ULL
+#define APPEX_48T_FAIL_RDMSR                0x00001000ULL
+#define APPEX_48T_FAIL_WRMSR                0x00002000ULL
+#define APPEX_48T_FAIL_PF                   0x00004000ULL
+#define APPEX_48T_FAIL_INJECTION            0x00008000ULL
+#define APPEX_48T_FAIL_HANDLER              0x00010000ULL
+#define APPEX_48T_FAIL_MAGIC                0x00020000ULL
+#define APPEX_48T_FAIL_FINAL_HLT            0x00040000ULL
+#define APPEX_48T_FAIL_VMRESUME             0x00080000ULL
+#define APPEX_48T_FAIL_VMXOFF               0x00100000ULL
+#define APPEX_48T_FAIL_CR4                  0x00200000ULL
+#define APPEX_48T_FAIL_EXCEPTION            0x00400000ULL
+
+#define APPEX_48T_FLAG_HEADER_VALID         0x00000001ULL
+#define APPEX_48T_FLAG_PAYLOAD_LOADED       0x00000002ULL
+#define APPEX_48T_FLAG_CHECKSUM_OK          0x00000004ULL
+#define APPEX_48T_FLAG_VMLAUNCH_OK          0x00000008ULL
+#define APPEX_48T_FLAG_SERIAL_LCMH          0x00000010ULL
+#define APPEX_48T_FLAG_SERIAL_UCMH          0x00000800ULL
+#define APPEX_48T_FLAG_CPUID_OK             0x00000020ULL
+#define APPEX_48T_FLAG_MSR_OK               0x00000040ULL
+#define APPEX_48T_FLAG_PF_INJECTED          0x00000080ULL
+#define APPEX_48T_FLAG_HANDLER_REACHED      0x00000100ULL
+#define APPEX_48T_FLAG_HLT_EXIT             0x00000200ULL
+#define APPEX_48T_FLAG_FINAL_PASS           0x00000400ULL
+
+typedef struct _APPEX_48T_PAYLOAD_HEADER_AUDIT_RESULT {
+    UINT32 Size;
+    UINT32 Version;
+    UINT64 Runtime;
+    UINT64 Vmxon;
+    UINT64 Vmlaunch;
+    UINT64 Vmresume;
+    UINT64 HeaderLoaderAvailable;
+    UINT64 MagicValidation;
+    UINT64 VersionValidation;
+    UINT64 SizeValidation;
+    UINT64 EntryValidation;
+    UINT64 LayoutConflictCheck;
+    UINT64 ChecksumValidation;
+    UINT64 FlightRecorderV2Enabled;
+    UINT64 AutopilotEnabled;
+    UINT64 FailureMask;
+    UINT64 Flags;
+} APPEX_48T_PAYLOAD_HEADER_AUDIT_RESULT;
+typedef APPEX_48T_PAYLOAD_HEADER_AUDIT_RESULT *PAPPEX_48T_PAYLOAD_HEADER_AUDIT_RESULT;
+
+#define APPEX_48T_AUDIT_FAIL_RUNTIME        0x00000001ULL
+#define APPEX_48T_AUDIT_FAIL_LOADER         0x00000002ULL
+#define APPEX_48T_AUDIT_FAIL_MAGIC          0x00000004ULL
+#define APPEX_48T_AUDIT_FAIL_VERSION        0x00000008ULL
+#define APPEX_48T_AUDIT_FAIL_SIZE           0x00000010ULL
+#define APPEX_48T_AUDIT_FAIL_ENTRY          0x00000020ULL
+#define APPEX_48T_AUDIT_FAIL_LAYOUT         0x00000040ULL
+#define APPEX_48T_AUDIT_FAIL_CHECKSUM       0x00000080ULL
+#define APPEX_48T_AUDIT_FAIL_RECORDER       0x00000100ULL
+#define APPEX_48T_AUDIT_FAIL_AUTOPILOT      0x00000200ULL
+
+#define APPEX_48T_AUDIT_FLAG_NO_RUNTIME     0x00000001ULL
+#define APPEX_48T_AUDIT_FLAG_HEADER_READY   0x00000002ULL
+#define APPEX_48T_AUDIT_FLAG_RECORDER_OK    0x00000004ULL
+#define APPEX_48T_AUDIT_FLAG_FINAL_PASS     0x00000008ULL
+
+// Fase 4.8U-BSOD1: toolchain payload forensics audit no-runtime
+typedef struct _APPEX_48U_TOOLCHAIN_PAYLOAD_AUDIT_RESULT {
+    UINT32 Size;
+    UINT32 Version;
+    UINT64 Runtime;
+    UINT64 Vmxon;
+    UINT64 Vmlaunch;
+    UINT64 Vmresume;
+    UINT64 PayloadFileLoaded;
+    UINT64 HeaderValid;
+    UINT64 ChecksumMatches;
+    UINT64 PayloadSize;
+    UINT64 ExpectedSerial[2];       // 'UCMH\0\0\0\0' as two UINT64
+    UINT64 HandlerGpaValid;
+    UINT64 HandlerBytesPresent;
+    UINT64 HandlerDoesNotOverlapPayload;
+    UINT64 PfHandlerTargetMatchesIdt;
+    UINT64 LayoutNoConflict;
+    UINT64 Gate0x862BlockedAfterCrash;
+    // 4.8U-FIX1: Imm64 encoding validation fields
+    UINT64 PfMovRaxImm64EncodingPresent;
+    UINT64 PfMovRaxImm64BytesMatch;
+    UINT64 PfLoadInstructionPresent;
+    UINT64 PfSequenceMatches48T;
+    UINT64 PfInstructionOffset;      // byte offset of mov rax,0x7000 in payload
+    UINT64 ExpectedPfRip;            // expected RIP after fix (handlerGpa + 17)
+    UINT64 FailureMask;
+    UINT64 Flags;
+} APPEX_48U_TOOLCHAIN_PAYLOAD_AUDIT_RESULT;
+typedef APPEX_48U_TOOLCHAIN_PAYLOAD_AUDIT_RESULT *PAPPEX_48U_TOOLCHAIN_PAYLOAD_AUDIT_RESULT;
+
+#define APPEX_48U_AUDIT_FAIL_RUNTIME            0x00000001ULL
+#define APPEX_48U_AUDIT_FAIL_LOADER             0x00000002ULL
+#define APPEX_48U_AUDIT_FAIL_HEADER             0x00000004ULL
+#define APPEX_48U_AUDIT_FAIL_CHECKSUM           0x00000008ULL
+#define APPEX_48U_AUDIT_FAIL_HANDLER_GPA        0x00000010ULL
+#define APPEX_48U_AUDIT_FAIL_HANDLER_BYTES      0x00000020ULL
+#define APPEX_48U_AUDIT_FAIL_HANDLER_OVERLAP    0x00000040ULL
+#define APPEX_48U_AUDIT_FAIL_HANDLER_IDT        0x00000080ULL
+#define APPEX_48U_AUDIT_FAIL_LAYOUT             0x00000100ULL
+#define APPEX_48U_AUDIT_FAIL_GATE               0x00000200ULL
+#define APPEX_48U_AUDIT_FAIL_IMM64_ENCODING     0x00000400ULL
+#define APPEX_48U_AUDIT_FAIL_IMM64_BYTES        0x00000800ULL
+#define APPEX_48U_AUDIT_FAIL_LOAD_INSTR         0x00001000ULL
+#define APPEX_48U_AUDIT_FAIL_48T_SEQUENCE       0x00002000ULL
+
+#define APPEX_48U_AUDIT_FLAG_NO_RUNTIME         0x00000001ULL
+#define APPEX_48U_AUDIT_FLAG_PAYLOAD_READY      0x00000002ULL
+#define APPEX_48U_AUDIT_FLAG_HANDLER_OK         0x00000004ULL
+#define APPEX_48U_AUDIT_FLAG_LAYOUT_OK          0x00000008ULL
+#define APPEX_48U_AUDIT_FLAG_GATE_BLOCKED       0x00000010ULL
+#define APPEX_48U_AUDIT_FLAG_IMM64_OK           0x00000020ULL
+#define APPEX_48U_AUDIT_FLAG_48T_SEQUENCE_OK    0x00000040ULL
+#define APPEX_48U_AUDIT_FLAG_FINAL_PASS         0x00000080ULL
 
 // ASM helpers (implementados em vmx_helpers.asm)
 void AppexAsmReadGdtr(PAPPEX_DTR Dtr);

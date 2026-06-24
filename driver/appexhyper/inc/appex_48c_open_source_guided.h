@@ -109,3 +109,14 @@ NTSTATUS Appex48sExternalFlatGuestPayload(
 
 NTSTATUS Appex48sPayloadLoaderAuditNoRuntime(
     PAPPEX_48S_PAYLOAD_LOADER_AUDIT_RESULT Audit);
+
+NTSTATUS Appex48tGuestPayloadHeaderLoader(
+    PAPPEX_GUEST_PAYLOAD_HEADER Header,
+    PUCHAR PayloadBytes,
+    PAPPEX_48T_GUEST_PAYLOAD_HEADER_RESULT Result);
+
+NTSTATUS Appex48tPayloadHeaderAuditNoRuntime(
+    PAPPEX_48T_PAYLOAD_HEADER_AUDIT_RESULT Audit);
+
+NTSTATUS Appex48uToolchainPayloadAuditNoRuntime(
+    PAPPEX_48U_TOOLCHAIN_PAYLOAD_AUDIT_RESULT Audit);

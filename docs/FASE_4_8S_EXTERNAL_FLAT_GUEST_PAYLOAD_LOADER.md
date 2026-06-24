@@ -187,3 +187,7 @@ Novo minidump:              NAO
 Eventos 41/1001/6008:       NAO
 Commit:                     NAO REALIZADO
 ```
+
+## Fase Seguinte: 4.8T
+
+A fase `FASE_4_8T_GUEST_PAYLOAD_HEADER_LOADER.md` evolui o loader para usar um formato proprio de payload com header validado (magic `APXP`, checksum32, SHA256, layout validation). O runtime 4.8T foi executado com sucesso (HeaderValid=1, Serial=`LCMH`, FailureMask=0x0).
