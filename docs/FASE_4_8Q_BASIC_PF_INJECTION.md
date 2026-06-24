@@ -298,3 +298,33 @@ BSOD/freeze: nao houve
 VMLAUNCH: 1
 VMRESUME: 1
 ```
+
+## Proxima fase integrada: 4.8R
+
+A fase 4.8R adicionou `IOCTL_APPEX_48R_MINIMAL_GUEST_KERNEL_HARNESS = 0x857` e reutilizou a injecao de `#PF` validada aqui dentro de um guest maior:
+
+```text
+OUT 'B' -> CPUID leaf 0 -> RDMSR IA32_EFER -> WRMSR IA32_EFER
+-> OUT 'P' -> #PF GLA 0x7000 -> inject #PF -> handler OUT 'H'
+-> magic RAX -> HLT
+```
+
+Resultado final 4.8R:
+
+```text
+SerialBuffer="BPH"
+ExitCount=8
+VmresumeCount=7
+RDMSR/WRMSR IA32_EFER=0xD01
+PageFaultSeen=1
+PageFaultInjected=1
+HandlerMagicRax=0x1122AA55CC33DD44
+FailureMask=0
+BSOD/freeze: nao houve
+```
+
+Detalhes completos em:
+
+```text
+docs/FASE_4_8R_MINIMAL_GUEST_KERNEL_HARNESS.md
+```

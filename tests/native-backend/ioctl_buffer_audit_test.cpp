@@ -95,6 +95,9 @@ static const char* IoctlName(DWORD code) {
     case IOCTL_APPEX_48O_UART_IN_OUT_STUB_AUDIT_NO_RUNTIME: return "48O_STUB_AUDIT_SMALL_ONLY";
     case IOCTL_APPEX_48P_BASIC_EXCEPTION_PF_DECODE: return "48P_EXCEPTION_PF_SMALL_ONLY";
     case IOCTL_APPEX_48Q_BASIC_PF_INJECTION: return "48Q_PF_INJECTION_SMALL_ONLY";
+    case IOCTL_APPEX_48R_MINIMAL_GUEST_KERNEL_HARNESS: return "48R_MINIMAL_GUEST_KERNEL_SMALL_ONLY";
+    case IOCTL_APPEX_48R_AUTOFORENSICS_AUDIT_NO_RUNTIME: return "48R_AUTOFORENSICS_AUDIT_SMALL_ONLY";
+    case IOCTL_APPEX_RUNTIME_FLIGHT_RECORDER_QUERY: return "RUNTIME_FLIGHT_RECORDER_SMALL_ONLY";
     case IOCTL_APPEX_INVALID_NO_LAUNCH: return "INVALID_IOCTL";
     default: return "UNKNOWN";
     }
@@ -318,6 +321,18 @@ int main() {
                                     tiny, sizeof(tiny)) && pass;
     pass = ExpectControlledFailure(driver, IOCTL_APPEX_48Q_BASIC_PF_INJECTION,
                                     dummy, 0) && pass;
+    pass = ExpectControlledFailure(driver, IOCTL_APPEX_48R_MINIMAL_GUEST_KERNEL_HARNESS,
+                                    tiny, sizeof(tiny)) && pass;
+    pass = ExpectControlledFailure(driver, IOCTL_APPEX_48R_MINIMAL_GUEST_KERNEL_HARNESS,
+                                    dummy, 0) && pass;
+    pass = ExpectControlledFailure(driver, IOCTL_APPEX_48R_AUTOFORENSICS_AUDIT_NO_RUNTIME,
+                                    tiny, sizeof(tiny)) && pass;
+    pass = ExpectControlledFailure(driver, IOCTL_APPEX_48R_AUTOFORENSICS_AUDIT_NO_RUNTIME,
+                                    dummy, 0) && pass;
+    pass = ExpectControlledFailure(driver, IOCTL_APPEX_RUNTIME_FLIGHT_RECORDER_QUERY,
+                                    tiny, sizeof(tiny)) && pass;
+    pass = ExpectControlledFailure(driver, IOCTL_APPEX_RUNTIME_FLIGHT_RECORDER_QUERY,
+                                    dummy, 0) && pass;
     // 4.8F context audit is no-runtime, but buffer audit still uses tiny/zero only.
     pass = ExpectControlledFailure(driver, IOCTL_APPEX_48F_VMEXIT_STUB_CONTEXT_AUDIT_NO_RUNTIME,
                                     tiny, sizeof(tiny)) && pass;
@@ -328,16 +343,12 @@ int main() {
     pass = ExpectControlledFailure(driver, IOCTL_APPEX_INVALID_NO_LAUNCH,
                                    nullptr, 0) && pass;
 
-    // Correct-sized no-launch/blocked IOCTLs.
-    pass = ExpectSuccess(driver, IOCTL_APPEX_VMLAUNCH_TEST,
-                         &launchResult, sizeof(launchResult)) && pass;
-    pass = ExpectControlledFailure(driver, IOCTL_APPEX_VMLAUNCH_TEST_STAGE0A_NO_VMXOFF_IN_STUB,
-                                   &launchResult, sizeof(launchResult)) && pass;
-    pass = ExpectControlledFailure(driver, IOCTL_APPEX_VMLAUNCH_TEST_STAGE0B_VMXOFF_IN_STUB,
-                                   &launchResult, sizeof(launchResult)) && pass;
-
     // Destructive runtime IOCTLs are tested only with too-small or zero output
     // buffers so the dispatcher must fail before any VMLAUNCH path is reached.
+    pass = ExpectControlledFailure(driver, IOCTL_APPEX_VMLAUNCH_TEST,
+                                   tiny, sizeof(tiny)) && pass;
+    pass = ExpectControlledFailure(driver, IOCTL_APPEX_VMLAUNCH_TEST,
+                                   nullptr, 0) && pass;
     pass = ExpectControlledFailure(driver, IOCTL_APPEX_VMLAUNCH_TEST_SAFE,
                                    tiny, sizeof(tiny)) && pass;
     pass = ExpectControlledFailure(driver, IOCTL_APPEX_VMLAUNCH_TEST_SAFE,
@@ -345,6 +356,14 @@ int main() {
     pass = ExpectControlledFailure(driver, IOCTL_APPEX_VMLAUNCH_TEST_STAGE0,
                                    tiny, sizeof(tiny)) && pass;
     pass = ExpectControlledFailure(driver, IOCTL_APPEX_VMLAUNCH_TEST_STAGE0,
+                                   nullptr, 0) && pass;
+    pass = ExpectControlledFailure(driver, IOCTL_APPEX_VMLAUNCH_TEST_STAGE0A_NO_VMXOFF_IN_STUB,
+                                   tiny, sizeof(tiny)) && pass;
+    pass = ExpectControlledFailure(driver, IOCTL_APPEX_VMLAUNCH_TEST_STAGE0A_NO_VMXOFF_IN_STUB,
+                                   nullptr, 0) && pass;
+    pass = ExpectControlledFailure(driver, IOCTL_APPEX_VMLAUNCH_TEST_STAGE0B_VMXOFF_IN_STUB,
+                                   tiny, sizeof(tiny)) && pass;
+    pass = ExpectControlledFailure(driver, IOCTL_APPEX_VMLAUNCH_TEST_STAGE0B_VMXOFF_IN_STUB,
                                    nullptr, 0) && pass;
     pass = ExpectControlledFailure(driver, IOCTL_APPEX_VMLAUNCH_TEST_STAGE0C_RESTORE_CR8_RFLAGS,
                                    tiny, sizeof(tiny)) && pass;

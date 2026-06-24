@@ -132,6 +132,11 @@ extern "C" {
 #define IOCTL_APPEX_48P_BASIC_EXCEPTION_PF_DECODE CTL_CODE(FILE_DEVICE_UNKNOWN, 0x855, METHOD_BUFFERED, FILE_ANY_ACCESS)
 // Fase 4.8Q: Basic page fault injection to guest handler. One VMLAUNCH, one VMRESUME.
 #define IOCTL_APPEX_48Q_BASIC_PF_INJECTION CTL_CODE(FILE_DEVICE_UNKNOWN, 0x856, METHOD_BUFFERED, FILE_ANY_ACCESS)
+// Fase 4.8R: Minimal guest kernel harness with COM1, CPUID, MSR, #PF injection and HLT.
+#define IOCTL_APPEX_48R_MINIMAL_GUEST_KERNEL_HARNESS CTL_CODE(FILE_DEVICE_UNKNOWN, 0x857, METHOD_BUFFERED, FILE_ANY_ACCESS)
+// Fase 4.8R-BSOD1-AUTOFORENSICS: no-runtime flight recorder and gate audit.
+#define IOCTL_APPEX_48R_AUTOFORENSICS_AUDIT_NO_RUNTIME CTL_CODE(FILE_DEVICE_UNKNOWN, 0x858, METHOD_BUFFERED, FILE_ANY_ACCESS)
+#define IOCTL_APPEX_RUNTIME_FLIGHT_RECORDER_QUERY      CTL_CODE(FILE_DEVICE_UNKNOWN, 0x859, METHOD_BUFFERED, FILE_ANY_ACCESS)
 #define IOCTL_APPEX_FREE_GUEST_REGIONS    CTL_CODE(FILE_DEVICE_UNKNOWN, 0x826, METHOD_BUFFERED, FILE_ANY_ACCESS)
 #define IOCTL_APPEX_GET_GUEST_REGIONS     CTL_CODE(FILE_DEVICE_UNKNOWN, 0x827, METHOD_BUFFERED, FILE_ANY_ACCESS)
 
@@ -2833,6 +2838,154 @@ typedef APPEX_48Q_BASIC_PF_INJECTION_RESULT *PAPPEX_48Q_BASIC_PF_INJECTION_RESUL
 #define APPEX_48Q_FLAG_MAGIC_MATCH          0x00000040ULL
 #define APPEX_48Q_FLAG_FINAL_PASS           0x00000080ULL
 
+#define APPEX_48R_MAX_EXITS                 8
+
+// Fase 4.8R: Minimal guest kernel harness result
+typedef struct _APPEX_48R_MINIMAL_GUEST_KERNEL_RESULT {
+    UINT32 Size;
+    UINT32 Version;
+    UINT64 TargetCpu;
+    UINT64 VmlaunchExecuted;
+    UINT64 VmlaunchSucceeded;
+    UINT64 ExitCount;
+    UINT64 VmresumeCount;
+    UINT64 MaxVmresumeLimit;
+    UINT64 SerialBufferLength;
+    UCHAR SerialBuffer[16];
+    UINT64 CpuidExitSeen;
+    UINT64 CpuidLeaf0Seen;
+    UINT64 RdmsrExitSeen;
+    UINT64 RdmsrIndex;
+    UINT64 RdmsrValue;
+    UINT64 WrmsrExitSeen;
+    UINT64 WrmsrIndex;
+    UINT64 WrmsrValue;
+    UINT64 PageFaultSeen;
+    UINT64 PageFaultInjected;
+    UINT64 PfLinearAddress;
+    UINT64 PfHandlerReached;
+    UINT64 HandlerMagicRax;
+    UINT64 ExpectedMagicRax;
+    UINT64 MagicMatches;
+    UINT64 FinalExitReason;
+    UINT64 FinalExitReasonBasic;
+    UINT64 FinalGuestRip;
+    UINT64 VmInstructionErrorAfterLaunch;
+    UINT64 VmInstructionErrorAfterResume;
+    UINT64 VmxoffSucceeded;
+    UINT64 Cr4Original;
+    UINT64 Cr4Restored;
+    UINT64 ExitReason[APPEX_48R_MAX_EXITS];
+    UINT64 ExitReasonBasic[APPEX_48R_MAX_EXITS];
+    UINT64 ExitQualification[APPEX_48R_MAX_EXITS];
+    UINT64 GuestRip[APPEX_48R_MAX_EXITS];
+    UINT64 ExitInstructionLength[APPEX_48R_MAX_EXITS];
+    UINT64 VmExitIntrInfo;
+    UINT64 VmExitIntrErrorCode;
+    UINT64 VmEntryIntrInfo;
+    UINT64 VmEntryExceptionErrorCode;
+    UINT64 FailureMask;
+    UINT64 Flags;
+} APPEX_48R_MINIMAL_GUEST_KERNEL_RESULT;
+typedef APPEX_48R_MINIMAL_GUEST_KERNEL_RESULT *PAPPEX_48R_MINIMAL_GUEST_KERNEL_RESULT;
+
+#define APPEX_48R_FAIL_VMLAUNCH             0x00000001ULL
+#define APPEX_48R_FAIL_EXIT_COUNT           0x00000002ULL
+#define APPEX_48R_FAIL_SERIAL               0x00000004ULL
+#define APPEX_48R_FAIL_CPUID                0x00000008ULL
+#define APPEX_48R_FAIL_RDMSR                0x00000010ULL
+#define APPEX_48R_FAIL_WRMSR                0x00000020ULL
+#define APPEX_48R_FAIL_PF                   0x00000040ULL
+#define APPEX_48R_FAIL_INJECTION            0x00000080ULL
+#define APPEX_48R_FAIL_HANDLER              0x00000100ULL
+#define APPEX_48R_FAIL_MAGIC                0x00000200ULL
+#define APPEX_48R_FAIL_FINAL_HLT            0x00000400ULL
+#define APPEX_48R_FAIL_VMRESUME_LIMIT       0x00000800ULL
+#define APPEX_48R_FAIL_VMRESUME             0x00001000ULL
+#define APPEX_48R_FAIL_VMXOFF               0x00002000ULL
+#define APPEX_48R_FAIL_CR4                  0x00004000ULL
+#define APPEX_48R_FAIL_EXCEPTION            0x00008000ULL
+#define APPEX_48R_FAIL_AUTOFORENSICS_BLOCKED 0x00010000ULL
+
+#define APPEX_48R_FLAG_VMLAUNCH_OK          0x00000001ULL
+#define APPEX_48R_FLAG_SERIAL_BPH           0x00000002ULL
+#define APPEX_48R_FLAG_CPUID_OK             0x00000004ULL
+#define APPEX_48R_FLAG_MSR_OK               0x00000008ULL
+#define APPEX_48R_FLAG_PF_INJECTED          0x00000010ULL
+#define APPEX_48R_FLAG_HANDLER_REACHED      0x00000020ULL
+#define APPEX_48R_FLAG_HLT_EXIT             0x00000040ULL
+#define APPEX_48R_FLAG_FINAL_PASS           0x00000080ULL
+#define APPEX_48R_FLAG_AUTOFORENSICS_BLOCKED 0x00000100ULL
+
+#define APPEX_RUNTIME_STEP_NONE             0ULL
+#define APPEX_RUNTIME_STEP_BEFORE_VMLAUNCH  1ULL
+#define APPEX_RUNTIME_STEP_AFTER_VMLAUNCH   2ULL
+#define APPEX_RUNTIME_STEP_BEFORE_VMRESUME  3ULL
+#define APPEX_RUNTIME_STEP_AFTER_VMRESUME   4ULL
+#define APPEX_RUNTIME_STEP_BEFORE_INJECTION 5ULL
+#define APPEX_RUNTIME_STEP_AFTER_INJECTION  6ULL
+#define APPEX_RUNTIME_STEP_BEFORE_CLEANUP   7ULL
+#define APPEX_RUNTIME_STEP_AFTER_CLEANUP    8ULL
+#define APPEX_RUNTIME_STEP_BEFORE_VMXOFF    9ULL
+#define APPEX_RUNTIME_STEP_AFTER_VMXOFF     10ULL
+#define APPEX_RUNTIME_STEP_RUNTIME_BLOCKED  11ULL
+
+typedef struct _APPEX_RUNTIME_FLIGHT_RECORDER {
+    UINT32 Size;
+    UINT32 Version;
+    UINT64 LastIoctl;
+    CHAR LastPhase[32];
+    CHAR LastRuntimeName[64];
+    UINT64 LastStep;
+    UINT64 LastExitCount;
+    UINT64 LastExitReason;
+    UINT64 LastGuestRip;
+    UINT64 LastVmresumeCount;
+    UINT64 LastVmresumeAttempted;
+    UINT64 LastVmresumeSucceeded;
+    UINT64 LastFailurePoint;
+    UINT64 LastFailureMask;
+    UINT64 LastVmInstructionError;
+    UINT64 LastCleanupPath;
+    UINT64 LastVmxoffAttempted;
+    UINT64 LastVmxoffSucceeded;
+} APPEX_RUNTIME_FLIGHT_RECORDER;
+typedef APPEX_RUNTIME_FLIGHT_RECORDER *PAPPEX_RUNTIME_FLIGHT_RECORDER;
+
+typedef struct _APPEX_48R_AUTOFORENSICS_AUDIT_RESULT {
+    UINT32 Size;
+    UINT32 Version;
+    UINT64 Runtime;
+    UINT64 Vmxon;
+    UINT64 Vmlaunch;
+    UINT64 Vmresume;
+    UINT64 TargetIoctl;
+    UINT64 RuntimeGateBlocked;
+    UINT64 ControlledBlockBeforeVmx;
+    UINT64 FlightRecorderPresent;
+    UINT64 FlightRecorderSizeOk;
+    UINT64 LastIoctl;
+    UINT64 LastStep;
+    UINT64 LastFailureMask;
+    UINT64 LastVmInstructionError;
+    UINT64 AutopilotScriptExpected;
+    UINT64 LastRuntimeJsonExpected;
+    UINT64 RequiredAuditBeforeUnblock;
+    UINT64 FailureMask;
+    UINT64 Flags;
+} APPEX_48R_AUTOFORENSICS_AUDIT_RESULT;
+typedef APPEX_48R_AUTOFORENSICS_AUDIT_RESULT *PAPPEX_48R_AUTOFORENSICS_AUDIT_RESULT;
+
+#define APPEX_48R_AUTOFORENSICS_FAIL_RUNTIME       0x00000001ULL
+#define APPEX_48R_AUTOFORENSICS_FAIL_GATE          0x00000002ULL
+#define APPEX_48R_AUTOFORENSICS_FAIL_RECORDER      0x00000004ULL
+#define APPEX_48R_AUTOFORENSICS_FAIL_SIZE          0x00000008ULL
+
+#define APPEX_48R_AUTOFORENSICS_FLAG_NO_RUNTIME    0x00000001ULL
+#define APPEX_48R_AUTOFORENSICS_FLAG_GATE_BLOCKED  0x00000002ULL
+#define APPEX_48R_AUTOFORENSICS_FLAG_RECORDER_OK   0x00000004ULL
+#define APPEX_48R_AUTOFORENSICS_FLAG_FINAL_PASS    0x00000008ULL
+
 // ASM helpers (implementados em vmx_helpers.asm)
 void AppexAsmReadGdtr(PAPPEX_DTR Dtr);
 void AppexAsmReadIdtr(PAPPEX_DTR Dtr);
@@ -2867,6 +3020,7 @@ void Appex48nBasicIoPortSerialCom1Stub(void); // Fase 4.8N: I/O port serial COM1
 void Appex48oBasicCom1UartInOutStub(void); // Fase 4.8O: COM1 UART IN OUT emulation with 2 VMRESUMEs
 void Appex48pBasicExceptionPfDecodeStub(void); // Fase 4.8P: #PF exception/NMI decode, zero VMRESUME
 void Appex48qBasicPfInjectionStub(void); // Fase 4.8Q: inject #PF into guest handler with one VMRESUME
+void Appex48rMinimalGuestKernelHarnessStub(void); // Fase 4.8R: minimal guest kernel harness
 void AppexGuestCpuidCodeAsm(void);  // Fase 4.5I: guest code in executable driver .text
 UCHAR AppexVmlaunchSafeEnterAsm(void);  // safe ASM VMLAUNCH trampoline
 UCHAR AppexAsmVmxOffStatus(void);
@@ -3242,6 +3396,39 @@ extern volatile UINT64 g_48qVmInstructionErrorAfterResume;
 extern volatile UINT64 g_48qFinalVmclearStatus;
 extern volatile UINT64 g_48qVmxoffStatus;
 extern volatile UINT64 g_48qVmcsPa;
+
+extern volatile UINT64 g_48rExitCount;
+extern volatile UINT64 g_48rVmresumeCount;
+extern volatile UINT64 g_48rExitReason[APPEX_48R_MAX_EXITS];
+extern volatile UINT64 g_48rExitQualification[APPEX_48R_MAX_EXITS];
+extern volatile UINT64 g_48rGuestRip[APPEX_48R_MAX_EXITS];
+extern volatile UINT64 g_48rExitInstructionLength[APPEX_48R_MAX_EXITS];
+extern volatile UINT64 g_48rSerialBufferLength;
+extern volatile UINT64 g_48rSerialByte[16];
+extern volatile UINT64 g_48rCpuidExitSeen;
+extern volatile UINT64 g_48rCpuidLeaf0Seen;
+extern volatile UINT64 g_48rRdmsrExitSeen;
+extern volatile UINT64 g_48rRdmsrIndex;
+extern volatile UINT64 g_48rRdmsrValue;
+extern volatile UINT64 g_48rWrmsrExitSeen;
+extern volatile UINT64 g_48rWrmsrIndex;
+extern volatile UINT64 g_48rWrmsrValue;
+extern volatile UINT64 g_48rPageFaultSeen;
+extern volatile UINT64 g_48rPageFaultInjected;
+extern volatile UINT64 g_48rPfLinearAddress;
+extern volatile UINT64 g_48rHandlerMagicRax;
+extern volatile UINT64 g_48rFinalExitReason;
+extern volatile UINT64 g_48rFinalGuestRip;
+extern volatile UINT64 g_48rVmExitIntrInfo;
+extern volatile UINT64 g_48rVmExitIntrErrorCode;
+extern volatile UINT64 g_48rVmEntryIntrInfo;
+extern volatile UINT64 g_48rVmEntryExceptionErrorCode;
+extern volatile UINT64 g_48rVmInstructionErrorAfterResume;
+extern volatile UINT64 g_48rFinalVmclearStatus;
+extern volatile UINT64 g_48rVmxoffStatus;
+extern volatile UINT64 g_48rVmcsPa;
+extern volatile APPEX_RUNTIME_FLIGHT_RECORDER g_AppexRuntimeFlightRecorder;
+extern volatile LONG g_Appex48rAutoforensicsGateBlocked;
 
 #ifdef __cplusplus
 }

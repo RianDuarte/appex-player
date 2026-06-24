@@ -61,3 +61,29 @@ NTSTATUS Appex48pBasicExceptionPfDecode(
 
 NTSTATUS Appex48qBasicPfInjection(
     PAPPEX_48Q_BASIC_PF_INJECTION_RESULT Result);
+
+NTSTATUS Appex48rMinimalGuestKernelHarness(
+    PAPPEX_48R_MINIMAL_GUEST_KERNEL_RESULT Result);
+
+VOID AppexRuntimeFlightRecorderBegin(
+    UINT64 Ioctl,
+    const CHAR* Phase,
+    const CHAR* RuntimeName);
+
+VOID AppexRuntimeFlightRecorderStep(
+    UINT64 Step);
+
+VOID AppexRuntimeFlightRecorderFinish(
+    UINT64 ExitCount,
+    UINT64 ExitReason,
+    UINT64 GuestRip,
+    UINT64 VmresumeCount,
+    UINT64 FailureMask,
+    UINT64 VmInstructionError,
+    UINT64 VmxoffSucceeded);
+
+NTSTATUS AppexRuntimeFlightRecorderQuery(
+    PAPPEX_RUNTIME_FLIGHT_RECORDER Result);
+
+NTSTATUS Appex48rAutoforensicsAuditNoRuntime(
+    PAPPEX_48R_AUTOFORENSICS_AUDIT_RESULT Audit);

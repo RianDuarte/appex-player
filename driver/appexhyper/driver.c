@@ -322,6 +322,15 @@ static NTSTATUS Appex48pBasicExceptionPfDecodeWrapper(
 static NTSTATUS Appex48qBasicPfInjectionWrapper(
     APPEX_DEVICE_EXTENSION* DevExt,
     PAPPEX_48Q_BASIC_PF_INJECTION_RESULT Result);
+static NTSTATUS Appex48rMinimalGuestKernelHarnessWrapper(
+    APPEX_DEVICE_EXTENSION* DevExt,
+    PAPPEX_48R_MINIMAL_GUEST_KERNEL_RESULT Result);
+static NTSTATUS Appex48rAutoforensicsAuditNoRuntimeWrapper(
+    APPEX_DEVICE_EXTENSION* DevExt,
+    PAPPEX_48R_AUTOFORENSICS_AUDIT_RESULT Audit);
+static NTSTATUS AppexRuntimeFlightRecorderQueryWrapper(
+    APPEX_DEVICE_EXTENSION* DevExt,
+    PAPPEX_RUNTIME_FLIGHT_RECORDER Result);
 static VOID     AppexSyncVcpuCoreFromLegacy(APPEX_DEVICE_EXTENSION* DevExt);
 
 NTSTATUS DriverEntry(PDRIVER_OBJECT DriverObject, PUNICODE_STRING RegistryPath)
@@ -1800,6 +1809,33 @@ static NTSTATUS Appex48qBasicPfInjectionWrapper(
     UNREFERENCED_PARAMETER(DevExt);
     if (!Result) return STATUS_INVALID_PARAMETER;
     return Appex48qBasicPfInjection(Result);
+}
+
+static NTSTATUS Appex48rMinimalGuestKernelHarnessWrapper(
+    APPEX_DEVICE_EXTENSION* DevExt,
+    PAPPEX_48R_MINIMAL_GUEST_KERNEL_RESULT Result)
+{
+    UNREFERENCED_PARAMETER(DevExt);
+    if (!Result) return STATUS_INVALID_PARAMETER;
+    return Appex48rMinimalGuestKernelHarness(Result);
+}
+
+static NTSTATUS Appex48rAutoforensicsAuditNoRuntimeWrapper(
+    APPEX_DEVICE_EXTENSION* DevExt,
+    PAPPEX_48R_AUTOFORENSICS_AUDIT_RESULT Audit)
+{
+    UNREFERENCED_PARAMETER(DevExt);
+    if (!Audit) return STATUS_INVALID_PARAMETER;
+    return Appex48rAutoforensicsAuditNoRuntime(Audit);
+}
+
+static NTSTATUS AppexRuntimeFlightRecorderQueryWrapper(
+    APPEX_DEVICE_EXTENSION* DevExt,
+    PAPPEX_RUNTIME_FLIGHT_RECORDER Result)
+{
+    UNREFERENCED_PARAMETER(DevExt);
+    if (!Result) return STATUS_INVALID_PARAMETER;
+    return AppexRuntimeFlightRecorderQuery(Result);
 }
 
 static NTSTATUS AppexAllocHostStack(APPEX_DEVICE_EXTENSION* DevExt,
@@ -6123,6 +6159,54 @@ NTSTATUS AppexDeviceControl(PDEVICE_OBJECT DeviceObject, PIRP Irp)
             status = Appex48qBasicPfInjectionWrapper(devExt,
                 (PAPPEX_48Q_BASIC_PF_INJECTION_RESULT)outputBuffer);
             bytesReturned = sizeof(APPEX_48Q_BASIC_PF_INJECTION_RESULT);
+            break;
+        }
+
+        case IOCTL_APPEX_48R_MINIMAL_GUEST_KERNEL_HARNESS:
+        {
+            status = AppexGetBufferedOutput(Irp,
+                                            irpSp,
+                                            sizeof(APPEX_48R_MINIMAL_GUEST_KERNEL_RESULT),
+                                            &outputBuffer);
+            if (!NT_SUCCESS(status)) {
+                break;
+            }
+            RtlZeroMemory(outputBuffer, sizeof(APPEX_48R_MINIMAL_GUEST_KERNEL_RESULT));
+            status = Appex48rMinimalGuestKernelHarnessWrapper(devExt,
+                (PAPPEX_48R_MINIMAL_GUEST_KERNEL_RESULT)outputBuffer);
+            bytesReturned = sizeof(APPEX_48R_MINIMAL_GUEST_KERNEL_RESULT);
+            break;
+        }
+
+        case IOCTL_APPEX_48R_AUTOFORENSICS_AUDIT_NO_RUNTIME:
+        {
+            status = AppexGetBufferedOutput(Irp,
+                                            irpSp,
+                                            sizeof(APPEX_48R_AUTOFORENSICS_AUDIT_RESULT),
+                                            &outputBuffer);
+            if (!NT_SUCCESS(status)) {
+                break;
+            }
+            RtlZeroMemory(outputBuffer, sizeof(APPEX_48R_AUTOFORENSICS_AUDIT_RESULT));
+            status = Appex48rAutoforensicsAuditNoRuntimeWrapper(devExt,
+                (PAPPEX_48R_AUTOFORENSICS_AUDIT_RESULT)outputBuffer);
+            bytesReturned = sizeof(APPEX_48R_AUTOFORENSICS_AUDIT_RESULT);
+            break;
+        }
+
+        case IOCTL_APPEX_RUNTIME_FLIGHT_RECORDER_QUERY:
+        {
+            status = AppexGetBufferedOutput(Irp,
+                                            irpSp,
+                                            sizeof(APPEX_RUNTIME_FLIGHT_RECORDER),
+                                            &outputBuffer);
+            if (!NT_SUCCESS(status)) {
+                break;
+            }
+            RtlZeroMemory(outputBuffer, sizeof(APPEX_RUNTIME_FLIGHT_RECORDER));
+            status = AppexRuntimeFlightRecorderQueryWrapper(devExt,
+                (PAPPEX_RUNTIME_FLIGHT_RECORDER)outputBuffer);
+            bytesReturned = sizeof(APPEX_RUNTIME_FLIGHT_RECORDER);
             break;
         }
 
