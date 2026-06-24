@@ -346,6 +346,13 @@ static NTSTATUS Appex48rSplitAuditNoRuntimeWrapper(
 static NTSTATUS Appex48rFullRebuildAuditNoRuntimeWrapper(
     APPEX_DEVICE_EXTENSION* DevExt,
     PAPPEX_48R_FULL_REBUILD_AUDIT_RESULT Audit);
+static NTSTATUS Appex48sExternalFlatGuestPayloadWrapper(
+    APPEX_DEVICE_EXTENSION* DevExt,
+    PAPPEX_48S_EXTERNAL_PAYLOAD_INPUT Input,
+    PAPPEX_48S_EXTERNAL_PAYLOAD_RESULT Result);
+static NTSTATUS Appex48sPayloadLoaderAuditNoRuntimeWrapper(
+    APPEX_DEVICE_EXTENSION* DevExt,
+    PAPPEX_48S_PAYLOAD_LOADER_AUDIT_RESULT Audit);
 static VOID     AppexSyncVcpuCoreFromLegacy(APPEX_DEVICE_EXTENSION* DevExt);
 
 NTSTATUS DriverEntry(PDRIVER_OBJECT DriverObject, PUNICODE_STRING RegistryPath)
@@ -1896,6 +1903,25 @@ static NTSTATUS Appex48rFullRebuildAuditNoRuntimeWrapper(
     UNREFERENCED_PARAMETER(DevExt);
     if (!Audit) return STATUS_INVALID_PARAMETER;
     return Appex48rFullRebuildAuditNoRuntime(Audit);
+}
+
+static NTSTATUS Appex48sExternalFlatGuestPayloadWrapper(
+    APPEX_DEVICE_EXTENSION* DevExt,
+    PAPPEX_48S_EXTERNAL_PAYLOAD_INPUT Input,
+    PAPPEX_48S_EXTERNAL_PAYLOAD_RESULT Result)
+{
+    UNREFERENCED_PARAMETER(DevExt);
+    if (!Input || !Result) return STATUS_INVALID_PARAMETER;
+    return Appex48sExternalFlatGuestPayload(Input, Result);
+}
+
+static NTSTATUS Appex48sPayloadLoaderAuditNoRuntimeWrapper(
+    APPEX_DEVICE_EXTENSION* DevExt,
+    PAPPEX_48S_PAYLOAD_LOADER_AUDIT_RESULT Audit)
+{
+    UNREFERENCED_PARAMETER(DevExt);
+    if (!Audit) return STATUS_INVALID_PARAMETER;
+    return Appex48sPayloadLoaderAuditNoRuntime(Audit);
 }
 
 static NTSTATUS AppexAllocHostStack(APPEX_DEVICE_EXTENSION* DevExt,
@@ -6347,6 +6373,50 @@ NTSTATUS AppexDeviceControl(PDEVICE_OBJECT DeviceObject, PIRP Irp)
             status = Appex48rFullRebuildAuditNoRuntimeWrapper(devExt,
                 (PAPPEX_48R_FULL_REBUILD_AUDIT_RESULT)outputBuffer);
             bytesReturned = sizeof(APPEX_48R_FULL_REBUILD_AUDIT_RESULT);
+            break;
+        }
+
+        case IOCTL_APPEX_48S_EXTERNAL_FLAT_GUEST_PAYLOAD:
+        {
+            PAPPEX_48S_EXTERNAL_PAYLOAD_INPUT localInput;
+
+            if (inputLength < sizeof(APPEX_48S_EXTERNAL_PAYLOAD_INPUT)) {
+                status = STATUS_BUFFER_TOO_SMALL;
+                break;
+            }
+            if (outputLength < sizeof(APPEX_48S_EXTERNAL_PAYLOAD_RESULT)) {
+                status = STATUS_BUFFER_TOO_SMALL;
+                break;
+            }
+            outputBuffer = Irp->AssociatedIrp.SystemBuffer;
+            localInput = (PAPPEX_48S_EXTERNAL_PAYLOAD_INPUT)ExAllocatePoolWithTag(
+                NonPagedPool, sizeof(APPEX_48S_EXTERNAL_PAYLOAD_INPUT), '48Sp');
+            if (localInput == NULL) {
+                status = STATUS_INSUFFICIENT_RESOURCES;
+                break;
+            }
+            RtlCopyMemory(localInput, outputBuffer, sizeof(APPEX_48S_EXTERNAL_PAYLOAD_INPUT));
+            RtlZeroMemory(outputBuffer, sizeof(APPEX_48S_EXTERNAL_PAYLOAD_RESULT));
+            status = Appex48sExternalFlatGuestPayloadWrapper(devExt, localInput,
+                (PAPPEX_48S_EXTERNAL_PAYLOAD_RESULT)outputBuffer);
+            bytesReturned = sizeof(APPEX_48S_EXTERNAL_PAYLOAD_RESULT);
+            ExFreePoolWithTag(localInput, '48Sp');
+            break;
+        }
+
+        case IOCTL_APPEX_48S_PAYLOAD_LOADER_AUDIT_NO_RUNTIME:
+        {
+            status = AppexGetBufferedOutput(Irp,
+                                            irpSp,
+                                            sizeof(APPEX_48S_PAYLOAD_LOADER_AUDIT_RESULT),
+                                            &outputBuffer);
+            if (!NT_SUCCESS(status)) {
+                break;
+            }
+            RtlZeroMemory(outputBuffer, sizeof(APPEX_48S_PAYLOAD_LOADER_AUDIT_RESULT));
+            status = Appex48sPayloadLoaderAuditNoRuntimeWrapper(devExt,
+                (PAPPEX_48S_PAYLOAD_LOADER_AUDIT_RESULT)outputBuffer);
+            bytesReturned = sizeof(APPEX_48S_PAYLOAD_LOADER_AUDIT_RESULT);
             break;
         }
 

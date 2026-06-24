@@ -151,3 +151,7 @@ Novo minidump:              NAO
 Eventos 41/1001/6008:       NAO
 Commit automatico:          NAO REALIZADO
 ```
+
+## Fase Seguinte: 4.8S
+
+A fase `FASE_4_8S_EXTERNAL_FLAT_GUEST_PAYLOAD_LOADER.md` implementa um loader de payload guest externo via IOCTL, substituindo o modelo de guest code hardcoded. O payload e carregado de um arquivo `.bin` externo em vez de estar fixo no driver. O runtime 4.8S foi executado com sucesso (Payload=60 bytes, Serial=`LCMH`, FailureMask=0x0).

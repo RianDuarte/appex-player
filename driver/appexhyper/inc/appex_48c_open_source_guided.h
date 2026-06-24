@@ -102,3 +102,10 @@ NTSTATUS Appex48rSplitAuditNoRuntime(
 
 NTSTATUS Appex48rFullRebuildAuditNoRuntime(
     PAPPEX_48R_FULL_REBUILD_AUDIT_RESULT Audit);
+
+NTSTATUS Appex48sExternalFlatGuestPayload(
+    PAPPEX_48S_EXTERNAL_PAYLOAD_INPUT Input,
+    PAPPEX_48S_EXTERNAL_PAYLOAD_RESULT Result);
+
+NTSTATUS Appex48sPayloadLoaderAuditNoRuntime(
+    PAPPEX_48S_PAYLOAD_LOADER_AUDIT_RESULT Audit);
