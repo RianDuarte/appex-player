@@ -298,6 +298,9 @@ static NTSTATUS Appex48jBasicCr3AccessEmulationWrapper(
 static NTSTATUS Appex48kBasicCr0Cr4AccessEmulationWrapper(
     APPEX_DEVICE_EXTENSION* DevExt,
     PAPPEX_48K_BASIC_CR0_CR4_ACCESS_RESULT Result);
+static NTSTATUS Appex48lBasicEptViolationHandlerWrapper(
+    APPEX_DEVICE_EXTENSION* DevExt,
+    PAPPEX_48L_BASIC_EPT_VIOLATION_RESULT Result);
 static VOID     AppexSyncVcpuCoreFromLegacy(APPEX_DEVICE_EXTENSION* DevExt);
 
 NTSTATUS DriverEntry(PDRIVER_OBJECT DriverObject, PUNICODE_STRING RegistryPath)
@@ -1700,6 +1703,16 @@ static NTSTATUS Appex48kBasicCr0Cr4AccessEmulationWrapper(
 
     if (!Result) return STATUS_INVALID_PARAMETER;
     return Appex48kBasicCr0Cr4AccessEmulation(Result);
+}
+
+static NTSTATUS Appex48lBasicEptViolationHandlerWrapper(
+    APPEX_DEVICE_EXTENSION* DevExt,
+    PAPPEX_48L_BASIC_EPT_VIOLATION_RESULT Result)
+{
+    UNREFERENCED_PARAMETER(DevExt);
+
+    if (!Result) return STATUS_INVALID_PARAMETER;
+    return Appex48lBasicEptViolationHandler(Result);
 }
 
 static NTSTATUS AppexAllocHostStack(APPEX_DEVICE_EXTENSION* DevExt,
@@ -5881,6 +5894,22 @@ NTSTATUS AppexDeviceControl(PDEVICE_OBJECT DeviceObject, PIRP Irp)
             status = Appex48kBasicCr0Cr4AccessEmulationWrapper(devExt,
                 (PAPPEX_48K_BASIC_CR0_CR4_ACCESS_RESULT)outputBuffer);
             bytesReturned = sizeof(APPEX_48K_BASIC_CR0_CR4_ACCESS_RESULT);
+            break;
+        }
+
+        case IOCTL_APPEX_48L_BASIC_EPT_VIOLATION_HANDLER:
+        {
+            status = AppexGetBufferedOutput(Irp,
+                                            irpSp,
+                                            sizeof(APPEX_48L_BASIC_EPT_VIOLATION_RESULT),
+                                            &outputBuffer);
+            if (!NT_SUCCESS(status)) {
+                break;
+            }
+            RtlZeroMemory(outputBuffer, sizeof(APPEX_48L_BASIC_EPT_VIOLATION_RESULT));
+            status = Appex48lBasicEptViolationHandlerWrapper(devExt,
+                (PAPPEX_48L_BASIC_EPT_VIOLATION_RESULT)outputBuffer);
+            bytesReturned = sizeof(APPEX_48L_BASIC_EPT_VIOLATION_RESULT);
             break;
         }
 

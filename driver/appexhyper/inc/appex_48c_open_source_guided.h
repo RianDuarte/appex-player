@@ -34,3 +34,6 @@ NTSTATUS Appex48jBasicCr3AccessEmulation(
 
 NTSTATUS Appex48kBasicCr0Cr4AccessEmulation(
     PAPPEX_48K_BASIC_CR0_CR4_ACCESS_RESULT Result);
+
+NTSTATUS Appex48lBasicEptViolationHandler(
+    PAPPEX_48L_BASIC_EPT_VIOLATION_RESULT Result);

@@ -114,6 +114,8 @@ extern "C" {
 #define IOCTL_APPEX_48J_BASIC_CR3_ACCESS_EMULATION              CTL_CODE(FILE_DEVICE_UNKNOWN, 0x84C, METHOD_BUFFERED, FILE_ANY_ACCESS)
 // Fase 4.8K: CR0/CR4 access emulation basic. One VMLAUNCH, one VMRESUME, MOV CR4/CR0,RAX -> HLT.
 #define IOCTL_APPEX_48K_BASIC_CR0_CR4_ACCESS_EMULATION          CTL_CODE(FILE_DEVICE_UNKNOWN, 0x84D, METHOD_BUFFERED, FILE_ANY_ACCESS)
+// Fase 4.8L: Basic EPT violation handler. One VMLAUNCH, zero VMRESUME, read unmapped GPA -> EPT violation.
+#define IOCTL_APPEX_48L_BASIC_EPT_VIOLATION_HANDLER             CTL_CODE(FILE_DEVICE_UNKNOWN, 0x84E, METHOD_BUFFERED, FILE_ANY_ACCESS)
 #define IOCTL_APPEX_FREE_GUEST_REGIONS    CTL_CODE(FILE_DEVICE_UNKNOWN, 0x826, METHOD_BUFFERED, FILE_ANY_ACCESS)
 #define IOCTL_APPEX_GET_GUEST_REGIONS     CTL_CODE(FILE_DEVICE_UNKNOWN, 0x827, METHOD_BUFFERED, FILE_ANY_ACCESS)
 
@@ -2233,6 +2235,64 @@ typedef APPEX_48K_BASIC_CR0_CR4_ACCESS_RESULT *PAPPEX_48K_BASIC_CR0_CR4_ACCESS_R
 #define APPEX_48K_FLAG_HLT_EXIT              0x00000020ULL
 #define APPEX_48K_FLAG_FINAL_PASS            0x00000040ULL
 
+// Fase 4.8L: basic EPT violation handler result
+typedef struct _APPEX_48L_BASIC_EPT_VIOLATION_RESULT {
+    UINT32 Size;
+    UINT32 Version;
+    UINT64 TargetCpu;
+
+    UINT64 VmlaunchExecuted;
+    UINT64 VmlaunchSucceeded;
+    UINT64 ExitCount;
+    UINT64 VmresumeCount;
+    UINT64 FirstExitReason;
+    UINT64 FirstExitReasonBasic;
+    UINT64 FirstExitQualification;
+    UINT64 EptViolationRead;
+    UINT64 EptViolationWrite;
+    UINT64 EptViolationExecute;
+    UINT64 EptReadable;
+    UINT64 EptWritable;
+    UINT64 EptExecutable;
+    UINT64 GuestPhysicalAddress;
+    UINT64 GuestLinearAddress;
+    UINT64 GuestLinearAddressValid;
+    UINT64 GuestRip;
+    UINT64 FirstExitInstructionLength;
+    UINT64 ExpectedViolation;
+    UINT64 ControlledStop;
+    UINT64 VmInstructionErrorAfterLaunch;
+    UINT64 VmInstructionErrorAfterResume;
+    UINT64 VmxoffExecuted;
+    UINT64 VmxoffSucceeded;
+    UINT64 Cr4Original;
+    UINT64 Cr4Restored;
+    UINT64 FailureMask;
+    UINT64 Flags;
+} APPEX_48L_BASIC_EPT_VIOLATION_RESULT;
+typedef APPEX_48L_BASIC_EPT_VIOLATION_RESULT *PAPPEX_48L_BASIC_EPT_VIOLATION_RESULT;
+
+#define APPEX_48L_FAIL_VMLAUNCH              0x00000001ULL
+#define APPEX_48L_FAIL_FIRST_EXIT            0x00000002ULL
+#define APPEX_48L_FAIL_FIRST_NOT_EPT_VIOL    0x00000004ULL
+#define APPEX_48L_FAIL_EXIT_QUALIFICATION    0x00000008ULL
+#define APPEX_48L_FAIL_GPA                  0x00000010ULL
+#define APPEX_48L_FAIL_GLA                  0x00000020ULL
+#define APPEX_48L_FAIL_ACCESS_TYPE          0x00000040ULL
+#define APPEX_48L_FAIL_RIP                   0x00000080ULL
+#define APPEX_48L_FAIL_UNEXPECTED_RESUME    0x00000100ULL
+#define APPEX_48L_FAIL_VMXOFF               0x00000200ULL
+#define APPEX_48L_FAIL_CR4                  0x00000400ULL
+#define APPEX_48L_FAIL_EXCEPTION            0x00000800ULL
+
+#define APPEX_48L_FLAG_VMLAUNCH_OK           0x00000001ULL
+#define APPEX_48L_FLAG_EPT_VIOLATION_EXIT    0x00000002ULL
+#define APPEX_48L_FLAG_QUAL_DECODED          0x00000004ULL
+#define APPEX_48L_FLAG_GPA_MATCHES           0x00000008ULL
+#define APPEX_48L_FLAG_GLA_VALID             0x00000010ULL
+#define APPEX_48L_FLAG_CONTROLLED_STOP       0x00000020ULL
+#define APPEX_48L_FLAG_FINAL_PASS            0x00000040ULL
+
 // ASM helpers (implementados em vmx_helpers.asm)
 void AppexAsmReadGdtr(PAPPEX_DTR Dtr);
 void AppexAsmReadIdtr(PAPPEX_DTR Dtr);
@@ -2261,6 +2321,7 @@ void Appex48hBasicRdmsrStub(void); // Fase 4.8H: RDMSR emulation with one VMRESU
 void Appex48iBasicWrmsrStub(void); // Fase 4.8I: WRMSR emulation with one VMRESUME
 void Appex48jBasicCr3AccessStub(void); // Fase 4.8J: MOV CR3,RAX emulation with one VMRESUME
 void Appex48kBasicCr0Cr4AccessStub(void); // Fase 4.8K: MOV CR4/CR0,RAX emulation with one VMRESUME
+void Appex48lBasicEptViolationHandlerStub(void); // Fase 4.8L: EPT violation handler, zero VMRESUME
 void AppexGuestCpuidCodeAsm(void);  // Fase 4.5I: guest code in executable driver .text
 UCHAR AppexVmlaunchSafeEnterAsm(void);  // safe ASM VMLAUNCH trampoline
 UCHAR AppexAsmVmxOffStatus(void);
@@ -2473,6 +2534,28 @@ extern volatile UINT64 g_48kVmInstructionErrorAfterResume;
 extern volatile UINT64 g_48kFinalVmclearStatus;
 extern volatile UINT64 g_48kVmxoffStatus;
 extern volatile UINT64 g_48kVmcsPa;
+
+extern volatile UINT64 g_48lExitCount;
+extern volatile UINT64 g_48lVmresumeCount;
+extern volatile UINT64 g_48lFirstExitReason;
+extern volatile UINT64 g_48lFirstExitQualification;
+extern volatile UINT64 g_48lEptViolationRead;
+extern volatile UINT64 g_48lEptViolationWrite;
+extern volatile UINT64 g_48lEptViolationExecute;
+extern volatile UINT64 g_48lEptReadable;
+extern volatile UINT64 g_48lEptWritable;
+extern volatile UINT64 g_48lEptExecutable;
+extern volatile UINT64 g_48lGuestPhysicalAddress;
+extern volatile UINT64 g_48lGuestLinearAddress;
+extern volatile UINT64 g_48lGuestLinearAddressValid;
+extern volatile UINT64 g_48lGuestRip;
+extern volatile UINT64 g_48lFirstInstLen;
+extern volatile UINT64 g_48lExpectedViolation;
+extern volatile UINT64 g_48lControlledStop;
+extern volatile UINT64 g_48lVmInstructionErrorAfterResume;
+extern volatile UINT64 g_48lFinalVmclearStatus;
+extern volatile UINT64 g_48lVmxoffStatus;
+extern volatile UINT64 g_48lVmcsPa;
 
 #ifdef __cplusplus
 }

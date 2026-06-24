@@ -232,6 +232,28 @@ EXTERN g_48kFinalVmclearStatus:QWORD
 EXTERN g_48kVmxoffStatus:QWORD
 EXTERN g_48kVmcsPa:QWORD
 
+EXTERN g_48lExitCount:QWORD
+EXTERN g_48lVmresumeCount:QWORD
+EXTERN g_48lFirstExitReason:QWORD
+EXTERN g_48lFirstExitQualification:QWORD
+EXTERN g_48lEptViolationRead:QWORD
+EXTERN g_48lEptViolationWrite:QWORD
+EXTERN g_48lEptViolationExecute:QWORD
+EXTERN g_48lEptReadable:QWORD
+EXTERN g_48lEptWritable:QWORD
+EXTERN g_48lEptExecutable:QWORD
+EXTERN g_48lGuestPhysicalAddress:QWORD
+EXTERN g_48lGuestLinearAddress:QWORD
+EXTERN g_48lGuestLinearAddressValid:QWORD
+EXTERN g_48lGuestRip:QWORD
+EXTERN g_48lFirstInstLen:QWORD
+EXTERN g_48lExpectedViolation:QWORD
+EXTERN g_48lControlledStop:QWORD
+EXTERN g_48lVmInstructionErrorAfterResume:QWORD
+EXTERN g_48lFinalVmclearStatus:QWORD
+EXTERN g_48lVmxoffStatus:QWORD
+EXTERN g_48lVmcsPa:QWORD
+
 .CODE
 
 ;==============================================================================
@@ -2586,5 +2608,141 @@ Appex48kCleanup:
     mov rsp, QWORD PTR [g_VmlaunchOrigRsp]
     jmp QWORD PTR [g_VmlaunchContRip]
 Appex48kBasicCr0Cr4AccessStub ENDP
+
+;==============================================================================
+; Appex48lBasicEptViolationHandlerStub - Fase 4.8L.
+; Guest bytes: mov rax, 6000h; mov rax, [rax]; hlt
+; EPT violation expected when reading unmapped GPA 0x6000.
+; No VMRESUME - controlled stop on first EPT violation.
+;==============================================================================
+Appex48lBasicEptViolationHandlerStub PROC
+    ; Save guest GPRs immediately.
+    mov QWORD PTR [g_48fGuestContext + 000h], rax
+    mov QWORD PTR [g_48fGuestContext + 008h], rcx
+    mov QWORD PTR [g_48fGuestContext + 010h], rdx
+    mov QWORD PTR [g_48fGuestContext + 018h], rbx
+    mov QWORD PTR [g_48fGuestContext + 028h], rbp
+    mov QWORD PTR [g_48fGuestContext + 030h], rsi
+    mov QWORD PTR [g_48fGuestContext + 038h], rdi
+    mov QWORD PTR [g_48fGuestContext + 040h], r8
+    mov QWORD PTR [g_48fGuestContext + 048h], r9
+    mov QWORD PTR [g_48fGuestContext + 050h], r10
+    mov QWORD PTR [g_48fGuestContext + 058h], r11
+    mov QWORD PTR [g_48fGuestContext + 060h], r12
+    mov QWORD PTR [g_48fGuestContext + 068h], r13
+    mov QWORD PTR [g_48fGuestContext + 070h], r14
+    mov QWORD PTR [g_48fGuestContext + 078h], r15
+
+    inc QWORD PTR [g_48lExitCount]
+    cmp QWORD PTR [g_48lExitCount], 1
+    jne Appex48lCleanup
+
+    ; VM_EXIT_REASON encoding 0x4402.
+    mov rcx, 04402h
+    vmread rax, rcx
+    mov QWORD PTR [g_48lFirstExitReason], rax
+    mov r11, rax
+    and r11, 0FFFFh
+    cmp r11, 030h
+    jne Appex48lCleanup
+
+    ; EXIT_QUALIFICATION encoding 0x6400 for EPT violation decode.
+    mov rcx, 06400h
+    vmread rax, rcx
+    mov QWORD PTR [g_48lFirstExitQualification], rax
+
+    mov r10, rax
+    and r10, 1
+    mov QWORD PTR [g_48lEptViolationRead], r10
+
+    mov r10, rax
+    shr r10, 1
+    and r10, 1
+    mov QWORD PTR [g_48lEptViolationWrite], r10
+
+    mov r10, rax
+    shr r10, 2
+    and r10, 1
+    mov QWORD PTR [g_48lEptViolationExecute], r10
+
+    mov r10, rax
+    shr r10, 3
+    and r10, 1
+    mov QWORD PTR [g_48lGuestLinearAddressValid], r10
+
+    mov r10, rax
+    shr r10, 11
+    and r10, 1
+    mov QWORD PTR [g_48lEptReadable], r10
+
+    mov r10, rax
+    shr r10, 12
+    and r10, 1
+    mov QWORD PTR [g_48lEptWritable], r10
+
+    mov r10, rax
+    shr r10, 13
+    and r10, 1
+    mov QWORD PTR [g_48lEptExecutable], r10
+
+    ; GUEST_PHYSICAL_ADDRESS encoding 0x2400.
+    mov rcx, 02400h
+    vmread rax, rcx
+    mov QWORD PTR [g_48lGuestPhysicalAddress], rax
+
+    ; GUEST_LINEAR_ADDRESS encoding 0x640A.
+    mov rcx, 0640Ah
+    vmread rax, rcx
+    mov QWORD PTR [g_48lGuestLinearAddress], rax
+
+    ; VM_EXIT_INSTRUCTION_LEN encoding 0x440C.
+    mov rcx, 0440Ch
+    vmread rax, rcx
+    mov QWORD PTR [g_48lFirstInstLen], rax
+
+    ; GUEST_RIP encoding 0x681E.
+    mov rcx, 0681Eh
+    vmread rax, rcx
+    mov QWORD PTR [g_48lGuestRip], rax
+
+    ; Mark controlled stop, no VMRESUME.
+    mov QWORD PTR [g_48lExpectedViolation], 1
+    mov QWORD PTR [g_48lControlledStop], 1
+
+Appex48lCleanup:
+    vmclear QWORD PTR [g_48lVmcsPa]
+    setz al
+    setc dl
+    movzx eax, al
+    shl dl, 1
+    or al, dl
+    movzx eax, al
+    mov QWORD PTR [g_48lFinalVmclearStatus], rax
+
+    vmxoff
+    setz al
+    setc dl
+    movzx eax, al
+    shl dl, 1
+    or al, dl
+    movzx eax, al
+    mov QWORD PTR [g_48lVmxoffStatus], rax
+
+    mov rax, cr4
+    mov rcx, 0FFFFFFFFFFFFDFFFh
+    and rax, rcx
+    mov cr4, rax
+
+    mov rax, QWORD PTR [g_VmlaunchSavedCr8]
+    mov cr8, rax
+
+    mov rax, QWORD PTR [g_VmlaunchSavedRflags]
+    push rax
+    popfq
+    cld
+
+    mov rsp, QWORD PTR [g_VmlaunchOrigRsp]
+    jmp QWORD PTR [g_VmlaunchContRip]
+Appex48lBasicEptViolationHandlerStub ENDP
 
 END
