@@ -136,3 +136,11 @@ NTSTATUS Appex48wSectionedDataPayloadLoader(
 
 NTSTATUS Appex48wSectionedDataAuditNoRuntime(
     PAPPEX_48W_SECTIONED_DATA_AUDIT_RESULT Audit);
+
+NTSTATUS Appex49aTimerInterruptInjection(
+    PUCHAR Buffer,
+    ULONG BufferLength,
+    PAPPEX_49A_TIMER_INTERRUPT_RESULT Result);
+
+NTSTATUS Appex49aTimerInterruptAuditNoRuntime(
+    PAPPEX_49A_TIMER_AUDIT_RESULT Audit);

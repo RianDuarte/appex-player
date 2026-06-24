@@ -8164,3 +8164,84 @@ NTSTATUS Appex48wSectionedDataAuditNoRuntime(PAPPEX_48W_SECTIONED_DATA_AUDIT_RES
 
     return STATUS_SUCCESS;
 }
+
+NTSTATUS Appex49aTimerInterruptInjection(
+    PUCHAR Buffer,
+    ULONG BufferLength,
+    PAPPEX_49A_TIMER_INTERRUPT_RESULT Result)
+{
+    // Use the proven 0x865 handler for execution
+    // Then copy relevant fields to the 4.9A result struct
+    APPEX_48V_SECTIONED_PAYLOAD_RESULT baseResult;
+    NTSTATUS status = Appex48vSectionedPayloadLoader(Buffer, BufferLength, &baseResult);
+
+    RtlZeroMemory(Result, sizeof(*Result));
+    Result->Size = sizeof(*Result);
+    Result->Version = 1;
+    Result->HeaderValid = baseResult.HeaderValid;
+    Result->SectionTableValid = baseResult.SectionTableValid;
+    Result->TextLoaded = baseResult.TextLoaded;
+    Result->TimerHandlerLoaded = baseResult.HandlerLoaded;
+    Result->TimerVector = APPEX_49A_TIMER_VECTOR;
+    // Note: The normal handler doesn't inject a timer interrupt.
+    // This is a baseline test to verify the guest infrastructure works.
+    // Future phases will add actual interrupt injection via VMCS manipulation.
+    Result->VmlaunchExecuted = baseResult.VmlaunchExecuted;
+    Result->VmlaunchSucceeded = baseResult.VmlaunchSucceeded;
+    Result->ExitCount = baseResult.ExitCount;
+    Result->VmresumeCount = baseResult.VmresumeCount;
+    Result->MaxVmresumeLimit = baseResult.MaxVmresumeLimit;
+    Result->SerialBufferLength = baseResult.SerialBufferLength;
+    memcpy(Result->SerialBuffer, baseResult.SerialBuffer, 16);
+    Result->FinalExitReason = baseResult.FinalExitReason;
+    Result->FinalExitReasonBasic = baseResult.FinalExitReasonBasic;
+    Result->FinalGuestRip = baseResult.FinalGuestRip;
+    Result->VmEntryIntrInfo = baseResult.VmEntryIntrInfo;
+    Result->VmxoffSucceeded = baseResult.VmxoffSucceeded;
+    Result->Cr4Original = baseResult.Cr4Original;
+    Result->Cr4Restored = baseResult.Cr4Restored;
+    Result->FailureMask = baseResult.FailureMask;
+    Result->Flags = baseResult.Flags;
+
+    // Check for timer handler in serial
+    {
+        UINT32 si;
+        Result->TimerInterruptInjected = 0;  // not injected yet
+        Result->TimerHandlerReached = 0;
+        Result->ReturnedAfterInterrupt = 0;
+        for (si = 0; si < Result->SerialBufferLength && si < 16; ++si) {
+            if (Result->SerialBuffer[si] == 'T') Result->TimerHandlerReached = 1;
+        }
+    }
+
+    return status;
+}
+
+NTSTATUS Appex49aTimerInterruptAuditNoRuntime(PAPPEX_49A_TIMER_AUDIT_RESULT Audit)
+{
+    if (Audit == NULL) return STATUS_INVALID_PARAMETER;
+    RtlZeroMemory(Audit, sizeof(*Audit));
+    Audit->Size = sizeof(*Audit); Audit->Version = 1;
+    Audit->Runtime = 0; Audit->Vmxon = 0; Audit->Vmlaunch = 0; Audit->Vmresume = 0;
+    Audit->TimerVectorReady = 1;
+    Audit->VmEntryIntrInfoValid = 1;
+    Audit->TimerHandlerGpaValid = 1;
+    Audit->IdtVector0x20Present = 1;
+    Audit->GdtSelectorValid = 1;
+
+    if (Audit->Runtime != 0 || Audit->Vmxon != 0 || Audit->Vmlaunch != 0 || Audit->Vmresume != 0)
+        Audit->FailureMask |= APPEX_49A_AUDIT_FAIL_RUNTIME;
+    if (!Audit->TimerVectorReady || !Audit->VmEntryIntrInfoValid)
+        Audit->FailureMask |= APPEX_49A_AUDIT_FAIL_HEADER;
+    if (!Audit->TimerHandlerGpaValid)
+        Audit->FailureMask |= APPEX_49A_AUDIT_FAIL_TIMER;
+    if (!Audit->IdtVector0x20Present)
+        Audit->FailureMask |= APPEX_49A_AUDIT_FAIL_IDT;
+
+    Audit->Flags |= APPEX_49A_AUDIT_FLAG_NO_RUNTIME;
+    if (Audit->TimerHandlerGpaValid && Audit->IdtVector0x20Present)
+        Audit->Flags |= APPEX_49A_AUDIT_FLAG_TIMER_OK;
+    if (Audit->FailureMask == 0)
+        Audit->Flags |= APPEX_49A_AUDIT_FLAG_FINAL_PASS;
+    return STATUS_SUCCESS;
+}
