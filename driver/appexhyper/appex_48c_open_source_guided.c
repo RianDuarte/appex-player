@@ -281,6 +281,32 @@ volatile UINT64 g_48jFinalVmclearStatus = 0;
 volatile UINT64 g_48jVmxoffStatus = 0;
 volatile UINT64 g_48jVmcsPa = 0;
 
+volatile UINT64 g_48kExitCount = 0;
+volatile UINT64 g_48kVmresumeCount = 0;
+volatile UINT64 g_48kFirstExitReason = 0;
+volatile UINT64 g_48kFirstExitQualification = 0;
+volatile UINT64 g_48kCrNumber = 0;
+volatile UINT64 g_48kCrAccessType = 0;
+volatile UINT64 g_48kCrAccessGpr = 0;
+volatile UINT64 g_48kCrInputValue = 0;
+volatile UINT64 g_48kEmulatedGuestCr0 = 0;
+volatile UINT64 g_48kEmulatedGuestCr4 = 0;
+volatile UINT64 g_48kFirstInstLen = 0;
+volatile UINT64 g_48kGuestRipBefore = 0;
+volatile UINT64 g_48kGuestRipTarget = 0;
+volatile UINT64 g_48kGuestRipReadback = 0;
+volatile UINT64 g_48kGuestRipMatch = 0;
+volatile UINT64 g_48kVmwriteStatus = 0;
+volatile UINT64 g_48kVmreadStatus = 0;
+volatile UINT64 g_48kVmresumeStatus = 0;
+volatile UINT64 g_48kSecondExitReason = 0;
+volatile UINT64 g_48kSecondInstLen = 0;
+volatile UINT64 g_48kFinalGuestRip = 0;
+volatile UINT64 g_48kVmInstructionErrorAfterResume = 0;
+volatile UINT64 g_48kFinalVmclearStatus = 0;
+volatile UINT64 g_48kVmxoffStatus = 0;
+volatile UINT64 g_48kVmcsPa = 0;
+
 typedef struct _APPEX_48C_PAGES {
     PVOID Vmxon;
     PVOID Vmcs;
@@ -2832,6 +2858,260 @@ NTSTATUS Appex48jBasicCr3AccessEmulation(PAPPEX_48J_BASIC_CR3_ACCESS_RESULT Resu
         Result->VmxoffSucceeded &&
         Result->Cr4Restored == Result->Cr4Original) {
         Result->Flags |= APPEX_48J_FLAG_FINAL_PASS;
+    }
+
+    Appex48cFreePages(&pages);
+    KeRevertToUserAffinityThreadEx(previousAffinity);
+    return status;
+}
+
+static VOID Appex48kResetGlobals(UINT64 VmcsPa)
+{
+    g_48kExitCount = 0;
+    g_48kVmresumeCount = 0;
+    g_48kFirstExitReason = 0;
+    g_48kFirstExitQualification = 0;
+    g_48kCrNumber = 0;
+    g_48kCrAccessType = 0;
+    g_48kCrAccessGpr = 0;
+    g_48kCrInputValue = 0;
+    g_48kEmulatedGuestCr0 = 0;
+    g_48kEmulatedGuestCr4 = 0;
+    g_48kFirstInstLen = 0;
+    g_48kGuestRipBefore = 0;
+    g_48kGuestRipTarget = 0;
+    g_48kGuestRipReadback = 0;
+    g_48kGuestRipMatch = 0;
+    g_48kVmwriteStatus = 0xFFFFFFFFFFFFFFFFULL;
+    g_48kVmreadStatus = 0xFFFFFFFFFFFFFFFFULL;
+    g_48kVmresumeStatus = 0xFFFFFFFFFFFFFFFFULL;
+    g_48kSecondExitReason = 0;
+    g_48kSecondInstLen = 0;
+    g_48kFinalGuestRip = 0;
+    g_48kVmInstructionErrorAfterResume = 0;
+    g_48kFinalVmclearStatus = 0xFFFFFFFFFFFFFFFFULL;
+    g_48kVmxoffStatus = 0xFFFFFFFFFFFFFFFFULL;
+    g_48kVmcsPa = VmcsPa;
+    RtlZeroMemory((PVOID)&g_48fGuestContext, sizeof(g_48fGuestContext));
+}
+
+NTSTATUS Appex48kBasicCr0Cr4AccessEmulation(PAPPEX_48K_BASIC_CR0_CR4_ACCESS_RESULT Result)
+{
+    ULONG_PTR previousAffinity;
+    APPEX_48C_PAGES pages;
+    APPEX_48C_OPEN_SOURCE_GUIDED_VMCS_RESULT base;
+    BOOLEAN vmxon = FALSE;
+    UINT64 cr4Original = 0;
+    UINT64 revisionId;
+    UINT64 guestCr4Input;
+    NTSTATUS status = STATUS_SUCCESS;
+
+    if (Result == NULL) return STATUS_INVALID_PARAMETER;
+    RtlZeroMemory(Result, sizeof(*Result));
+    RtlZeroMemory(&pages, sizeof(pages));
+    RtlZeroMemory(&base, sizeof(base));
+
+    Result->Size = sizeof(*Result);
+    Result->Version = 1;
+    Result->TargetCpu = KeGetCurrentProcessorNumber();
+    previousAffinity = KeSetSystemAffinityThreadEx((KAFFINITY)(1ULL << KeGetCurrentProcessorNumber()));
+
+    __try {
+        if (!Appex48cAllocatePages(&pages)) {
+            Result->FailureMask |= APPEX_48K_FAIL_EXCEPTION;
+            status = STATUS_INSUFFICIENT_RESOURCES;
+            __leave;
+        }
+
+        cr4Original = __readcr4();
+        Result->Cr4Original = cr4Original;
+        revisionId = Appex48cReadMsr(IA32_VMX_BASIC) & 0x7FFFFFFFULL;
+
+        *(UINT32 *)Appex48cAligned(pages.Vmxon) = (UINT32)revisionId;
+        *(UINT32 *)Appex48cAligned(pages.Vmcs) = (UINT32)revisionId;
+        pages.VmxonPa = Appex48cPa(Appex48cAligned(pages.Vmxon));
+        pages.VmcsPa = Appex48cPa(Appex48cAligned(pages.Vmcs));
+
+        __writecr4(cr4Original | CR4_VMXE);
+
+        if (__vmx_on(&pages.VmxonPa) != 0) {
+            Result->FailureMask |= APPEX_48K_FAIL_VMLAUNCH;
+            status = STATUS_UNSUCCESSFUL;
+            __leave;
+        }
+        vmxon = TRUE;
+
+        if (__vmx_vmclear(&pages.VmcsPa) != 0) {
+            Result->FailureMask |= APPEX_48K_FAIL_VMLAUNCH;
+            Result->VmInstructionErrorAfterLaunch = Appex48cReadVmInstructionError();
+            status = STATUS_UNSUCCESSFUL;
+            __leave;
+        }
+
+        if (__vmx_vmptrld(&pages.VmcsPa) != 0) {
+            Result->FailureMask |= APPEX_48K_FAIL_VMLAUNCH;
+            Result->VmInstructionErrorAfterLaunch = Appex48cReadVmInstructionError();
+            status = STATUS_UNSUCCESSFUL;
+            __leave;
+        }
+
+        base.Size = sizeof(base);
+        base.Version = 1;
+        status = AppexBuildVmcsOpenSourceGuidedFirstLaunch(&base, &pages);
+        if (!NT_SUCCESS(status) || base.FailureMask != 0) {
+            Result->FailureMask |= APPEX_48K_FAIL_VMLAUNCH;
+            Result->VmInstructionErrorAfterLaunch = base.VmInstructionError;
+            __leave;
+        }
+
+        guestCr4Input = base.GuestCr4 ^ 1;
+        {
+            UCHAR code[] = {
+                0x48, 0xB8, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+                0x00, 0x00,
+                0x0F, 0x22, 0xE0,
+                0xF4
+            };
+            *(UINT64 *)(code + 2) = guestCr4Input;
+            RtlCopyMemory(Appex48cAligned(pages.GuestCode), code, sizeof(code));
+        }
+
+        if (!Appex48cVmread(VMCS_CTRL_EPT_POINTER, &base.EptpReadback, &base, APPEX_48C_FAIL_VMREAD_VALIDATE)) {
+            Result->FailureMask |= APPEX_48K_FAIL_VMLAUNCH;
+            Result->VmInstructionErrorAfterLaunch = base.VmInstructionError;
+            status = STATUS_UNSUCCESSFUL;
+            __leave;
+        }
+
+        {
+            UINT64 cr4GuestHostMask = 1;
+            if (!Appex48cVmwrite(0x6002, cr4GuestHostMask, &base, APPEX_48C_FAIL_VMCS_SETUP)) {
+                Result->FailureMask |= APPEX_48K_FAIL_VMLAUNCH;
+                Result->VmInstructionErrorAfterLaunch = base.VmInstructionError;
+                status = STATUS_UNSUCCESSFUL;
+                __leave;
+            }
+        }
+
+        base.HostRip = (UINT64)Appex48kBasicCr0Cr4AccessStub;
+        if (!Appex48cVmwrite(VMCS_HOST_RIP, base.HostRip, &base, APPEX_48C_FAIL_VMCS_SETUP)) {
+            Result->FailureMask |= APPEX_48K_FAIL_VMLAUNCH;
+            Result->VmInstructionErrorAfterLaunch = base.VmInstructionError;
+            status = STATUS_UNSUCCESSFUL;
+            __leave;
+        }
+
+        base.FullVmcsValidated =
+            (base.FullVmcsWritten && base.SegmentValidationPass &&
+             base.ControlsValidationPass && base.EptTranslationPlanValid &&
+             base.EptPointerEncodingValid && base.EptpReadback == base.Eptp &&
+             base.FailureMask == 0) ? 1ULL : 0ULL;
+        if (!base.FullVmcsValidated) {
+            Result->FailureMask |= APPEX_48K_FAIL_VMLAUNCH;
+            status = STATUS_UNSUCCESSFUL;
+            __leave;
+        }
+
+        Appex48kResetGlobals(pages.VmcsPa);
+
+        Result->VmlaunchExecuted = 1;
+        {
+            unsigned char launchStatus = AppexVmlaunchSafeEnterAsm();
+            if (launchStatus != 0) {
+                Result->FailureMask |= APPEX_48K_FAIL_VMLAUNCH;
+                Result->VmInstructionErrorAfterLaunch = Appex48cReadVmInstructionError();
+                __leave;
+            }
+        }
+
+        Result->VmlaunchSucceeded = 1;
+        vmxon = FALSE;
+
+        Result->ExitCount = g_48kExitCount;
+        Result->VmresumeCount = g_48kVmresumeCount;
+        Result->FirstExitReason = g_48kFirstExitReason;
+        Result->FirstExitReasonBasic = g_48kFirstExitReason & 0xFFFFULL;
+        Result->FirstExitQualification = g_48kFirstExitQualification;
+        Result->CrNumber = g_48kCrNumber;
+        Result->CrAccessType = g_48kCrAccessType;
+        Result->CrAccessGpr = g_48kCrAccessGpr;
+        Result->CrInputValue = g_48kCrInputValue;
+        Result->EmulatedGuestCr0 = g_48kEmulatedGuestCr0;
+        Result->EmulatedGuestCr4 = g_48kEmulatedGuestCr4;
+        Result->FirstExitInstructionLength = g_48kFirstInstLen;
+        Result->GuestRipBeforeAdvance = g_48kGuestRipBefore;
+        Result->GuestRipTarget = g_48kGuestRipTarget;
+        Result->GuestRipReadback = g_48kGuestRipReadback;
+        Result->GuestRipReadbackMatchesTarget = g_48kGuestRipMatch;
+        Result->VmresumeExecuted = (g_48kVmresumeCount > 0) ? 1ULL : 0ULL;
+        Result->VmresumeSucceeded = (g_48kVmresumeCount == 1 && g_48kVmresumeStatus == 0xFFFFFFFFFFFFFFFFULL) ? 1ULL : 0ULL;
+        Result->SecondExitReason = g_48kSecondExitReason;
+        Result->SecondExitReasonBasic = g_48kSecondExitReason & 0xFFFFULL;
+        Result->FinalGuestRip = g_48kFinalGuestRip;
+        Result->VmInstructionErrorAfterResume = g_48kVmInstructionErrorAfterResume;
+        Result->VmxoffExecuted = 1;
+        Result->VmxoffSucceeded = (g_48kVmxoffStatus == 0) ? 1ULL : 0ULL;
+
+        if (Result->ExitCount != 2) Result->FailureMask |= APPEX_48K_FAIL_FIRST_EXIT | APPEX_48K_FAIL_SECOND_EXIT;
+        if (Result->FirstExitReasonBasic != 28) Result->FailureMask |= APPEX_48K_FAIL_FIRST_NOT_CR_ACCESS;
+        if (Result->FirstExitInstructionLength != 3) Result->FailureMask |= APPEX_48K_FAIL_INSTRUCTION_LENGTH;
+        if ((Result->CrNumber != 4 && Result->CrNumber != 0) ||
+            Result->CrAccessType != 0 || Result->CrAccessGpr != 0) {
+            Result->FailureMask |= APPEX_48K_FAIL_EXIT_QUALIFICATION;
+        }
+        if (Result->CrNumber == 4 && (Result->CrInputValue != guestCr4Input ||
+            Result->EmulatedGuestCr4 != guestCr4Input)) {
+            Result->FailureMask |= APPEX_48K_FAIL_CR_VALUE;
+        }
+        if (Result->CrNumber == 0 && (Result->CrInputValue != guestCr4Input ||
+            Result->EmulatedGuestCr0 != guestCr4Input)) {
+            Result->FailureMask |= APPEX_48K_FAIL_CR_VALUE;
+        }
+        if (g_48kVmwriteStatus != 0 || g_48kVmreadStatus != 0 ||
+            Result->GuestRipBeforeAdvance != 10 ||
+            Result->GuestRipTarget != 13 ||
+            Result->GuestRipReadback != 13 ||
+            Result->GuestRipReadbackMatchesTarget != 1) {
+            Result->FailureMask |= APPEX_48K_FAIL_RIP;
+        }
+        if (!Result->VmresumeSucceeded) Result->FailureMask |= APPEX_48K_FAIL_VMRESUME;
+        if (Result->VmresumeCount > 1) Result->FailureMask |= APPEX_48K_FAIL_TOO_MANY_RESUMES;
+        if (Result->SecondExitReasonBasic != 12) Result->FailureMask |= APPEX_48K_FAIL_SECOND_NOT_HLT;
+        if (Result->FinalGuestRip != 13) Result->FailureMask |= APPEX_48K_FAIL_SECOND_EXIT;
+        if (!Result->VmxoffSucceeded) Result->FailureMask |= APPEX_48K_FAIL_VMXOFF;
+
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        Result->FailureMask |= APPEX_48K_FAIL_EXCEPTION;
+        status = GetExceptionCode();
+    }
+
+    if (vmxon) {
+        (VOID)__vmx_vmclear(&pages.VmcsPa);
+        __vmx_off();
+        Result->VmxoffExecuted = 1;
+        Result->VmxoffSucceeded = 1;
+        vmxon = FALSE;
+    }
+    if (cr4Original != 0) __writecr4(cr4Original);
+    Result->Cr4Restored = __readcr4();
+    if (Result->Cr4Original != 0 && Result->Cr4Restored != Result->Cr4Original) {
+        Result->FailureMask |= APPEX_48K_FAIL_CR4;
+    }
+
+    if (Result->VmlaunchSucceeded) Result->Flags |= APPEX_48K_FLAG_VMLAUNCH_OK;
+    if (Result->FirstExitReasonBasic == 28) Result->Flags |= APPEX_48K_FLAG_CR_ACCESS_EXIT;
+    if ((Result->CrNumber == 4 || Result->CrNumber == 0) && Result->CrAccessType == 0 && Result->CrAccessGpr == 0) {
+        Result->Flags |= APPEX_48K_FLAG_QUAL_DECODED;
+    }
+    if (Result->GuestRipReadbackMatchesTarget == 1) Result->Flags |= APPEX_48K_FLAG_RIP_ADVANCED;
+    if (Result->VmresumeSucceeded) Result->Flags |= APPEX_48K_FLAG_VMRESUME_OK;
+    if (Result->SecondExitReasonBasic == 12) Result->Flags |= APPEX_48K_FLAG_HLT_EXIT;
+    if (Result->FailureMask == 0 &&
+        Result->VmlaunchSucceeded &&
+        Result->VmresumeSucceeded &&
+        Result->VmxoffSucceeded &&
+        Result->Cr4Restored == Result->Cr4Original) {
+        Result->Flags |= APPEX_48K_FLAG_FINAL_PASS;
     }
 
     Appex48cFreePages(&pages);
