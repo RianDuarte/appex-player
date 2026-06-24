@@ -28,3 +28,6 @@ NTSTATUS Appex48hBasicRdmsrEmulation(
 
 NTSTATUS Appex48iBasicWrmsrEmulation(
     PAPPEX_48I_BASIC_WRMSR_RESULT Result);
+
+NTSTATUS Appex48jBasicCr3AccessEmulation(
+    PAPPEX_48J_BASIC_CR3_ACCESS_RESULT Result);

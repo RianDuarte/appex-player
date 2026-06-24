@@ -110,6 +110,8 @@ extern "C" {
 #define IOCTL_APPEX_48H_BASIC_RDMSR_EMULATION                   CTL_CODE(FILE_DEVICE_UNKNOWN, 0x84A, METHOD_BUFFERED, FILE_ANY_ACCESS)
 // Fase 4.8I: WRMSR emulation basic. One VMLAUNCH, one VMRESUME, WRMSR -> HLT.
 #define IOCTL_APPEX_48I_BASIC_WRMSR_EMULATION                   CTL_CODE(FILE_DEVICE_UNKNOWN, 0x84B, METHOD_BUFFERED, FILE_ANY_ACCESS)
+// Fase 4.8J: CR access emulation basic. One VMLAUNCH, one VMRESUME, MOV CR3,RAX -> HLT.
+#define IOCTL_APPEX_48J_BASIC_CR3_ACCESS_EMULATION              CTL_CODE(FILE_DEVICE_UNKNOWN, 0x84C, METHOD_BUFFERED, FILE_ANY_ACCESS)
 #define IOCTL_APPEX_FREE_GUEST_REGIONS    CTL_CODE(FILE_DEVICE_UNKNOWN, 0x826, METHOD_BUFFERED, FILE_ANY_ACCESS)
 #define IOCTL_APPEX_GET_GUEST_REGIONS     CTL_CODE(FILE_DEVICE_UNKNOWN, 0x827, METHOD_BUFFERED, FILE_ANY_ACCESS)
 
@@ -2104,6 +2106,68 @@ typedef APPEX_48I_BASIC_WRMSR_RESULT *PAPPEX_48I_BASIC_WRMSR_RESULT;
 #define APPEX_48I_FLAG_HLT_EXIT              0x00000010ULL
 #define APPEX_48I_FLAG_FINAL_PASS            0x00000020ULL
 
+// Fase 4.8J: basic CR3 access emulation result
+typedef struct _APPEX_48J_BASIC_CR3_ACCESS_RESULT {
+    UINT32 Size;
+    UINT32 Version;
+    UINT64 TargetCpu;
+
+    UINT64 VmlaunchExecuted;
+    UINT64 VmlaunchSucceeded;
+    UINT64 ExitCount;
+    UINT64 VmresumeCount;
+    UINT64 FirstExitReason;
+    UINT64 FirstExitReasonBasic;
+    UINT64 FirstExitQualification;
+    UINT64 CrNumber;
+    UINT64 CrAccessType;
+    UINT64 CrAccessGpr;
+    UINT64 Cr3InputValue;
+    UINT64 EmulatedGuestCr3;
+    UINT64 FirstExitInstructionLength;
+    UINT64 GuestRipBeforeAdvance;
+    UINT64 GuestRipTarget;
+    UINT64 GuestRipReadback;
+    UINT64 GuestRipReadbackMatchesTarget;
+    UINT64 VmresumeExecuted;
+    UINT64 VmresumeSucceeded;
+    UINT64 SecondExitReason;
+    UINT64 SecondExitReasonBasic;
+    UINT64 FinalGuestRip;
+    UINT64 VmInstructionErrorAfterLaunch;
+    UINT64 VmInstructionErrorAfterResume;
+    UINT64 VmxoffExecuted;
+    UINT64 VmxoffSucceeded;
+    UINT64 Cr4Original;
+    UINT64 Cr4Restored;
+    UINT64 FailureMask;
+    UINT64 Flags;
+} APPEX_48J_BASIC_CR3_ACCESS_RESULT;
+typedef APPEX_48J_BASIC_CR3_ACCESS_RESULT *PAPPEX_48J_BASIC_CR3_ACCESS_RESULT;
+
+#define APPEX_48J_FAIL_VMLAUNCH              0x00000001ULL
+#define APPEX_48J_FAIL_FIRST_EXIT            0x00000002ULL
+#define APPEX_48J_FAIL_FIRST_NOT_CR_ACCESS   0x00000004ULL
+#define APPEX_48J_FAIL_INSTRUCTION_LENGTH    0x00000008ULL
+#define APPEX_48J_FAIL_EXIT_QUALIFICATION    0x00000010ULL
+#define APPEX_48J_FAIL_CR3_VALUE             0x00000020ULL
+#define APPEX_48J_FAIL_RIP                   0x00000040ULL
+#define APPEX_48J_FAIL_VMRESUME              0x00000080ULL
+#define APPEX_48J_FAIL_TOO_MANY_RESUMES      0x00000100ULL
+#define APPEX_48J_FAIL_SECOND_EXIT           0x00000200ULL
+#define APPEX_48J_FAIL_SECOND_NOT_HLT        0x00000400ULL
+#define APPEX_48J_FAIL_VMXOFF                0x00000800ULL
+#define APPEX_48J_FAIL_CR4                   0x00001000ULL
+#define APPEX_48J_FAIL_EXCEPTION             0x00002000ULL
+
+#define APPEX_48J_FLAG_VMLAUNCH_OK           0x00000001ULL
+#define APPEX_48J_FLAG_CR_ACCESS_EXIT        0x00000002ULL
+#define APPEX_48J_FLAG_QUAL_DECODED          0x00000004ULL
+#define APPEX_48J_FLAG_RIP_ADVANCED          0x00000008ULL
+#define APPEX_48J_FLAG_VMRESUME_OK           0x00000010ULL
+#define APPEX_48J_FLAG_HLT_EXIT              0x00000020ULL
+#define APPEX_48J_FLAG_FINAL_PASS            0x00000040ULL
+
 // ASM helpers (implementados em vmx_helpers.asm)
 void AppexAsmReadGdtr(PAPPEX_DTR Dtr);
 void AppexAsmReadIdtr(PAPPEX_DTR Dtr);
@@ -2130,6 +2194,7 @@ void Appex48fCpuidEmulationBasicStub(void); // Fase 4.8F: CPUID emulation with G
 void Appex48gCpuidMultiLeafStub(void); // Fase 4.8G: CPUID multi-leaf with C handler call
 void Appex48hBasicRdmsrStub(void); // Fase 4.8H: RDMSR emulation with one VMRESUME
 void Appex48iBasicWrmsrStub(void); // Fase 4.8I: WRMSR emulation with one VMRESUME
+void Appex48jBasicCr3AccessStub(void); // Fase 4.8J: MOV CR3,RAX emulation with one VMRESUME
 void AppexGuestCpuidCodeAsm(void);  // Fase 4.5I: guest code in executable driver .text
 UCHAR AppexVmlaunchSafeEnterAsm(void);  // safe ASM VMLAUNCH trampoline
 UCHAR AppexAsmVmxOffStatus(void);
@@ -2291,6 +2356,31 @@ extern volatile UINT64 g_48iVmInstructionErrorAfterResume;
 extern volatile UINT64 g_48iFinalVmclearStatus;
 extern volatile UINT64 g_48iVmxoffStatus;
 extern volatile UINT64 g_48iVmcsPa;
+
+extern volatile UINT64 g_48jExitCount;
+extern volatile UINT64 g_48jVmresumeCount;
+extern volatile UINT64 g_48jFirstExitReason;
+extern volatile UINT64 g_48jFirstExitQualification;
+extern volatile UINT64 g_48jCrNumber;
+extern volatile UINT64 g_48jCrAccessType;
+extern volatile UINT64 g_48jCrAccessGpr;
+extern volatile UINT64 g_48jCr3InputValue;
+extern volatile UINT64 g_48jEmulatedGuestCr3;
+extern volatile UINT64 g_48jFirstInstLen;
+extern volatile UINT64 g_48jGuestRipBefore;
+extern volatile UINT64 g_48jGuestRipTarget;
+extern volatile UINT64 g_48jGuestRipReadback;
+extern volatile UINT64 g_48jGuestRipMatch;
+extern volatile UINT64 g_48jVmwriteStatus;
+extern volatile UINT64 g_48jVmreadStatus;
+extern volatile UINT64 g_48jVmresumeStatus;
+extern volatile UINT64 g_48jSecondExitReason;
+extern volatile UINT64 g_48jSecondInstLen;
+extern volatile UINT64 g_48jFinalGuestRip;
+extern volatile UINT64 g_48jVmInstructionErrorAfterResume;
+extern volatile UINT64 g_48jFinalVmclearStatus;
+extern volatile UINT64 g_48jVmxoffStatus;
+extern volatile UINT64 g_48jVmcsPa;
 
 #ifdef __cplusplus
 }

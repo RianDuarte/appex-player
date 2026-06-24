@@ -214,3 +214,16 @@ C:\APPEXTest\logs\48i_post_events_recent_20260623_224143.txt
 4.8I PASS.
 
 Confirmado: houve no maximo 1 `VMRESUME`.
+
+## Proxima Fase 4.8J
+
+A fase seguinte foi criada para validar acesso basico a control register:
+
+```text
+docs/FASE_4_8J_BASIC_CR3_ACCESS_EMULATION.md
+IOCTL_APPEX_48J_BASIC_CR3_ACCESS_EMULATION = 0x84C
+Guest bytes: 48 B8 00 10 00 00 00 00 00 00 0F 22 D8 F4
+Fluxo: MOV CR3,RAX VMEXIT -> emular CR3=0x1000 -> VMRESUME -> HLT
+```
+
+Resultado 4.8J: PASS, sem BSOD/freeze, `FirstExitReasonBasic=0x1C`, `FirstExitQualification=0x3`, `Cr3InputValue=0x1000`, `EmulatedGuestCr3=0x1000`, `VmresumeCount=1`, `FailureMask=0x0`.
