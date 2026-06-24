@@ -205,3 +205,48 @@ C:\APPEXTest\logs\48g_post_events_recent_20260623_203158.txt
 4.8G PASS.
 
 Confirmado: houve no maximo 2 `VMRESUME`.
+
+## Continuidade - 4.8H
+
+A fase 4.8H foi criada para introduzir emulacao basica de `RDMSR`.
+
+Guest code:
+
+```text
+B9 80 00 00 C0 0F 32 F4
+mov ecx, 0xC0000080
+rdmsr
+hlt
+```
+
+Resultado da primeira execucao 4.8H:
+
+```text
+IOCTL 0x84A executado uma unica vez
+Novo BSOD/freeze: nao observado
+FirstExitReason = RDMSR 0x1F
+MSR index capturado = 0xC0000080
+FailureMask = 0x6E2
+Status: CONTROLLED FAIL
+```
+
+Causa corrigida apos a execucao:
+
+```text
+cmp rax, 0C0000080h
+```
+
+foi substituido por:
+
+```asm
+mov r10, 0C0000080h
+cmp rax, r10
+```
+
+Driver corrigido implantado, mas o runtime corrigido ainda nao foi reexecutado.
+
+Detalhes:
+
+```text
+docs/FASE_4_8H_BASIC_RDMSR_EMULATION.md
+```

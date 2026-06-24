@@ -22,3 +22,6 @@ NTSTATUS Appex48fVmexitStubContextAuditNoRuntime(
 
 NTSTATUS Appex48gCpuidMultiLeafEmulation(
     PAPPEX_48G_CPUID_MULTI_LEAF_RESULT Result);
+
+NTSTATUS Appex48hBasicRdmsrEmulation(
+    PAPPEX_48H_BASIC_RDMSR_RESULT Result);
