@@ -4085,7 +4085,7 @@ Appex48rNoPriorResume:
     inc rax
     mov QWORD PTR [g_48rExitCount], rax
     mov QWORD PTR [g_AppexRuntimeFlightRecorder + 120], rax
-    cmp rax, 8
+    cmp rax, 16
     ja Appex48rCleanup
     dec rax
     shl rax, 3
@@ -4308,7 +4308,7 @@ Appex48rResumeGuest:
     mov QWORD PTR [g_AppexRuntimeFlightRecorder + 112], 3
     mov QWORD PTR [g_AppexRuntimeFlightRecorder + 152], 1
     mov rax, QWORD PTR [g_48rVmresumeCount]
-    cmp rax, 8
+    cmp rax, 16
     jae Appex48rCleanup
     inc rax
     mov QWORD PTR [g_48rVmresumeCount], rax

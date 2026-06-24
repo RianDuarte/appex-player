@@ -99,3 +99,6 @@ NTSTATUS Appex48rPart3SerialPfInjection(
 
 NTSTATUS Appex48rSplitAuditNoRuntime(
     PAPPEX_48R_SPLIT_AUDIT_RESULT Audit);
+
+NTSTATUS Appex48rFullRebuildAuditNoRuntime(
+    PAPPEX_48R_FULL_REBUILD_AUDIT_RESULT Audit);

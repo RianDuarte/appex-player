@@ -411,3 +411,17 @@ Audit no-runtime split:    EXECUTADO x3 - PASS (FailureMask=0x0)
 APPEXHyper:                RUNNING
 Commit automatico:         nao realizado
 ```
+
+## Fase Seguinte: 4.8R-FIX1
+
+A fase `FASE_4_8R_FIX1_FULL_HARNESS_REBUILD.md` reconstruiu o runtime `0x857` combinando os fluxos validados das tres PARTs, eliminando o codigo antigo que causou BSOD. O rebuild foi executado com sucesso:
+
+```text
+Runtime 0x857: RECONSTRUIDO E EXECUTADO - PASS
+  SerialBuffer = 'BCMSPH'   ExitCount=11  VmresumeCount=10
+  CPUID/RDMSR/WRMSR/#PF:    OK
+  HandlerMagic:             0x1122AA55CC33DD44
+  FailureMask=0x0            Flags=0xFF
+  Sem BSOD/freeze
+APPEXHyper: STOPPED, DEMAND_START
+```

@@ -343,6 +343,9 @@ static NTSTATUS Appex48rPart3SerialPfInjectionWrapper(
 static NTSTATUS Appex48rSplitAuditNoRuntimeWrapper(
     APPEX_DEVICE_EXTENSION* DevExt,
     PAPPEX_48R_SPLIT_AUDIT_RESULT Audit);
+static NTSTATUS Appex48rFullRebuildAuditNoRuntimeWrapper(
+    APPEX_DEVICE_EXTENSION* DevExt,
+    PAPPEX_48R_FULL_REBUILD_AUDIT_RESULT Audit);
 static VOID     AppexSyncVcpuCoreFromLegacy(APPEX_DEVICE_EXTENSION* DevExt);
 
 NTSTATUS DriverEntry(PDRIVER_OBJECT DriverObject, PUNICODE_STRING RegistryPath)
@@ -1884,6 +1887,15 @@ static NTSTATUS Appex48rSplitAuditNoRuntimeWrapper(
     UNREFERENCED_PARAMETER(DevExt);
     if (!Audit) return STATUS_INVALID_PARAMETER;
     return Appex48rSplitAuditNoRuntime(Audit);
+}
+
+static NTSTATUS Appex48rFullRebuildAuditNoRuntimeWrapper(
+    APPEX_DEVICE_EXTENSION* DevExt,
+    PAPPEX_48R_FULL_REBUILD_AUDIT_RESULT Audit)
+{
+    UNREFERENCED_PARAMETER(DevExt);
+    if (!Audit) return STATUS_INVALID_PARAMETER;
+    return Appex48rFullRebuildAuditNoRuntime(Audit);
 }
 
 static NTSTATUS AppexAllocHostStack(APPEX_DEVICE_EXTENSION* DevExt,
@@ -6319,6 +6331,22 @@ NTSTATUS AppexDeviceControl(PDEVICE_OBJECT DeviceObject, PIRP Irp)
             status = Appex48rSplitAuditNoRuntimeWrapper(devExt,
                 (PAPPEX_48R_SPLIT_AUDIT_RESULT)outputBuffer);
             bytesReturned = sizeof(APPEX_48R_SPLIT_AUDIT_RESULT);
+            break;
+        }
+
+        case IOCTL_APPEX_48R_FULL_REBUILD_AUDIT_NO_RUNTIME:
+        {
+            status = AppexGetBufferedOutput(Irp,
+                                            irpSp,
+                                            sizeof(APPEX_48R_FULL_REBUILD_AUDIT_RESULT),
+                                            &outputBuffer);
+            if (!NT_SUCCESS(status)) {
+                break;
+            }
+            RtlZeroMemory(outputBuffer, sizeof(APPEX_48R_FULL_REBUILD_AUDIT_RESULT));
+            status = Appex48rFullRebuildAuditNoRuntimeWrapper(devExt,
+                (PAPPEX_48R_FULL_REBUILD_AUDIT_RESULT)outputBuffer);
+            bytesReturned = sizeof(APPEX_48R_FULL_REBUILD_AUDIT_RESULT);
             break;
         }
 

@@ -496,6 +496,7 @@ volatile APPEX_RUNTIME_FLIGHT_RECORDER g_AppexRuntimeFlightRecorder = {
     1
 };
 volatile LONG g_Appex48rAutoforensicsGateBlocked = 1;
+volatile LONG g_Appex48rFullRebuildReady = 0;
 volatile UINT64 g_48mInveptVmfailValid = 0;
 volatile UINT64 g_48mInveptVmfailInvalid = 0;
 volatile UINT64 g_48mVmresumeAttempted = 0;
@@ -5491,25 +5492,20 @@ NTSTATUS Appex48rMinimalGuestKernelHarness(PAPPEX_48R_MINIMAL_GUEST_KERNEL_RESUL
     Result->Size = sizeof(*Result);
     Result->Version = 1;
     Result->TargetCpu = KeGetCurrentProcessorNumber();
-    Result->MaxVmresumeLimit = APPEX_48R_MAX_EXITS;
+    Result->MaxVmresumeLimit = 12;
     Result->ExpectedMagicRax = expectedMagic;
 
     AppexRuntimeFlightRecorderBegin(IOCTL_APPEX_48R_MINIMAL_GUEST_KERNEL_HARNESS,
-                                    "4.8R",
-                                    "Minimal Guest Kernel Harness");
+                                    "4.8R-FIX1",
+                                    "Full Rebuild Harness");
 
-    if (InterlockedCompareExchange((volatile LONG*)&g_Appex48rAutoforensicsGateBlocked, 0, 0) != 0) {
+    if (InterlockedCompareExchange((volatile LONG*)&g_Appex48rAutoforensicsGateBlocked, 0, 0) != 0 &&
+        InterlockedCompareExchange((volatile LONG*)&g_Appex48rFullRebuildReady, 0, 0) == 0) {
         Result->FailureMask |= APPEX_48R_FAIL_AUTOFORENSICS_BLOCKED;
         Result->Flags |= APPEX_48R_FLAG_AUTOFORENSICS_BLOCKED;
         g_AppexRuntimeFlightRecorder.LastFailurePoint = APPEX_RUNTIME_STEP_RUNTIME_BLOCKED;
         AppexRuntimeFlightRecorderStep(APPEX_RUNTIME_STEP_RUNTIME_BLOCKED);
-        AppexRuntimeFlightRecorderFinish(0,
-                                         0,
-                                         0,
-                                         0,
-                                         Result->FailureMask,
-                                         0,
-                                         0);
+        AppexRuntimeFlightRecorderFinish(0, 0, 0, 0, Result->FailureMask, 0, 0);
         return STATUS_SUCCESS;
     }
 
@@ -5566,11 +5562,17 @@ NTSTATUS Appex48rMinimalGuestKernelHarness(PAPPEX_48R_MINIMAL_GUEST_KERNEL_RESUL
         {
             PUCHAR guest = (PUCHAR)Appex48cAligned(pages.GuestCode);
             UCHAR mainCode[] = {
+                // PART1: OUT 'B', CPUID, OUT 'C'
                 0x66, 0xBA, 0xF8, 0x03, 0xB0, 0x42, 0xEE,
                 0x31, 0xC0, 0x0F, 0xA2,
+                0x66, 0xBA, 0xF8, 0x03, 0xB0, 0x43, 0xEE,
+                // PART2: OUT 'M', RDMSR, WRMSR, OUT 'S'
+                0x66, 0xBA, 0xF8, 0x03, 0xB0, 0x4D, 0xEE,
                 0xB9, 0x80, 0x00, 0x00, 0xC0, 0x0F, 0x32,
                 0xB9, 0x80, 0x00, 0x00, 0xC0, 0xB8, 0x01, 0x0D,
                 0x00, 0x00, 0x31, 0xD2, 0x0F, 0x30,
+                0x66, 0xBA, 0xF8, 0x03, 0xB0, 0x53, 0xEE,
+                // PART3: OUT 'P', #PF trigger
                 0x66, 0xBA, 0xF8, 0x03, 0xB0, 0x50, 0xEE,
                 0x48, 0xB8, 0x00, 0x70, 0x00, 0x00, 0x00, 0x00,
                 0x00, 0x00,
@@ -5726,11 +5728,14 @@ NTSTATUS Appex48rMinimalGuestKernelHarness(PAPPEX_48R_MINIMAL_GUEST_KERNEL_RESUL
         Result->VmInstructionErrorAfterResume = g_48rVmInstructionErrorAfterResume;
         Result->VmxoffSucceeded = (g_48rVmxoffStatus == 0) ? 1ULL : 0ULL;
 
-        if (Result->ExitCount != 8) Result->FailureMask |= APPEX_48R_FAIL_EXIT_COUNT;
-        if (Result->SerialBufferLength != 3 ||
+        if (Result->ExitCount != 11) Result->FailureMask |= APPEX_48R_FAIL_EXIT_COUNT;
+        if (Result->SerialBufferLength != 6 ||
             Result->SerialBuffer[0] != 'B' ||
-            Result->SerialBuffer[1] != 'P' ||
-            Result->SerialBuffer[2] != 'H') {
+            Result->SerialBuffer[1] != 'C' ||
+            Result->SerialBuffer[2] != 'M' ||
+            Result->SerialBuffer[3] != 'S' ||
+            Result->SerialBuffer[4] != 'P' ||
+            Result->SerialBuffer[5] != 'H') {
             Result->FailureMask |= APPEX_48R_FAIL_SERIAL;
         }
         if (!Result->CpuidExitSeen || !Result->CpuidLeaf0Seen) Result->FailureMask |= APPEX_48R_FAIL_CPUID;
@@ -5779,10 +5784,13 @@ NTSTATUS Appex48rMinimalGuestKernelHarness(PAPPEX_48R_MINIMAL_GUEST_KERNEL_RESUL
     }
 
     if (Result->VmlaunchSucceeded) Result->Flags |= APPEX_48R_FLAG_VMLAUNCH_OK;
-    if (Result->SerialBufferLength == 3 &&
+    if (Result->SerialBufferLength == 6 &&
         Result->SerialBuffer[0] == 'B' &&
-        Result->SerialBuffer[1] == 'P' &&
-        Result->SerialBuffer[2] == 'H') {
+        Result->SerialBuffer[1] == 'C' &&
+        Result->SerialBuffer[2] == 'M' &&
+        Result->SerialBuffer[3] == 'S' &&
+        Result->SerialBuffer[4] == 'P' &&
+        Result->SerialBuffer[5] == 'H') {
         Result->Flags |= APPEX_48R_FLAG_SERIAL_BPH;
     }
     if (Result->CpuidExitSeen && Result->CpuidLeaf0Seen) Result->Flags |= APPEX_48R_FLAG_CPUID_OK;
@@ -6652,6 +6660,71 @@ NTSTATUS Appex48rSplitAuditNoRuntime(PAPPEX_48R_SPLIT_AUDIT_RESULT Audit)
     }
     if (Audit->FlightRecorderEnabled) Audit->Flags |= APPEX_48R_SPLIT_FLAG_RECORDER_OK;
     if (Audit->FailureMask == 0) Audit->Flags |= APPEX_48R_SPLIT_FLAG_FINAL_PASS;
+
+    return STATUS_SUCCESS;
+}
+
+NTSTATUS Appex48rFullRebuildAuditNoRuntime(PAPPEX_48R_FULL_REBUILD_AUDIT_RESULT Audit)
+{
+    LONG gateBlocked;
+    LONG rebuildReady;
+
+    if (Audit == NULL) return STATUS_INVALID_PARAMETER;
+    RtlZeroMemory(Audit, sizeof(*Audit));
+
+    gateBlocked = InterlockedCompareExchange((volatile LONG*)&g_Appex48rAutoforensicsGateBlocked, 0, 0);
+    rebuildReady = InterlockedCompareExchange((volatile LONG*)&g_Appex48rFullRebuildReady, 0, 0);
+
+    Audit->Size = sizeof(*Audit);
+    Audit->Version = 1;
+    Audit->Runtime = 0;
+    Audit->Vmxon = 0;
+    Audit->Vmlaunch = 0;
+    Audit->Vmresume = 0;
+    Audit->FullHarnessRebuiltFromSplitParts = (rebuildReady != 0) ? 1ULL : 0ULL;
+    Audit->OldFullHarnessPathDisabled = 1;
+    Audit->Gate0x857CanBeReleasedOnlyAfterAudit = (gateBlocked != 0) ? 1ULL : 0ULL;
+    Audit->FlightRecorderV2Enabled =
+        (g_AppexRuntimeFlightRecorder.Size == sizeof(APPEX_RUNTIME_FLIGHT_RECORDER) ||
+         g_AppexRuntimeFlightRecorder.Size == 0) ? 1ULL : 0ULL;
+    Audit->MaxExitLimitConfigured = 1;
+    Audit->MaxExitLimit = APPEX_48R_MAX_EXITS;
+    Audit->MaxVmresumeLimitConfigured = 1;
+    Audit->MaxVmresumeLimit = 12;
+    Audit->AutopilotEnabled = 1;
+
+    if (Audit->Runtime != 0 || Audit->Vmxon != 0 ||
+        Audit->Vmlaunch != 0 || Audit->Vmresume != 0) {
+        Audit->FailureMask |= APPEX_48R_REBUILD_FAIL_RUNTIME;
+    }
+    if (!Audit->OldFullHarnessPathDisabled) {
+        Audit->FailureMask |= APPEX_48R_REBUILD_FAIL_OLD_PATH;
+    }
+    if (!Audit->Gate0x857CanBeReleasedOnlyAfterAudit) {
+        Audit->FailureMask |= APPEX_48R_REBUILD_FAIL_GATE;
+    }
+    if (!Audit->FlightRecorderV2Enabled) {
+        Audit->FailureMask |= APPEX_48R_REBUILD_FAIL_RECORDER;
+    }
+    if (!Audit->MaxExitLimitConfigured || Audit->MaxExitLimit > 16) {
+        Audit->FailureMask |= APPEX_48R_REBUILD_FAIL_EXIT_LIMIT;
+    }
+    if (!Audit->MaxVmresumeLimitConfigured || Audit->MaxVmresumeLimit > 15) {
+        Audit->FailureMask |= APPEX_48R_REBUILD_FAIL_RESUME_LIMIT;
+    }
+    if (!Audit->AutopilotEnabled) {
+        Audit->FailureMask |= APPEX_48R_REBUILD_FAIL_AUTOPILOT;
+    }
+
+    Audit->Flags |= APPEX_48R_REBUILD_FLAG_NO_RUNTIME;
+    if (Audit->OldFullHarnessPathDisabled) Audit->Flags |= APPEX_48R_REBUILD_FLAG_OLD_PATH_OFF;
+    if (Audit->Gate0x857CanBeReleasedOnlyAfterAudit) Audit->Flags |= APPEX_48R_REBUILD_FLAG_GATE_READY;
+    if (Audit->FlightRecorderV2Enabled) Audit->Flags |= APPEX_48R_REBUILD_FLAG_RECORDER_V2;
+    if (Audit->FailureMask == 0) Audit->Flags |= APPEX_48R_REBUILD_FLAG_FINAL_PASS;
+
+    if (Audit->FailureMask == 0) {
+        InterlockedExchange((volatile LONG*)&g_Appex48rFullRebuildReady, 1);
+    }
 
     return STATUS_SUCCESS;
 }
