@@ -49,3 +49,9 @@ NTSTATUS Appex48nBasicIoPortSerialCom1(
 
 NTSTATUS Appex48nIoExitCapsAuditNoRuntime(
     PAPPEX_48N_IO_EXIT_CAPS_AUDIT_RESULT Audit);
+
+NTSTATUS Appex48oBasicCom1UartInOut(
+    PAPPEX_48O_BASIC_COM1_UART_RESULT Result);
+
+NTSTATUS Appex48oUartInOutStubAuditNoRuntime(
+    PAPPEX_48O_UART_IN_OUT_STUB_AUDIT_RESULT Audit);

@@ -124,6 +124,10 @@ extern "C" {
 #define IOCTL_APPEX_48N_BASIC_IO_PORT_SERIAL_COM1            CTL_CODE(FILE_DEVICE_UNKNOWN, 0x851, METHOD_BUFFERED, FILE_ANY_ACCESS)
 // Fase 4.8N-IOEXIT-CAPS-FIX1: I/O exit capabilities audit no-runtime.
 #define IOCTL_APPEX_48N_IO_EXIT_CAPS_AUDIT_NO_RUNTIME         CTL_CODE(FILE_DEVICE_UNKNOWN, 0x852, METHOD_BUFFERED, FILE_ANY_ACCESS)
+// Fase 4.8O: Basic COM1 UART IN OUT emulation. VMLAUNCH, I/O OUT 0x3F8, VMRESUME, I/O IN 0x3FD, VMRESUME, HLT.
+#define IOCTL_APPEX_48O_BASIC_COM1_UART_IN_OUT           CTL_CODE(FILE_DEVICE_UNKNOWN, 0x853, METHOD_BUFFERED, FILE_ANY_ACCESS)
+// Fase 4.8O-BSOD1: COM1 IN/OUT stub audit no-runtime. No VMXON/VMLAUNCH/VMRESUME.
+#define IOCTL_APPEX_48O_UART_IN_OUT_STUB_AUDIT_NO_RUNTIME CTL_CODE(FILE_DEVICE_UNKNOWN, 0x854, METHOD_BUFFERED, FILE_ANY_ACCESS)
 #define IOCTL_APPEX_FREE_GUEST_REGIONS    CTL_CODE(FILE_DEVICE_UNKNOWN, 0x826, METHOD_BUFFERED, FILE_ANY_ACCESS)
 #define IOCTL_APPEX_GET_GUEST_REGIONS     CTL_CODE(FILE_DEVICE_UNKNOWN, 0x827, METHOD_BUFFERED, FILE_ANY_ACCESS)
 
@@ -2558,6 +2562,132 @@ typedef APPEX_48M_EPT_MAP_ON_DEMAND_AUDIT_RESULT *PAPPEX_48M_EPT_MAP_ON_DEMAND_A
 #define APPEX_INVEPT_SINGLE_CONTEXT  0ULL
 #define APPEX_INVEPT_ALL_CONTEXT     1ULL
 
+// Fase 4.8O: Basic COM1 UART IN OUT emulation result
+typedef struct _APPEX_48O_BASIC_COM1_UART_RESULT {
+    UINT32 Size;
+    UINT32 Version;
+    UINT64 TargetCpu;
+    UINT64 VmlaunchExecuted;
+    UINT64 VmlaunchSucceeded;
+    UINT64 ExitCount;
+    UINT64 VmresumeCount;
+    UINT64 IoExitCount;
+    UINT64 ExitReason[4];
+    UINT64 ExitQualification[4];
+    UINT64 IoPort[4];
+    UINT64 IoDirection[4];
+    UINT64 IoSizeBytes[4];
+    UINT64 IoStringInstruction[4];
+    UINT64 IoRepPrefixed[4];
+    UINT64 IoOperandEncoding[4];
+    UINT64 OutSerialByte;
+    UINT64 SerialBufferLength;
+    UINT64 SerialBufferFirstByte;
+    UINT64 InPort;
+    UINT64 InReturnedValue;
+    UINT64 GuestAlAfterIn;
+    UINT64 RipBefore[4];
+    UINT64 InstructionLength[4];
+    UINT64 RipTarget[4];
+    UINT64 RipReadback[4];
+    UINT64 RipReadbackMatchesTarget[4];
+    UINT64 FinalExitReason;
+    UINT64 FinalGuestRip;
+    UINT64 VmInstructionErrorAfterLaunch;
+    UINT64 VmInstructionErrorAfterResume;
+    UINT64 VmxoffExecuted;
+    UINT64 VmxoffSucceeded;
+    UINT64 Cr4Original;
+    UINT64 Cr4Restored;
+    UINT64 StubBasedOnKnownGood48N;
+    UINT64 GuestRaxBeforeIn;
+    UINT64 GuestRaxAfterInWrite;
+    UINT64 HostContextRestoredMarker;
+    UINT64 CleanupPathId;
+    UINT64 VmresumeFailPathUsed;
+    UINT64 FailureMask;
+    UINT64 Flags;
+} APPEX_48O_BASIC_COM1_UART_RESULT;
+typedef APPEX_48O_BASIC_COM1_UART_RESULT *PAPPEX_48O_BASIC_COM1_UART_RESULT;
+
+#define APPEX_48O_FAIL_RUNTIME_BLOCKED       0x80000000ULL
+
+// Fase 4.8O-BSOD1: COM1 IN/OUT stub audit no-runtime result
+typedef struct _APPEX_48O_UART_IN_OUT_STUB_AUDIT_RESULT {
+    UINT32 Size;
+    UINT32 Version;
+    UINT64 RuntimeExecuted;
+    UINT64 VmxonExecuted;
+    UINT64 VmlaunchExecuted;
+    UINT64 VmresumeExecuted;
+    UINT64 SavesAllGuestGprs;
+    UINT64 SeparateGuestContext;
+    UINT64 InPathWritesGuestAlOnly;
+    UINT64 DoesNotTouchHostRaxOnIn;
+    UINT64 NonvolatilePreserved;
+    UINT64 CleanupSafe;
+    UINT64 ResultStructSizeOk;
+    UINT64 StubAddress;
+    UINT64 LaunchTrampolineAddress;
+    UINT64 RuntimeBlocked;
+    UINT64 StubBasedOnKnownGood48N;
+    UINT64 OnlyDeltaFrom48NIsInAlWriteback;
+    UINT64 NoGuestRestoreOnHostCleanup;
+    UINT64 AllCleanupPathsRestoreHostNonvolatile;
+    UINT64 FailureMask;
+    UINT64 Flags;
+} APPEX_48O_UART_IN_OUT_STUB_AUDIT_RESULT;
+typedef APPEX_48O_UART_IN_OUT_STUB_AUDIT_RESULT *PAPPEX_48O_UART_IN_OUT_STUB_AUDIT_RESULT;
+
+#define APPEX_48O_STUB_AUDIT_FAIL_RUNTIME             0x00000001ULL
+#define APPEX_48O_STUB_AUDIT_FAIL_GPR_SAVE            0x00000002ULL
+#define APPEX_48O_STUB_AUDIT_FAIL_CONTEXT_SPLIT       0x00000004ULL
+#define APPEX_48O_STUB_AUDIT_FAIL_IN_WRITES_HOST      0x00000008ULL
+#define APPEX_48O_STUB_AUDIT_FAIL_NONVOLATILE         0x00000010ULL
+#define APPEX_48O_STUB_AUDIT_FAIL_CLEANUP             0x00000020ULL
+#define APPEX_48O_STUB_AUDIT_FAIL_RESULT_SIZE         0x00000040ULL
+#define APPEX_48O_STUB_AUDIT_FAIL_RUNTIME_UNBLOCKED   0x00000080ULL
+#define APPEX_48O_STUB_AUDIT_FAIL_NOT_48N_BASED       0x00000100ULL
+#define APPEX_48O_STUB_AUDIT_FAIL_EXTRA_DELTA         0x00000200ULL
+#define APPEX_48O_STUB_AUDIT_FAIL_GUEST_RESTORE_HOST  0x00000400ULL
+#define APPEX_48O_STUB_AUDIT_FAIL_CLEANUP_NONVOL      0x00000800ULL
+
+#define APPEX_48O_STUB_AUDIT_FLAG_PASS                0x00000001ULL
+#define APPEX_48O_STUB_AUDIT_FLAG_NO_RUNTIME          0x00000002ULL
+#define APPEX_48O_STUB_AUDIT_FLAG_RUNTIME_BLOCKED     0x00000004ULL
+#define APPEX_48O_STUB_AUDIT_FLAG_48N_BASED           0x00000008ULL
+
+#define APPEX_48O_FAIL_VMLAUNCH             0x00000001ULL
+#define APPEX_48O_FAIL_FIRST_EXIT           0x00000002ULL
+#define APPEX_48O_FAIL_EXIT_REASON          0x00000004ULL
+#define APPEX_48O_FAIL_EXIT_QUAL            0x00000008ULL
+#define APPEX_48O_FAIL_PORT                 0x00000010ULL
+#define APPEX_48O_FAIL_DIRECTION            0x00000020ULL
+#define APPEX_48O_FAIL_SIZE                 0x00000040ULL
+#define APPEX_48O_FAIL_SERIAL               0x00000080ULL
+#define APPEX_48O_FAIL_RIP_ADVANCE          0x00000100ULL
+#define APPEX_48O_FAIL_VMRESUME             0x00000200ULL
+#define APPEX_48O_FAIL_TOO_MANY_RESUMES     0x00000400ULL
+#define APPEX_48O_FAIL_FINAL_EXIT           0x00000800ULL
+#define APPEX_48O_FAIL_FINAL_NOT_HLT        0x00001000ULL
+#define APPEX_48O_FAIL_IN_VALUE             0x00002000ULL
+#define APPEX_48O_FAIL_VMXOFF               0x00004000ULL
+#define APPEX_48O_FAIL_CR4                  0x00008000ULL
+#define APPEX_48O_FAIL_EXCEPTION            0x00010000ULL
+
+#define APPEX_48O_FLAG_VMLAUNCH_OK          0x00000001ULL
+#define APPEX_48O_FLAG_IO_EXIT              0x00000002ULL
+#define APPEX_48O_FLAG_PORT_OUT_MATCHES     0x00000004ULL
+#define APPEX_48O_FLAG_PORT_IN_MATCHES      0x00000008ULL
+#define APPEX_48O_FLAG_OUT_DIRECTION        0x00000010ULL
+#define APPEX_48O_FLAG_IN_DIRECTION         0x00000020ULL
+#define APPEX_48O_FLAG_SERIAL_OK            0x00000040ULL
+#define APPEX_48O_FLAG_IN_VALUE_OK          0x00000080ULL
+#define APPEX_48O_FLAG_RIP_ADVANCED         0x00000100ULL
+#define APPEX_48O_FLAG_VMRESUME_OK          0x00000200ULL
+#define APPEX_48O_FLAG_HLT_EXIT             0x00000400ULL
+#define APPEX_48O_FLAG_FINAL_PASS           0x00000800ULL
+
 // ASM helpers (implementados em vmx_helpers.asm)
 void AppexAsmReadGdtr(PAPPEX_DTR Dtr);
 void AppexAsmReadIdtr(PAPPEX_DTR Dtr);
@@ -2589,6 +2719,7 @@ void Appex48kBasicCr0Cr4AccessStub(void); // Fase 4.8K: MOV CR4/CR0,RAX emulatio
 void Appex48lBasicEptViolationHandlerStub(void); // Fase 4.8L: EPT violation handler, zero VMRESUME
 void Appex48mEptMapOnDemandResumeStub(void); // Fase 4.8M: EPT map-on-demand with one VMRESUME
 void Appex48nBasicIoPortSerialCom1Stub(void); // Fase 4.8N: I/O port serial COM1 handler with one VMRESUME
+void Appex48oBasicCom1UartInOutStub(void); // Fase 4.8O: COM1 UART IN OUT emulation with 2 VMRESUMEs
 void AppexGuestCpuidCodeAsm(void);  // Fase 4.5I: guest code in executable driver .text
 UCHAR AppexVmlaunchSafeEnterAsm(void);  // safe ASM VMLAUNCH trampoline
 UCHAR AppexAsmVmxOffStatus(void);
@@ -2891,6 +3022,36 @@ extern volatile UINT64 g_48nVmInstructionErrorAfterResume;
 extern volatile UINT64 g_48nFinalVmclearStatus;
 extern volatile UINT64 g_48nVmxoffStatus;
 extern volatile UINT64 g_48nVmcsPa;
+
+extern volatile UINT64 g_48oExitCount;
+extern volatile UINT64 g_48oVmresumeCount;
+extern volatile UINT64 g_48oExitReason[4];
+extern volatile UINT64 g_48oExitQualification[4];
+extern volatile UINT64 g_48oIoPort[4];
+extern volatile UINT64 g_48oIoDirection[4];
+extern volatile UINT64 g_48oIoSizeBytes[4];
+extern volatile UINT64 g_48oIoStringInstruction[4];
+extern volatile UINT64 g_48oIoRepPrefixed[4];
+extern volatile UINT64 g_48oIoOperandEncoding[4];
+extern volatile UINT64 g_48oOutSerialByte;
+extern volatile UINT64 g_48oSerialBufferLength;
+extern volatile UINT64 g_48oInReturnedValue;
+extern volatile UINT64 g_48oGuestAlAfterIn;
+extern volatile UINT64 g_48oGuestRaxBeforeIn;
+extern volatile UINT64 g_48oGuestRaxAfterInWrite;
+extern volatile UINT64 g_48oHostContextRestoredMarker;
+extern volatile UINT64 g_48oCleanupPathId;
+extern volatile UINT64 g_48oVmresumeFailPathUsed;
+extern volatile UINT64 g_48oRipBefore[4];
+extern volatile UINT64 g_48oInstructionLength[4];
+extern volatile UINT64 g_48oRipTarget[4];
+extern volatile UINT64 g_48oRipReadback[4];
+extern volatile UINT64 g_48oFinalExitReason;
+extern volatile UINT64 g_48oFinalGuestRip;
+extern volatile UINT64 g_48oVmInstructionErrorAfterResume;
+extern volatile UINT64 g_48oFinalVmclearStatus;
+extern volatile UINT64 g_48oVmxoffStatus;
+extern volatile UINT64 g_48oVmcsPa;
 
 #ifdef __cplusplus
 }

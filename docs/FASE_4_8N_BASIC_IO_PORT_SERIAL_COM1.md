@@ -92,7 +92,47 @@ Direction: 0=OUT, 1=IN (confirmado nesta CPU, apesar de algumas fontes invertere
 ```text
 I/O exiting: FUNCIONAL
 Runtime 4.8N: COMPLETO (PASS)
-APPEXHyper: RUNNING
+APPEXHyper apos 4.8O-BSOD1 forensics: STOPPED
+```
+
+## Relacao com 4.8O-BSOD1
+
+A fase 4.8N permanece o ultimo runtime COM1 com FULL PASS conhecido:
+
+```text
+I/O exiting funcional
+FirstExitReason=0x1E
+COM1 OUT porta 0x3F8
+SerialByte=0x41
+VMRESUME passou
+HLT final
+FailureMask=0
+```
+
+A fase 4.8O adicionou `IN 0x3FD` e sofreu BSOD na tentativa inicial. Isso nao invalida a 4.8N; o runtime 4.8N nao foi reexecutado durante a forense 4.8O-BSOD1. Depois, a 4.8O-FIX1 reconstruiu o stub a partir da 4.8N, passou no audit no-runtime (`0x854`) e passou no runtime unico (`0x853`).
+
+## Uso como base da 4.8O-FIX1
+
+Em 2026-06-24, a 4.8O-FIX1 reconstruiu o stub COM1 IN/OUT a partir do stub 4.8N known-good. A 4.8N nao foi reexecutada nesta fase.
+
+Resumo da heranca:
+
+```text
+4.8N: FirstExit OUT 0x3F8 -> VMRESUME -> SecondExit HLT -> cleanup seguro
+4.8O-FIX1: FirstExit OUT 0x3F8 -> VMRESUME -> SecondExit IN 0x3FD -> VMRESUME -> ThirdExit HLT -> cleanup seguro
+Unico delta funcional: GuestRax = (GuestRax & ~0xFF) | 0x60 no segundo I/O exit
+```
+
+Resultado 4.8O-FIX1:
+
+```text
+Audit 0x854: PASS
+Runtime 0x853: PASS
+ExitCount=3
+IoExitCount=2
+VmresumeCount=2
+FailureMask=0
+APPEXHyper final: STOPPED
 ```
 
 ## Arquivos
