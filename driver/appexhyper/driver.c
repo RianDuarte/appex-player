@@ -363,6 +363,14 @@ static NTSTATUS Appex48tPayloadHeaderAuditNoRuntimeWrapper(
 static NTSTATUS Appex48uToolchainPayloadAuditNoRuntimeWrapper(
     APPEX_DEVICE_EXTENSION* DevExt,
     PAPPEX_48U_TOOLCHAIN_PAYLOAD_AUDIT_RESULT Audit);
+static NTSTATUS Appex48vSectionedPayloadLoaderWrapper(
+    APPEX_DEVICE_EXTENSION* DevExt,
+    PUCHAR Buffer,
+    ULONG BufferLength,
+    PAPPEX_48V_SECTIONED_PAYLOAD_RESULT Result);
+static NTSTATUS Appex48vSectionedPayloadAuditNoRuntimeWrapper(
+    APPEX_DEVICE_EXTENSION* DevExt,
+    PAPPEX_48V_SECTIONED_AUDIT_RESULT Audit);
 static VOID     AppexSyncVcpuCoreFromLegacy(APPEX_DEVICE_EXTENSION* DevExt);
 
 NTSTATUS DriverEntry(PDRIVER_OBJECT DriverObject, PUNICODE_STRING RegistryPath)
@@ -1961,6 +1969,26 @@ static NTSTATUS Appex48uToolchainPayloadAuditNoRuntimeWrapper(
     UNREFERENCED_PARAMETER(DevExt);
     if (!Audit) return STATUS_INVALID_PARAMETER;
     return Appex48uToolchainPayloadAuditNoRuntime(Audit);
+}
+
+static NTSTATUS Appex48vSectionedPayloadLoaderWrapper(
+    APPEX_DEVICE_EXTENSION* DevExt,
+    PUCHAR Buffer,
+    ULONG BufferLength,
+    PAPPEX_48V_SECTIONED_PAYLOAD_RESULT Result)
+{
+    UNREFERENCED_PARAMETER(DevExt);
+    if (!Buffer || !Result) return STATUS_INVALID_PARAMETER;
+    return Appex48vSectionedPayloadLoader(Buffer, BufferLength, Result);
+}
+
+static NTSTATUS Appex48vSectionedPayloadAuditNoRuntimeWrapper(
+    APPEX_DEVICE_EXTENSION* DevExt,
+    PAPPEX_48V_SECTIONED_AUDIT_RESULT Audit)
+{
+    UNREFERENCED_PARAMETER(DevExt);
+    if (!Audit) return STATUS_INVALID_PARAMETER;
+    return Appex48vSectionedPayloadAuditNoRuntime(Audit);
 }
 
 static NTSTATUS AppexAllocHostStack(APPEX_DEVICE_EXTENSION* DevExt,
@@ -6519,8 +6547,57 @@ NTSTATUS AppexDeviceControl(PDEVICE_OBJECT DeviceObject, PIRP Irp)
             break;
         }
 
+        case IOCTL_APPEX_48V_SECTIONED_PAYLOAD_LOADER:
+        {
+            PUCHAR apxvCopy;
+
+            if (inputLength < sizeof(APPEX_GUEST_PAYLOAD_HEADER_V3)) {
+                status = STATUS_BUFFER_TOO_SMALL;
+                break;
+            }
+            if (outputLength < sizeof(APPEX_48V_SECTIONED_PAYLOAD_RESULT)) {
+                status = STATUS_BUFFER_TOO_SMALL;
+                break;
+            }
+            outputBuffer = Irp->AssociatedIrp.SystemBuffer;
+            apxvCopy = (PUCHAR)ExAllocatePoolWithTag(
+                NonPagedPool, inputLength, '48Vn');
+            if (apxvCopy == NULL) {
+                status = STATUS_INSUFFICIENT_RESOURCES;
+                break;
+            }
+            RtlCopyMemory(apxvCopy, outputBuffer, inputLength);
+            RtlZeroMemory(outputBuffer, sizeof(APPEX_48V_SECTIONED_PAYLOAD_RESULT));
+            status = Appex48vSectionedPayloadLoader(apxvCopy, inputLength,
+                (PAPPEX_48V_SECTIONED_PAYLOAD_RESULT)outputBuffer);
+            bytesReturned = sizeof(APPEX_48V_SECTIONED_PAYLOAD_RESULT);
+            ExFreePoolWithTag(apxvCopy, '48Vn');
+            break;
+        }
+
+        case IOCTL_APPEX_48V_SECTIONED_PAYLOAD_AUDIT_NO_RUNTIME:
+        {
+            status = AppexGetBufferedOutput(Irp,
+                                            irpSp,
+                                            sizeof(APPEX_48V_SECTIONED_AUDIT_RESULT),
+                                            &outputBuffer);
+            if (!NT_SUCCESS(status)) {
+                break;
+            }
+            RtlZeroMemory(outputBuffer, sizeof(APPEX_48V_SECTIONED_AUDIT_RESULT));
+            status = Appex48vSectionedPayloadAuditNoRuntimeWrapper(devExt,
+                (PAPPEX_48V_SECTIONED_AUDIT_RESULT)outputBuffer);
+            bytesReturned = sizeof(APPEX_48V_SECTIONED_AUDIT_RESULT);
+            break;
+        }
+
         default:
             status = STATUS_INVALID_DEVICE_REQUEST;
+            // Output the received ioctlCode for debugging
+            if (outputLength >= sizeof(ULONG)) {
+                *(ULONG *)Irp->AssociatedIrp.SystemBuffer = ioctlCode;
+                bytesReturned = sizeof(ULONG);
+            }
             break;
     }
 

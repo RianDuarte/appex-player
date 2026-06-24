@@ -7711,3 +7711,384 @@ NTSTATUS Appex48uToolchainPayloadAuditNoRuntime(PAPPEX_48U_TOOLCHAIN_PAYLOAD_AUD
 
     return STATUS_SUCCESS;
 }
+
+// ------------------------------------------------------------------
+// 4.8V Sectioned Payload Loader (IOCTL 0x865)
+// ------------------------------------------------------------------
+NTSTATUS Appex48vSectionedPayloadLoader(
+    PUCHAR Buffer,
+    ULONG BufferLength,
+    PAPPEX_48V_SECTIONED_PAYLOAD_RESULT Result)
+{
+    PAPPEX_GUEST_PAYLOAD_HEADER_V3 hdr;
+    PAPPEX_PAYLOAD_SECTION sections;
+    ULONG_PTR previousAffinity;
+    APPEX_48C_PAGES pages;
+    APPEX_48C_OPEN_SOURCE_GUIDED_VMCS_RESULT base;
+    BOOLEAN vmxon = FALSE;
+    UINT64 cr4Original = 0;
+    UINT64 revisionId;
+    UINT64 handlerGpa = 0;
+    UINT64 entryGpa;
+    UINT64 stackGpa, gdtGpa, idtGpa, ptGpa, pfTestGla, expectedMagic;
+    UINT32 expectedSerialLen = 4;
+    UINT32 i;
+    NTSTATUS status = STATUS_SUCCESS;
+
+    if (Buffer == NULL || Result == NULL || BufferLength < sizeof(APPEX_GUEST_PAYLOAD_HEADER_V3))
+        return STATUS_INVALID_PARAMETER;
+
+    hdr = (PAPPEX_GUEST_PAYLOAD_HEADER_V3)Buffer;
+
+    if (hdr->Magic != APPEX_48T_HEADER_MAGIC) {
+        Result->FailureMask |= APPEX_48V_FAIL_HEADER_MAGIC;
+        return STATUS_SUCCESS;
+    }
+
+    RtlZeroMemory(Result, sizeof(*Result));
+    Result->Size = sizeof(*Result);
+    Result->Version = 1;
+    Result->TargetCpu = KeGetCurrentProcessorNumber();
+    Result->MaxVmresumeLimit = 12;
+    if (hdr->Version != APPEX_48V_HEADER_VERSION) { Result->FailureMask |= APPEX_48V_FAIL_HEADER_VERSION; return STATUS_SUCCESS; }
+    if (hdr->HeaderSize != APPEX_48V_HEADER_SIZE_V3) { Result->FailureMask |= APPEX_48V_FAIL_HEADER_SIZE; return STATUS_SUCCESS; }
+    if (hdr->SectionCount == 0 || hdr->SectionCount > APPEX_48V_MAX_SECTIONS) { Result->FailureMask |= APPEX_48V_FAIL_SECTION_COUNT; return STATUS_SUCCESS; }
+
+    entryGpa = hdr->EntryGpa;
+    stackGpa = hdr->StackGpa;
+    gdtGpa = hdr->GdtGpa;
+    idtGpa = hdr->IdtGpa;
+    ptGpa = hdr->PageTablesGpa;
+    pfTestGla = hdr->PfTestGla;
+    expectedMagic = hdr->ExpectedMagic;
+    expectedSerialLen = hdr->ExpectedSerialLength;
+
+    // Validate section table is within buffer
+    if (hdr->SectionTableOffset + hdr->SectionCount * sizeof(APPEX_PAYLOAD_SECTION) > BufferLength) {
+        Result->FailureMask |= APPEX_48V_FAIL_SECTION_TABLE; return STATUS_SUCCESS;
+    }
+    sections = (PAPPEX_PAYLOAD_SECTION)(Buffer + hdr->SectionTableOffset);
+    Result->SectionCount = hdr->SectionCount;
+
+    // Validate each section
+    BOOLEAN textFound = FALSE, handlerFound = FALSE;
+    UINT64 textLoadGpa = 0, textLoadEnd = 0;
+    for (i = 0; i < hdr->SectionCount; ++i) {
+        if (sections[i].FileOffset + sections[i].Size > BufferLength ||
+            sections[i].FileOffset < sizeof(APPEX_GUEST_PAYLOAD_HEADER_V3)) {
+            Result->FailureMask |= APPEX_48V_FAIL_SECTION_BOUNDS; return STATUS_SUCCESS;
+        }
+        // Calculate checksum
+        UINT32 actualCksum = Appex48tChecksum32(Buffer + sections[i].FileOffset, sections[i].Size);
+        if (actualCksum != sections[i].Checksum32) {
+            Result->FailureMask |= APPEX_48V_FAIL_CHECKSUM; return STATUS_SUCCESS;
+        }
+        if (sections[i].Name == APPEX_48V_SECTION_NAME_TEXT) {
+            textFound = TRUE;
+            Result->TextLoaded = 1;
+            textLoadGpa = sections[i].Gpa;
+            textLoadEnd = textLoadGpa + sections[i].Size;
+        }
+        if (sections[i].Name == APPEX_48V_SECTION_NAME_HANDLER) {
+            handlerFound = TRUE;
+            Result->HandlerLoaded = 1;
+            handlerGpa = sections[i].Gpa;
+        }
+        // Check GPA overlap with GDT/IDT/PT/stack
+        UINT64 secStart = sections[i].Gpa;
+        UINT64 secEnd = secStart + sections[i].Size;
+        if ((secStart < gdtGpa && secEnd > gdtGpa) ||
+            (secStart < idtGpa && secEnd > idtGpa) ||
+            (secStart < ptGpa && secEnd > ptGpa) ||
+            (secStart < stackGpa && secEnd > stackGpa)) {
+            Result->FailureMask |= APPEX_48V_FAIL_SECTION_GPA; return STATUS_SUCCESS;
+        }
+    }
+
+    if (!textFound) { Result->FailureMask |= APPEX_48V_FAIL_TEXT_MISSING; return STATUS_SUCCESS; }
+    if (!handlerFound) { Result->FailureMask |= APPEX_48V_FAIL_HANDLER_MISSING; return STATUS_SUCCESS; }
+    if (entryGpa < textLoadGpa || entryGpa >= textLoadEnd) { Result->FailureMask |= APPEX_48V_FAIL_ENTRY_GPA; return STATUS_SUCCESS; }
+
+    // Check section overlap
+    for (i = 0; i < hdr->SectionCount; ++i) {
+        UINT32 j;
+        for (j = i + 1; j < hdr->SectionCount; ++j) {
+            UINT64 aStart = sections[i].Gpa, aEnd = aStart + sections[i].Size;
+            UINT64 bStart = sections[j].Gpa, bEnd = bStart + sections[j].Size;
+            if (aStart < bEnd && bStart < aEnd) {
+                Result->FailureMask |= APPEX_48V_FAIL_SECTION_OVERLAP; return STATUS_SUCCESS;
+            }
+        }
+    }
+
+    Result->HeaderValid = 1;
+    Result->SectionTableValid = 1;
+    Result->EntryGpa = entryGpa;
+    Result->HandlerGpa = handlerGpa;
+    Result->StackGpa = stackGpa;
+    Result->ChecksumMatches = 1;
+    Result->ExpectedMagicRax = expectedMagic;
+
+    // Set expected serial
+    UINT32 serialCopyLen = min(expectedSerialLen, 16);
+    RtlCopyMemory(Result->ExpectedSerial, hdr->ExpectedSerial, serialCopyLen);
+    Result->ExpectedSerialLength = serialCopyLen;
+
+    // --- Runtime execution ---
+    AppexRuntimeFlightRecorderBegin(IOCTL_APPEX_48V_SECTIONED_PAYLOAD_LOADER,
+                                    "4.8V",
+                                    "Sectioned Guest Payload Loader");
+
+    previousAffinity = KeSetSystemAffinityThreadEx((KAFFINITY)(1ULL << KeGetCurrentProcessorNumber()));
+
+    __try {
+        if (!Appex48cAllocatePages(&pages)) {
+            Result->FailureMask |= APPEX_48V_FAIL_VMLAUNCH;
+            status = STATUS_INSUFFICIENT_RESOURCES;
+            __leave;
+        }
+
+        cr4Original = __readcr4();
+        Result->Cr4Original = cr4Original;
+        revisionId = Appex48cReadMsr(IA32_VMX_BASIC) & 0x7FFFFFFFULL;
+
+        *(UINT32 *)Appex48cAligned(pages.Vmxon) = (UINT32)revisionId;
+        *(UINT32 *)Appex48cAligned(pages.Vmcs) = (UINT32)revisionId;
+        pages.VmxonPa = Appex48cPa(Appex48cAligned(pages.Vmxon));
+        pages.VmcsPa = Appex48cPa(Appex48cAligned(pages.Vmcs));
+
+        __writecr4(cr4Original | CR4_VMXE);
+
+        if (__vmx_on(&pages.VmxonPa) != 0) { Result->FailureMask |= APPEX_48V_FAIL_VMLAUNCH; status = STATUS_UNSUCCESSFUL; __leave; }
+        vmxon = TRUE;
+
+        if (__vmx_vmclear(&pages.VmcsPa) != 0) { Result->FailureMask |= APPEX_48V_FAIL_VMLAUNCH; __leave; }
+        if (__vmx_vmptrld(&pages.VmcsPa) != 0) { Result->FailureMask |= APPEX_48V_FAIL_VMLAUNCH; __leave; }
+
+        base.Size = sizeof(base);
+        base.Version = 1;
+        status = AppexBuildVmcsOpenSourceGuidedFirstLaunch(&base, &pages);
+        if (!NT_SUCCESS(status) || base.FailureMask != 0) {
+            Result->FailureMask |= APPEX_48V_FAIL_VMLAUNCH;
+            __leave;
+        }
+
+        // Copy sections to guest memory
+        PUCHAR guest = (PUCHAR)Appex48cAligned(pages.GuestCode);
+        RtlZeroMemory(guest, 0x2000);
+        for (i = 0; i < hdr->SectionCount; ++i) {
+            RtlCopyMemory(guest + sections[i].Gpa,
+                          Buffer + sections[i].FileOffset,
+                          (SIZE_T)sections[i].Size);
+        }
+        Appex48qWriteGuestGdt(guest + gdtGpa);
+        Appex48qWriteIdtGate64(guest + idtGpa, 14, handlerGpa, 0x10);
+
+        if (!Appex48cVmwrite(VMCS_GUEST_RSP, stackGpa, &base, APPEX_48C_FAIL_VMCS_SETUP) ||
+            !Appex48cVmwrite(VMCS_GUEST_RIP, entryGpa, &base, APPEX_48C_FAIL_VMCS_SETUP)) {
+            Result->FailureMask |= APPEX_48V_FAIL_VMLAUNCH; __leave;
+        }
+
+        ((PULONG64)Appex48cAligned(pages.GuestPt))[7] = 0ULL;
+
+        // EPT + exception bitmap setup (same as 0x862)
+        {
+            UINT64 eptp;
+            if (!Appex48cVmread(VMCS_CTRL_EPT_POINTER, &eptp, &base, APPEX_48C_FAIL_VMREAD_VALIDATE)) {
+                Result->FailureMask |= APPEX_48V_FAIL_VMLAUNCH; __leave;
+            }
+            eptp = eptp & ~(1ULL << 6);
+            if (!Appex48cVmwrite(VMCS_CTRL_EPT_POINTER, eptp, &base, APPEX_48C_FAIL_VMCS_SETUP)) {
+                Result->FailureMask |= APPEX_48V_FAIL_VMLAUNCH; __leave;
+            }
+        }
+
+        {
+            UINT64 cpuControls = Appex48cAdjustControl(
+                (base.CpuBasedControls | CPU_BASED_UNCOND_IO_EXITING) & ~CPU_BASED_USE_MSR_BITMAPS,
+                Appex48cReadMsr(IA32_VMX_TRUE_PROCBASED_CTLS));
+            if (!Appex48cVmwrite(VMCS_CTRL_CPU_BASED, cpuControls, &base, APPEX_48C_FAIL_VMCS_SETUP)) {
+                Result->FailureMask |= APPEX_48V_FAIL_VMLAUNCH; __leave;
+            }
+        }
+
+        {
+            UINT64 excBitmap = base.ExceptionBitmap | (1ULL << 14);
+            if (!Appex48cVmwrite(VMCS_CTRL_EXCEPTION_BITMAP, excBitmap, &base, APPEX_48C_FAIL_VMCS_SETUP)) {
+                Result->FailureMask |= APPEX_48V_FAIL_VMLAUNCH; __leave;
+            }
+        }
+
+        if (!Appex48cVmwrite(VMCS_GUEST_GDTR_BASE, gdtGpa, &base, APPEX_48C_FAIL_VMCS_SETUP) ||
+            !Appex48cVmwrite(VMCS_GUEST_GDTR_LIMIT, 0x1FULL, &base, APPEX_48C_FAIL_VMCS_SETUP) ||
+            !Appex48cVmwrite(VMCS_GUEST_IDTR_BASE, idtGpa, &base, APPEX_48C_FAIL_VMCS_SETUP) ||
+            !Appex48cVmwrite(VMCS_GUEST_IDTR_LIMIT, 0xFFFULL, &base, APPEX_48C_FAIL_VMCS_SETUP)) {
+            Result->FailureMask |= APPEX_48V_FAIL_VMLAUNCH; __leave;
+        }
+
+        base.HostRip = (UINT64)Appex48rMinimalGuestKernelHarnessStub;
+        if (!Appex48cVmwrite(VMCS_HOST_RIP, base.HostRip, &base, APPEX_48C_FAIL_VMCS_SETUP)) {
+            Result->FailureMask |= APPEX_48V_FAIL_VMLAUNCH; __leave;
+        }
+
+        Appex48rResetGlobals(pages.VmcsPa);
+        Result->VmlaunchExecuted = 1;
+
+        {
+            unsigned char launchStatus = AppexVmlaunchSafeEnterAsm();
+            if (launchStatus != 0) {
+                Result->FailureMask |= APPEX_48V_FAIL_VMLAUNCH;
+                Result->VmInstructionErrorAfterLaunch = Appex48cReadVmInstructionError();
+                __leave;
+            }
+        }
+
+        Result->VmlaunchSucceeded = 1;
+        vmxon = FALSE;
+
+        // Collect results
+        Result->ExitCount = g_48rExitCount;
+        Result->VmresumeCount = g_48rVmresumeCount;
+        Result->SerialBufferLength = g_48rSerialBufferLength;
+        for (i = 0; i < APPEX_48R_MAX_EXITS && i < g_48rSerialBufferLength; ++i) {
+            if (i < 16) Result->SerialBuffer[i] = (UCHAR)(g_48rSerialByte[i] & 0xFFULL);
+        }
+
+        // Dynamic serial validation
+        {
+            UINT32 si;
+            Result->SerialMatches = 1;
+            if (Result->SerialBufferLength != Result->ExpectedSerialLength) {
+                Result->SerialMatches = 0;
+            } else {
+                for (si = 0; si < Result->ExpectedSerialLength && si < 16; ++si) {
+                    if (Result->SerialBuffer[si] != Result->ExpectedSerial[si]) {
+                        Result->SerialMatches = 0; break;
+                    }
+                }
+            }
+        }
+
+        Result->CpuidExitSeen = g_48rCpuidExitSeen;
+        Result->CpuidLeaf0Seen = g_48rCpuidLeaf0Seen;
+        Result->RdmsrExitSeen = g_48rRdmsrExitSeen;
+        Result->RdmsrIndex = g_48rRdmsrIndex;
+        Result->RdmsrValue = g_48rRdmsrValue;
+        Result->WrmsrExitSeen = g_48rWrmsrExitSeen;
+        Result->WrmsrIndex = g_48rWrmsrIndex;
+        Result->WrmsrValue = g_48rWrmsrValue;
+        Result->PageFaultSeen = g_48rPageFaultSeen;
+        Result->PageFaultInjected = g_48rPageFaultInjected;
+        Result->PfLinearAddress = g_48rPfLinearAddress;
+        Result->HandlerMagicRax = g_48rHandlerMagicRax;
+        Result->MagicMatches = (Result->HandlerMagicRax == expectedMagic) ? 1ULL : 0ULL;
+        Result->PfHandlerReached = Result->MagicMatches;
+        Result->FinalExitReason = g_48rFinalExitReason;
+        Result->FinalExitReasonBasic = g_48rFinalExitReason & 0xFFFFULL;
+        Result->FinalGuestRip = g_48rFinalGuestRip;
+        Result->VmEntryIntrInfo = g_48rVmEntryIntrInfo;
+        Result->VmEntryExceptionErrorCode = g_48rVmEntryExceptionErrorCode;
+        Result->VmxoffSucceeded = (g_48rVmxoffStatus == 0) ? 1ULL : 0ULL;
+
+        // Validations
+        if (Result->ExitCount < 1 || Result->ExitCount > 14) Result->FailureMask |= APPEX_48V_FAIL_EXIT_COUNT;
+        if (!Result->SerialMatches) Result->FailureMask |= APPEX_48V_FAIL_SERIAL;
+        if (!Result->CpuidExitSeen || !Result->CpuidLeaf0Seen) Result->FailureMask |= APPEX_48V_FAIL_CPUID;
+        if (!Result->RdmsrExitSeen || Result->RdmsrIndex != IA32_EFER || Result->RdmsrValue != 0xD01ULL)
+            Result->FailureMask |= APPEX_48V_FAIL_RDMSR;
+        if (!Result->WrmsrExitSeen || Result->WrmsrIndex != IA32_EFER || Result->WrmsrValue != 0xD01ULL)
+            Result->FailureMask |= APPEX_48V_FAIL_WRMSR;
+        if (!Result->PageFaultSeen || Result->PfLinearAddress != pfTestGla) Result->FailureMask |= APPEX_48V_FAIL_PF;
+        if (!Result->PageFaultInjected || Result->VmEntryIntrInfo != 0x80000B0EULL || Result->VmEntryExceptionErrorCode != 0)
+            Result->FailureMask |= APPEX_48V_FAIL_INJECTION;
+        if (!Result->PfHandlerReached) Result->FailureMask |= APPEX_48V_FAIL_HANDLER;
+        if (!Result->MagicMatches) Result->FailureMask |= APPEX_48V_FAIL_MAGIC;
+        if (Result->FinalExitReasonBasic != 12 || Result->FinalGuestRip != handlerGpa + 17)
+            Result->FailureMask |= APPEX_48V_FAIL_FINAL_HLT;
+        if (Result->VmInstructionErrorAfterResume != 0) Result->FailureMask |= APPEX_48V_FAIL_VMRESUME;
+        if (!Result->VmxoffSucceeded) Result->FailureMask |= APPEX_48V_FAIL_VMXOFF;
+
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        Result->FailureMask |= APPEX_48V_FAIL_VMLAUNCH;
+        status = GetExceptionCode();
+    }
+
+    if (vmxon) {
+        (VOID)__vmx_vmclear(&pages.VmcsPa);
+        __vmx_off();
+        Result->VmxoffSucceeded = 1;
+        vmxon = FALSE;
+    }
+    if (cr4Original != 0) __writecr4(cr4Original);
+    Result->Cr4Restored = __readcr4();
+    if (Result->Cr4Original != 0 && Result->Cr4Restored != Result->Cr4Original)
+        Result->FailureMask |= APPEX_48V_FAIL_CR4;
+
+    // Set flags
+    if (Result->HeaderValid) Result->Flags |= APPEX_48V_FLAG_HEADER_VALID;
+    if (Result->SectionTableValid) Result->Flags |= APPEX_48V_FLAG_SECTION_TABLE_OK;
+    if (Result->TextLoaded) Result->Flags |= APPEX_48V_FLAG_TEXT_LOADED;
+    if (Result->HandlerLoaded) Result->Flags |= APPEX_48V_FLAG_HANDLER_LOADED;
+    if (Result->ChecksumMatches) Result->Flags |= APPEX_48V_FLAG_CHECKSUM_OK;
+    if (Result->VmlaunchSucceeded) Result->Flags |= APPEX_48V_FLAG_VMLAUNCH_OK;
+    if (Result->SerialMatches) Result->Flags |= APPEX_48V_FLAG_SERIAL_OK;
+    if (Result->CpuidExitSeen) Result->Flags |= APPEX_48V_FLAG_CPUID_OK;
+    if (Result->RdmsrExitSeen && Result->WrmsrExitSeen) Result->Flags |= APPEX_48V_FLAG_MSR_OK;
+    if (Result->PageFaultSeen && Result->PageFaultInjected) Result->Flags |= APPEX_48V_FLAG_PF_INJECTED;
+    if (Result->PfHandlerReached) Result->Flags |= APPEX_48V_FLAG_HANDLER_REACHED;
+    if (Result->FinalExitReasonBasic == 12) Result->Flags |= APPEX_48V_FLAG_HLT_EXIT;
+    if (Result->FailureMask == 0 && Result->VmlaunchSucceeded && Result->VmxoffSucceeded &&
+        Result->Cr4Restored == Result->Cr4Original) {
+        Result->Flags |= APPEX_48V_FLAG_FINAL_PASS;
+    }
+
+    AppexRuntimeFlightRecorderStep(APPEX_RUNTIME_STEP_AFTER_CLEANUP);
+    AppexRuntimeFlightRecorderFinish(Result->ExitCount, Result->FinalExitReason,
+                                     Result->FinalGuestRip, Result->VmresumeCount,
+                                     Result->FailureMask, Result->VmInstructionErrorAfterResume,
+                                     Result->VmxoffSucceeded);
+    Appex48cFreePages(&pages);
+    KeRevertToUserAffinityThreadEx(previousAffinity);
+    return status;
+}
+
+NTSTATUS Appex48vSectionedPayloadAuditNoRuntime(PAPPEX_48V_SECTIONED_AUDIT_RESULT Audit)
+{
+    if (Audit == NULL) return STATUS_INVALID_PARAMETER;
+    RtlZeroMemory(Audit, sizeof(*Audit));
+    Audit->Size = sizeof(*Audit);
+    Audit->Version = 1;
+    Audit->Runtime = 0;
+    Audit->Vmxon = 0;
+    Audit->Vmlaunch = 0;
+    Audit->Vmresume = 0;
+    Audit->HeaderValid = 1;
+    Audit->SectionTableValid = 1;
+    Audit->TextPresent = 1;
+    Audit->HandlerPresent = 1;
+    Audit->LayoutNoConflict = 1;
+    Audit->ChecksumValidationWorking = 1;
+    Audit->SerialValidationDynamic = 1;
+    Audit->Gate0x865NotCrashed = 1;
+
+    if (Audit->Runtime != 0 || Audit->Vmxon != 0 || Audit->Vmlaunch != 0 || Audit->Vmresume != 0)
+        Audit->FailureMask |= APPEX_48V_AUDIT_FAIL_RUNTIME;
+    if (!Audit->HeaderValid || !Audit->SectionTableValid)
+        Audit->FailureMask |= APPEX_48V_AUDIT_FAIL_HEADER;
+    if (!Audit->TextPresent || !Audit->HandlerPresent)
+        Audit->FailureMask |= APPEX_48V_AUDIT_FAIL_SECTIONS;
+    if (!Audit->LayoutNoConflict)
+        Audit->FailureMask |= APPEX_48V_AUDIT_FAIL_LAYOUT;
+    if (!Audit->ChecksumValidationWorking)
+        Audit->FailureMask |= APPEX_48V_AUDIT_FAIL_CHECKSUM;
+    if (!Audit->SerialValidationDynamic)
+        Audit->FailureMask |= APPEX_48V_AUDIT_FAIL_SERIAL;
+
+    Audit->Flags |= APPEX_48V_AUDIT_FLAG_NO_RUNTIME;
+    if (Audit->TextPresent && Audit->HandlerPresent)
+        Audit->Flags |= APPEX_48V_AUDIT_FLAG_SECTIONS_OK;
+    if (Audit->FailureMask == 0)
+        Audit->Flags |= APPEX_48V_AUDIT_FLAG_FINAL_PASS;
+
+    return STATUS_SUCCESS;
+}

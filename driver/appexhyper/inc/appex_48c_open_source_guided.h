@@ -120,3 +120,11 @@ NTSTATUS Appex48tPayloadHeaderAuditNoRuntime(
 
 NTSTATUS Appex48uToolchainPayloadAuditNoRuntime(
     PAPPEX_48U_TOOLCHAIN_PAYLOAD_AUDIT_RESULT Audit);
+
+NTSTATUS Appex48vSectionedPayloadLoader(
+    PUCHAR Buffer,
+    ULONG BufferLength,
+    PAPPEX_48V_SECTIONED_PAYLOAD_RESULT Result);
+
+NTSTATUS Appex48vSectionedPayloadAuditNoRuntime(
+    PAPPEX_48V_SECTIONED_AUDIT_RESULT Audit);
