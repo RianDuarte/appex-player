@@ -299,6 +299,76 @@ VmxoffAttempted=1 VmxoffSucceeded=1
 - PART1: NAO EXECUTADO novamente
 - PART3: NAO EXECUTADO
 
+## Execucao: 4.8R-TRACE3-PART3-SERIAL-PF-INJECTION (24/06/2026 ~15:01)
+
+### Etapa 1 — Auditorias no-runtime
+
+| Teste | Resultado |
+|-------|-----------|
+| ioctl_buffer_audit_test.exe | PASS |
+| vmexit_stub_context_audit_no_runtime_test.exe | PASS |
+| open_source_guided_vmcs_audit_no_launch_test.exe | PASS |
+| autoforensics_gate_audit_no_runtime_test.exe | PASS |
+| IOCTL 0x85D split audit | PASS |
+
+### Split Audit 0x85D
+
+```
+Runtime=0 VMXON=0 VMLAUNCH=0 VMRESUME=0
+Gate0x857Blocked=1
+Part1Available=1 Part2Available=1 Part3Available=1
+FailureMask=0x0 Flags=0x1F
+```
+
+### Etapa 2 — PART3 0x85C
+
+```
+VmlaunchExecuted=1 VmlaunchSucceeded=1
+ExitCount=4 VmresumeCount=3 MaxVmresumeLimit=3
+SerialBuffer='PH' (len=2)
+PageFaultSeen=1 PageFaultInjected=1 PfLinearAddress=0x7000
+PfHandlerReached=1 HandlerMagicRax=0x1122AA55CC33DD44 MagicMatches=1
+FinalExitReason=0xC (HLT) basic=12 FinalGuestRip=0x111
+VmEntryIntrInfo=0x80000B0E VmEntryExceptionErrorCode=0
+VmInstructionErrorAfterLaunch=0 VmInstructionErrorAfterResume=0
+VmxoffSucceeded=1
+Cr4Original=0xB50EF8 Cr4Restored=0xB50EF8
+FailureMask=0x0 Flags=0x3F
+```
+
+### Flight Recorder pos-PART3
+
+```
+Size=408
+LastIoctl=0x222170 (CTL_CODE 0x85C)
+LastPhase='4.8R-TRACE1' LastRuntimeName='PART3 Serial PF Injection'
+LastStep=8 (AFTER_CLEANUP)
+ExitCount=4 LastExitReason=0xC (HLT)
+LastGuestRip=0x111 VmresumeCount=3
+LastFailureMask=0x0 VmInstructionError=0
+SubPhase=29 (AFTER_CLEANUP)
+LastCleanupPath=1
+VmxoffAttempted=1 VmxoffSucceeded=1
+```
+
+### Tabela dos exits
+
+| Exit | Tipo | Acao |
+|------|------|------|
+| 1 | I/O OUT 'P' (0x3F8) | Serial store + VMRESUME |
+| 2 | Exception #PF (GLA 0x7000) | Decode + inject #PF + VMRESUME |
+| 3 | I/O OUT 'H' (0x3F8) | Serial store + VMRESUME |
+| 4 | HLT | Captura final + cleanup |
+
+### Pos-execucao
+
+- Nenhum novo minidump apos a execucao
+- Nenhum novo evento 41/1001/6008
+- APPEXHyper: RUNNING (sem BSOD)
+- 0x857: BLOCKED (nao executado)
+- PART1: NAO EXECUTADO novamente
+- PART2: NAO EXECUTADO novamente
+
 ## Status Final
 
 ```
@@ -327,7 +397,17 @@ PART2 0x85B:               EXECUTADO (24/06/2026 15:00) - PASS
   - VmxoffSucceeded=1
   - Cr4 restored (0xB50EF8)
   - Sem BSOD/freeze
-Audit no-runtime split:    EXECUTADO x2 - PASS (FailureMask=0x0)
+PART3 0x85C:               EXECUTADO (24/06/2026 15:01) - PASS
+  - VmlaunchExecuted=1 VmlaunchSucceeded=1
+  - ExitCount=4 VmresumeCount=3
+  - SerialBuffer='PH'
+  - PageFaultInjected=1 PfHandlerReached=1 MagicMatch=1
+  - FinalExitReason=HLT
+  - FailureMask=0x0
+  - VmxoffSucceeded=1
+  - Cr4 restored (0xB50EF8)
+  - Sem BSOD/freeze
+Audit no-runtime split:    EXECUTADO x3 - PASS (FailureMask=0x0)
 APPEXHyper:                RUNNING
 Commit automatico:         nao realizado
 ```
