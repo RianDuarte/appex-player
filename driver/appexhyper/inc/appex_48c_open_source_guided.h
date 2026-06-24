@@ -25,3 +25,6 @@ NTSTATUS Appex48gCpuidMultiLeafEmulation(
 
 NTSTATUS Appex48hBasicRdmsrEmulation(
     PAPPEX_48H_BASIC_RDMSR_RESULT Result);
+
+NTSTATUS Appex48iBasicWrmsrEmulation(
+    PAPPEX_48I_BASIC_WRMSR_RESULT Result);

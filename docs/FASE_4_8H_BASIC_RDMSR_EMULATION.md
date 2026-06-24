@@ -345,3 +345,47 @@ Status final:
 4.8H-RERUN1: PASS
 Confirmado: houve no maximo 1 VMRESUME.
 ```
+
+## Continuidade - 4.8I
+
+A fase 4.8I adicionou o primeiro handler basico de `WRMSR`.
+
+Guest code:
+
+```text
+B9 80 00 00 C0 B8 01 0D 00 00 31 D2 0F 30 F4
+mov ecx, 0xC0000080
+mov eax, 0x00000D01
+xor edx, edx
+wrmsr
+hlt
+```
+
+Resultado:
+
+```text
+IOCTL 0x84B: PASS
+FirstExitReason = WRMSR 0x20
+MsrIndex = 0xC0000080
+MsrInputEax = 0xD01
+MsrInputEdx = 0x0
+MsrWrittenValue = 0xD01
+GuestRIP = 0xC -> 0xE
+VMRESUME count = 1
+Final exit = HLT 0xC
+FailureMask = 0x0
+Novo BSOD/freeze: nao observado
+```
+
+Importante:
+
+```text
+WRMSR real no host nao foi executado nesta fase.
+O valor foi apenas capturado/emulado em telemetria.
+```
+
+Detalhes:
+
+```text
+docs/FASE_4_8I_BASIC_WRMSR_EMULATION.md
+```

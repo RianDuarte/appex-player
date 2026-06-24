@@ -156,6 +156,30 @@ EXTERN g_48hFinalVmclearStatus:QWORD
 EXTERN g_48hVmxoffStatus:QWORD
 EXTERN g_48hVmcsPa:QWORD
 
+; Fase 4.8I: basic WRMSR emulation globals
+EXTERN g_48iExitCount:QWORD
+EXTERN g_48iVmresumeCount:QWORD
+EXTERN g_48iFirstExitReason:QWORD
+EXTERN g_48iFirstInstLen:QWORD
+EXTERN g_48iMsrIndex:QWORD
+EXTERN g_48iMsrInputEax:QWORD
+EXTERN g_48iMsrInputEdx:QWORD
+EXTERN g_48iMsrWrittenValue:QWORD
+EXTERN g_48iGuestRipBefore:QWORD
+EXTERN g_48iGuestRipTarget:QWORD
+EXTERN g_48iGuestRipReadback:QWORD
+EXTERN g_48iGuestRipMatch:QWORD
+EXTERN g_48iVmwriteStatus:QWORD
+EXTERN g_48iVmreadStatus:QWORD
+EXTERN g_48iVmresumeStatus:QWORD
+EXTERN g_48iSecondExitReason:QWORD
+EXTERN g_48iSecondInstLen:QWORD
+EXTERN g_48iFinalGuestRip:QWORD
+EXTERN g_48iVmInstructionErrorAfterResume:QWORD
+EXTERN g_48iFinalVmclearStatus:QWORD
+EXTERN g_48iVmxoffStatus:QWORD
+EXTERN g_48iVmcsPa:QWORD
+
 .CODE
 
 ;==============================================================================
@@ -1857,5 +1881,207 @@ Appex48hCleanup:
     mov rsp, QWORD PTR [g_VmlaunchOrigRsp]
     jmp QWORD PTR [g_VmlaunchContRip]
 Appex48hBasicRdmsrStub ENDP
+
+;==============================================================================
+; Appex48iBasicWrmsrStub - Fase 4.8I.
+; Guest bytes: mov ecx, IA32_EFER; mov eax, 0xD01; xor edx, edx; wrmsr; hlt.
+; At most one VMRESUME. No host WRMSR is executed in this phase.
+;==============================================================================
+Appex48iBasicWrmsrStub PROC
+    ; Save guest GPRs immediately.
+    mov QWORD PTR [g_48fGuestContext + 000h], rax
+    mov QWORD PTR [g_48fGuestContext + 008h], rcx
+    mov QWORD PTR [g_48fGuestContext + 010h], rdx
+    mov QWORD PTR [g_48fGuestContext + 018h], rbx
+    mov QWORD PTR [g_48fGuestContext + 028h], rbp
+    mov QWORD PTR [g_48fGuestContext + 030h], rsi
+    mov QWORD PTR [g_48fGuestContext + 038h], rdi
+    mov QWORD PTR [g_48fGuestContext + 040h], r8
+    mov QWORD PTR [g_48fGuestContext + 048h], r9
+    mov QWORD PTR [g_48fGuestContext + 050h], r10
+    mov QWORD PTR [g_48fGuestContext + 058h], r11
+    mov QWORD PTR [g_48fGuestContext + 060h], r12
+    mov QWORD PTR [g_48fGuestContext + 068h], r13
+    mov QWORD PTR [g_48fGuestContext + 070h], r14
+    mov QWORD PTR [g_48fGuestContext + 078h], r15
+
+    mov rax, QWORD PTR [g_48iExitCount]
+    inc rax
+    mov QWORD PTR [g_48iExitCount], rax
+    cmp rax, 1
+    je Appex48iFirstExit
+    cmp rax, 2
+    je Appex48iSecondExit
+    jmp Appex48iCleanup
+
+Appex48iFirstExit:
+    ; VM_EXIT_REASON encoding 0x4402.
+    mov rcx, 04402h
+    vmread rax, rcx
+    mov QWORD PTR [g_48iFirstExitReason], rax
+    mov r11, rax
+    and r11, 0FFFFh
+    cmp r11, 020h
+    jne Appex48iCleanup
+
+    ; VM_EXIT_INSTRUCTION_LEN encoding 0x440C.
+    mov rcx, 0440Ch
+    vmread rax, rcx
+    mov QWORD PTR [g_48iFirstInstLen], rax
+
+    ; GUEST_RIP encoding 0x681E.
+    mov rcx, 0681Eh
+    vmread rax, rcx
+    mov QWORD PTR [g_48iGuestRipBefore], rax
+
+    ; GUEST_RSP and GUEST_RFLAGS snapshots.
+    mov rcx, 0681Ch
+    vmread rax, rcx
+    mov QWORD PTR [g_48fGuestContext + 020h], rax
+    mov rcx, 06820h
+    vmread rax, rcx
+    mov QWORD PTR [g_48fGuestContext + 080h], rax
+
+    ; WRMSR inputs: ECX=index, EDX:EAX=value. Whitelist IA32_EFER only.
+    mov rax, QWORD PTR [g_48fGuestContext + 008h]
+    and rax, 0FFFFFFFFh
+    mov QWORD PTR [g_48iMsrIndex], rax
+    mov r10, 0C0000080h
+    cmp rax, r10
+    jne Appex48iCleanup
+
+    mov rax, QWORD PTR [g_48fGuestContext + 000h]
+    and rax, 0FFFFFFFFh
+    mov QWORD PTR [g_48iMsrInputEax], rax
+    mov rdx, QWORD PTR [g_48fGuestContext + 010h]
+    and rdx, 0FFFFFFFFh
+    mov QWORD PTR [g_48iMsrInputEdx], rdx
+    shl rdx, 32
+    or rdx, rax
+    mov QWORD PTR [g_48iMsrWrittenValue], rdx
+
+    ; GuestRipTarget = RIP + len.
+    mov r9, QWORD PTR [g_48iGuestRipBefore]
+    add r9, QWORD PTR [g_48iFirstInstLen]
+    mov QWORD PTR [g_48iGuestRipTarget], r9
+
+    mov rcx, 0681Eh
+    vmwrite rcx, r9
+    setz al
+    setc dl
+    movzx eax, al
+    shl dl, 1
+    or al, dl
+    movzx eax, al
+    mov QWORD PTR [g_48iVmwriteStatus], rax
+    test rax, rax
+    jne Appex48iCleanup
+
+    mov rcx, 0681Eh
+    vmread rax, rcx
+    setz dl
+    setc r8b
+    movzx edx, dl
+    shl r8b, 1
+    or dl, r8b
+    movzx edx, dl
+    mov QWORD PTR [g_48iVmreadStatus], rdx
+    mov QWORD PTR [g_48iGuestRipReadback], rax
+    xor r10, r10
+    cmp rax, QWORD PTR [g_48iGuestRipTarget]
+    sete r10b
+    mov QWORD PTR [g_48iGuestRipMatch], r10
+    test rdx, rdx
+    jne Appex48iCleanup
+    test r10, r10
+    je Appex48iCleanup
+
+    mov rax, QWORD PTR [g_48iVmresumeCount]
+    cmp rax, 1
+    jae Appex48iCleanup
+    inc rax
+    mov QWORD PTR [g_48iVmresumeCount], rax
+
+    ; Restore all guest GPRs. WRMSR has no architectural output GPRs.
+    mov rax, QWORD PTR [g_48fGuestContext + 000h]
+    mov rcx, QWORD PTR [g_48fGuestContext + 008h]
+    mov rdx, QWORD PTR [g_48fGuestContext + 010h]
+    mov rbx, QWORD PTR [g_48fGuestContext + 018h]
+    mov rbp, QWORD PTR [g_48fGuestContext + 028h]
+    mov rsi, QWORD PTR [g_48fGuestContext + 030h]
+    mov rdi, QWORD PTR [g_48fGuestContext + 038h]
+    mov r8,  QWORD PTR [g_48fGuestContext + 040h]
+    mov r9,  QWORD PTR [g_48fGuestContext + 048h]
+    mov r10, QWORD PTR [g_48fGuestContext + 050h]
+    mov r11, QWORD PTR [g_48fGuestContext + 058h]
+    mov r12, QWORD PTR [g_48fGuestContext + 060h]
+    mov r13, QWORD PTR [g_48fGuestContext + 068h]
+    mov r14, QWORD PTR [g_48fGuestContext + 070h]
+    mov r15, QWORD PTR [g_48fGuestContext + 078h]
+
+    vmresume
+
+    ; VMRESUME returns here only on VMfail.
+    setz al
+    setc dl
+    movzx eax, al
+    shl dl, 1
+    or al, dl
+    movzx eax, al
+    mov QWORD PTR [g_48iVmresumeStatus], rax
+    mov rcx, 04400h
+    vmread rax, rcx
+    mov QWORD PTR [g_48iVmInstructionErrorAfterResume], rax
+    jmp Appex48iCleanup
+
+Appex48iSecondExit:
+    ; Expected HLT.
+    mov rcx, 04402h
+    vmread rax, rcx
+    mov QWORD PTR [g_48iSecondExitReason], rax
+
+    mov rcx, 0440Ch
+    vmread rax, rcx
+    mov QWORD PTR [g_48iSecondInstLen], rax
+
+    mov rcx, 0681Eh
+    vmread rax, rcx
+    mov QWORD PTR [g_48iFinalGuestRip], rax
+
+Appex48iCleanup:
+    vmclear QWORD PTR [g_48iVmcsPa]
+    setz al
+    setc dl
+    movzx eax, al
+    shl dl, 1
+    or al, dl
+    movzx eax, al
+    mov QWORD PTR [g_48iFinalVmclearStatus], rax
+
+    vmxoff
+    setz al
+    setc dl
+    movzx eax, al
+    shl dl, 1
+    or al, dl
+    movzx eax, al
+    mov QWORD PTR [g_48iVmxoffStatus], rax
+
+    mov rax, cr4
+    mov rcx, 0FFFFFFFFFFFFDFFFh
+    and rax, rcx
+    mov cr4, rax
+
+    mov rax, QWORD PTR [g_VmlaunchSavedCr8]
+    mov cr8, rax
+
+    mov rax, QWORD PTR [g_VmlaunchSavedRflags]
+    push rax
+    popfq
+    cld
+
+    mov rsp, QWORD PTR [g_VmlaunchOrigRsp]
+    jmp QWORD PTR [g_VmlaunchContRip]
+Appex48iBasicWrmsrStub ENDP
 
 END
