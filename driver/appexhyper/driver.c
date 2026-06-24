@@ -301,6 +301,12 @@ static NTSTATUS Appex48kBasicCr0Cr4AccessEmulationWrapper(
 static NTSTATUS Appex48lBasicEptViolationHandlerWrapper(
     APPEX_DEVICE_EXTENSION* DevExt,
     PAPPEX_48L_BASIC_EPT_VIOLATION_RESULT Result);
+static NTSTATUS Appex48mBasicEptMapOnDemandResumeWrapper(
+    APPEX_DEVICE_EXTENSION* DevExt,
+    PAPPEX_48M_EPT_MAP_ON_DEMAND_RESULT Result);
+static NTSTATUS Appex48mEptMapOnDemandAuditNoRuntimeWrapper(
+    APPEX_DEVICE_EXTENSION* DevExt,
+    PAPPEX_48M_EPT_MAP_ON_DEMAND_AUDIT_RESULT Audit);
 static VOID     AppexSyncVcpuCoreFromLegacy(APPEX_DEVICE_EXTENSION* DevExt);
 
 NTSTATUS DriverEntry(PDRIVER_OBJECT DriverObject, PUNICODE_STRING RegistryPath)
@@ -1713,6 +1719,26 @@ static NTSTATUS Appex48lBasicEptViolationHandlerWrapper(
 
     if (!Result) return STATUS_INVALID_PARAMETER;
     return Appex48lBasicEptViolationHandler(Result);
+}
+
+static NTSTATUS Appex48mBasicEptMapOnDemandResumeWrapper(
+    APPEX_DEVICE_EXTENSION* DevExt,
+    PAPPEX_48M_EPT_MAP_ON_DEMAND_RESULT Result)
+{
+    UNREFERENCED_PARAMETER(DevExt);
+
+    if (!Result) return STATUS_INVALID_PARAMETER;
+    return Appex48mBasicEptMapOnDemandResume(Result);
+}
+
+static NTSTATUS Appex48mEptMapOnDemandAuditNoRuntimeWrapper(
+    APPEX_DEVICE_EXTENSION* DevExt,
+    PAPPEX_48M_EPT_MAP_ON_DEMAND_AUDIT_RESULT Audit)
+{
+    UNREFERENCED_PARAMETER(DevExt);
+
+    if (!Audit) return STATUS_INVALID_PARAMETER;
+    return Appex48mEptMapOnDemandAuditNoRuntime(Audit);
 }
 
 static NTSTATUS AppexAllocHostStack(APPEX_DEVICE_EXTENSION* DevExt,
@@ -5910,6 +5936,38 @@ NTSTATUS AppexDeviceControl(PDEVICE_OBJECT DeviceObject, PIRP Irp)
             status = Appex48lBasicEptViolationHandlerWrapper(devExt,
                 (PAPPEX_48L_BASIC_EPT_VIOLATION_RESULT)outputBuffer);
             bytesReturned = sizeof(APPEX_48L_BASIC_EPT_VIOLATION_RESULT);
+            break;
+        }
+
+        case IOCTL_APPEX_48M_EPT_MAP_ON_DEMAND_RESUME:
+        {
+            status = AppexGetBufferedOutput(Irp,
+                                            irpSp,
+                                            sizeof(APPEX_48M_EPT_MAP_ON_DEMAND_RESULT),
+                                            &outputBuffer);
+            if (!NT_SUCCESS(status)) {
+                break;
+            }
+            RtlZeroMemory(outputBuffer, sizeof(APPEX_48M_EPT_MAP_ON_DEMAND_RESULT));
+            status = Appex48mBasicEptMapOnDemandResumeWrapper(devExt,
+                (PAPPEX_48M_EPT_MAP_ON_DEMAND_RESULT)outputBuffer);
+            bytesReturned = sizeof(APPEX_48M_EPT_MAP_ON_DEMAND_RESULT);
+            break;
+        }
+
+        case IOCTL_APPEX_48M_EPT_MAP_ON_DEMAND_AUDIT_NO_RUNTIME:
+        {
+            status = AppexGetBufferedOutput(Irp,
+                                            irpSp,
+                                            sizeof(APPEX_48M_EPT_MAP_ON_DEMAND_AUDIT_RESULT),
+                                            &outputBuffer);
+            if (!NT_SUCCESS(status)) {
+                break;
+            }
+            RtlZeroMemory(outputBuffer, sizeof(APPEX_48M_EPT_MAP_ON_DEMAND_AUDIT_RESULT));
+            status = Appex48mEptMapOnDemandAuditNoRuntimeWrapper(devExt,
+                (PAPPEX_48M_EPT_MAP_ON_DEMAND_AUDIT_RESULT)outputBuffer);
+            bytesReturned = sizeof(APPEX_48M_EPT_MAP_ON_DEMAND_AUDIT_RESULT);
             break;
         }
 

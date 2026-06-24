@@ -254,6 +254,36 @@ EXTERN g_48lFinalVmclearStatus:QWORD
 EXTERN g_48lVmxoffStatus:QWORD
 EXTERN g_48lVmcsPa:QWORD
 
+EXTERN g_48mExitCount:QWORD
+EXTERN g_48mVmresumeCount:QWORD
+EXTERN g_48mFirstExitReason:QWORD
+EXTERN g_48mFirstExitQualification:QWORD
+EXTERN g_48mEptViolationRead:QWORD
+EXTERN g_48mEptViolationWrite:QWORD
+EXTERN g_48mEptViolationExecute:QWORD
+EXTERN g_48mGuestPhysicalAddress:QWORD
+EXTERN g_48mGuestLinearAddress:QWORD
+EXTERN g_48mGuestLinearAddressValid:QWORD
+EXTERN g_48mGuestRipAtViolation:QWORD
+EXTERN g_48mEptEntryBefore:QWORD
+EXTERN g_48mEptEntryAfter:QWORD
+EXTERN g_48mEptMappedOnDemand:QWORD
+EXTERN g_48mInveptAttempted:QWORD
+EXTERN g_48mInveptSucceeded:QWORD
+EXTERN g_48mVmresumeStatus:QWORD
+EXTERN g_48mSecondExitReason:QWORD
+EXTERN g_48mFinalGuestRip:QWORD
+EXTERN g_48mGuestRaxAfterResume:QWORD
+EXTERN g_48mExpectedLoadedValue:QWORD
+EXTERN g_48mLoadedValueMatches:QWORD
+EXTERN g_48mVmInstructionErrorAfterResume:QWORD
+EXTERN g_48mFinalVmclearStatus:QWORD
+EXTERN g_48mVmxoffStatus:QWORD
+EXTERN g_48mVmcsPa:QWORD
+EXTERN g_48mEptPtVa:QWORD
+EXTERN g_48mNewEptEntry:QWORD
+EXTERN g_48mEptp:QWORD
+
 .CODE
 
 ;==============================================================================
@@ -2744,5 +2774,224 @@ Appex48lCleanup:
     mov rsp, QWORD PTR [g_VmlaunchOrigRsp]
     jmp QWORD PTR [g_VmlaunchContRip]
 Appex48lBasicEptViolationHandlerStub ENDP
+
+;==============================================================================
+; Appex48mEptMapOnDemandResumeStub - Fase 4.8M.
+; Guest bytes: mov rax, 5000h; mov rax, [rax]; hlt
+; EPT violation on GPA 0x5000 -> map EPT PT[5] -> INVEPT -> VMRESUME
+; Second exit on HLT -> capture RAX -> cleanup
+;==============================================================================
+Appex48mEptMapOnDemandResumeStub PROC
+    ; Save guest GPRs immediately.
+    mov QWORD PTR [g_48fGuestContext + 000h], rax
+    mov QWORD PTR [g_48fGuestContext + 008h], rcx
+    mov QWORD PTR [g_48fGuestContext + 010h], rdx
+    mov QWORD PTR [g_48fGuestContext + 018h], rbx
+    mov QWORD PTR [g_48fGuestContext + 028h], rbp
+    mov QWORD PTR [g_48fGuestContext + 030h], rsi
+    mov QWORD PTR [g_48fGuestContext + 038h], rdi
+    mov QWORD PTR [g_48fGuestContext + 040h], r8
+    mov QWORD PTR [g_48fGuestContext + 048h], r9
+    mov QWORD PTR [g_48fGuestContext + 050h], r10
+    mov QWORD PTR [g_48fGuestContext + 058h], r11
+    mov QWORD PTR [g_48fGuestContext + 060h], r12
+    mov QWORD PTR [g_48fGuestContext + 068h], r13
+    mov QWORD PTR [g_48fGuestContext + 070h], r14
+    mov QWORD PTR [g_48fGuestContext + 078h], r15
+
+    mov rax, QWORD PTR [g_48mExitCount]
+    inc rax
+    mov QWORD PTR [g_48mExitCount], rax
+    cmp rax, 1
+    je Appex48mFirstExit
+    cmp rax, 2
+    je Appex48mSecondExit
+    jmp Appex48mCleanup
+
+Appex48mFirstExit:
+    ; VM_EXIT_REASON encoding 0x4402.
+    mov rcx, 04402h
+    vmread rax, rcx
+    mov QWORD PTR [g_48mFirstExitReason], rax
+    mov r11, rax
+    and r11, 0FFFFh
+    cmp r11, 030h
+    jne Appex48mCleanup
+
+    ; EXIT_QUALIFICATION encoding 0x6400 for EPT violation decode.
+    mov rcx, 06400h
+    vmread rax, rcx
+    mov QWORD PTR [g_48mFirstExitQualification], rax
+
+    mov r10, rax
+    and r10, 1
+    mov QWORD PTR [g_48mEptViolationRead], r10
+
+    mov r10, rax
+    shr r10, 1
+    and r10, 1
+    mov QWORD PTR [g_48mEptViolationWrite], r10
+
+    mov r10, rax
+    shr r10, 2
+    and r10, 1
+    mov QWORD PTR [g_48mEptViolationExecute], r10
+
+    mov r10, rax
+    shr r10, 3
+    and r10, 1
+    mov QWORD PTR [g_48mGuestLinearAddressValid], r10
+
+    ; GUEST_PHYSICAL_ADDRESS encoding 0x2400.
+    mov rcx, 02400h
+    vmread rax, rcx
+    mov QWORD PTR [g_48mGuestPhysicalAddress], rax
+
+    ; GUEST_LINEAR_ADDRESS encoding 0x640A.
+    mov rcx, 0640Ah
+    vmread rax, rcx
+    mov QWORD PTR [g_48mGuestLinearAddress], rax
+
+    ; GUEST_RIP encoding 0x681E.
+    mov rcx, 0681Eh
+    vmread rax, rcx
+    mov QWORD PTR [g_48mGuestRipAtViolation], rax
+
+    ; ExpectedViolation = 1, EptMappedOnDemand = 1.
+    mov QWORD PTR [g_48mEptMappedOnDemand], 1
+
+    ; Save EPT entry before (already set to 0 by C code).
+    mov rax, QWORD PTR [g_48mEptEntryBefore]
+    mov QWORD PTR [g_48mEptEntryBefore], rax
+
+    ; Write new EPT PT[5] entry.
+    ; Defensive check: if g_48mEptPtVa is NULL, skip write and cleanup.
+    mov rax, QWORD PTR [g_48mNewEptEntry]
+    mov rcx, QWORD PTR [g_48mEptPtVa]
+    test rcx, rcx
+    jz Appex48mCleanup
+    mov QWORD PTR [rcx + 028h], rax      ; PT[5] at offset 5*8 = 0x28
+    mov QWORD PTR [g_48mEptEntryAfter], rax
+
+    ; INVEPT single-context.
+    mov QWORD PTR [g_48mInveptAttempted], 1
+    sub rsp, 16
+    mov rax, QWORD PTR [g_48mEptp]
+    mov QWORD PTR [rsp], rax
+    mov QWORD PTR [rsp + 8], 0
+    mov rcx, 0            ; INVEPT_SINGLE_CONTEXT
+    mov rdx, rsp
+    invept rcx, oword ptr [rdx]
+    setz al
+    setc dl
+    movzx eax, al
+    shl dl, 1
+    or al, dl
+    movzx eax, al
+    mov QWORD PTR [g_48mInveptSucceeded], rax
+    add rsp, 16
+
+    ; Restore guest RSP and RFLAGS.
+    mov rcx, 0681Ch
+    vmread rax, rcx
+    mov QWORD PTR [g_48fGuestContext + 020h], rax
+    mov rcx, 06820h
+    vmread rax, rcx
+    mov QWORD PTR [g_48fGuestContext + 080h], rax
+
+    ; VMRESUME (do NOT advance RIP - faulting instruction must be re-executed).
+    mov rax, QWORD PTR [g_48mVmresumeCount]
+    cmp rax, 1
+    jae Appex48mCleanup
+    inc rax
+    mov QWORD PTR [g_48mVmresumeCount], rax
+
+    ; Restore all guest GPRs.
+    mov rax, QWORD PTR [g_48fGuestContext + 000h]
+    mov rcx, QWORD PTR [g_48fGuestContext + 008h]
+    mov rdx, QWORD PTR [g_48fGuestContext + 010h]
+    mov rbx, QWORD PTR [g_48fGuestContext + 018h]
+    mov rbp, QWORD PTR [g_48fGuestContext + 028h]
+    mov rsi, QWORD PTR [g_48fGuestContext + 030h]
+    mov rdi, QWORD PTR [g_48fGuestContext + 038h]
+    mov r8,  QWORD PTR [g_48fGuestContext + 040h]
+    mov r9,  QWORD PTR [g_48fGuestContext + 048h]
+    mov r10, QWORD PTR [g_48fGuestContext + 050h]
+    mov r11, QWORD PTR [g_48fGuestContext + 058h]
+    mov r12, QWORD PTR [g_48fGuestContext + 060h]
+    mov r13, QWORD PTR [g_48fGuestContext + 068h]
+    mov r14, QWORD PTR [g_48fGuestContext + 070h]
+    mov r15, QWORD PTR [g_48fGuestContext + 078h]
+
+    vmresume
+
+    ; VMRESUME returns here only on VMfail.
+    setz al
+    setc dl
+    movzx eax, al
+    shl dl, 1
+    or al, dl
+    movzx eax, al
+    mov QWORD PTR [g_48mVmresumeStatus], rax
+    mov rcx, 04400h
+    vmread rax, rcx
+    mov QWORD PTR [g_48mVmInstructionErrorAfterResume], rax
+    jmp Appex48mCleanup
+
+Appex48mSecondExit:
+    ; Expected HLT.
+    mov rcx, 04402h
+    vmread rax, rcx
+    mov QWORD PTR [g_48mSecondExitReason], rax
+
+    mov rcx, 0681Eh
+    vmread rax, rcx
+    mov QWORD PTR [g_48mFinalGuestRip], rax
+
+    ; Capture final RAX from guest context.
+    mov rax, QWORD PTR [g_48fGuestContext + 000h]
+    mov QWORD PTR [g_48mGuestRaxAfterResume], rax
+
+    ; Verify loaded value matches expected.
+    xor r10, r10
+    cmp rax, QWORD PTR [g_48mExpectedLoadedValue]
+    sete r10b
+    mov QWORD PTR [g_48mLoadedValueMatches], r10
+
+Appex48mCleanup:
+    vmclear QWORD PTR [g_48mVmcsPa]
+    setz al
+    setc dl
+    movzx eax, al
+    shl dl, 1
+    or al, dl
+    movzx eax, al
+    mov QWORD PTR [g_48mFinalVmclearStatus], rax
+
+    vmxoff
+    setz al
+    setc dl
+    movzx eax, al
+    shl dl, 1
+    or al, dl
+    movzx eax, al
+    mov QWORD PTR [g_48mVmxoffStatus], rax
+
+    mov rax, cr4
+    mov rcx, 0FFFFFFFFFFFFDFFFh
+    and rax, rcx
+    mov cr4, rax
+
+    mov rax, QWORD PTR [g_VmlaunchSavedCr8]
+    mov cr8, rax
+
+    mov rax, QWORD PTR [g_VmlaunchSavedRflags]
+    push rax
+    popfq
+    cld
+
+    mov rsp, QWORD PTR [g_VmlaunchOrigRsp]
+    jmp QWORD PTR [g_VmlaunchContRip]
+Appex48mEptMapOnDemandResumeStub ENDP
 
 END

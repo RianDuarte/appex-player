@@ -116,6 +116,10 @@ extern "C" {
 #define IOCTL_APPEX_48K_BASIC_CR0_CR4_ACCESS_EMULATION          CTL_CODE(FILE_DEVICE_UNKNOWN, 0x84D, METHOD_BUFFERED, FILE_ANY_ACCESS)
 // Fase 4.8L: Basic EPT violation handler. One VMLAUNCH, zero VMRESUME, read unmapped GPA -> EPT violation.
 #define IOCTL_APPEX_48L_BASIC_EPT_VIOLATION_HANDLER             CTL_CODE(FILE_DEVICE_UNKNOWN, 0x84E, METHOD_BUFFERED, FILE_ANY_ACCESS)
+// Fase 4.8M: EPT map-on-demand resume. One VMLAUNCH, one VMRESUME, EPT violation -> map -> resume -> HLT.
+#define IOCTL_APPEX_48M_EPT_MAP_ON_DEMAND_RESUME                CTL_CODE(FILE_DEVICE_UNKNOWN, 0x84F, METHOD_BUFFERED, FILE_ANY_ACCESS)
+// Fase 4.8M-BSOD1: EPT map-on-demand audit no-runtime. No VMXON/VMLAUNCH/VMRESUME.
+#define IOCTL_APPEX_48M_EPT_MAP_ON_DEMAND_AUDIT_NO_RUNTIME      CTL_CODE(FILE_DEVICE_UNKNOWN, 0x850, METHOD_BUFFERED, FILE_ANY_ACCESS)
 #define IOCTL_APPEX_FREE_GUEST_REGIONS    CTL_CODE(FILE_DEVICE_UNKNOWN, 0x826, METHOD_BUFFERED, FILE_ANY_ACCESS)
 #define IOCTL_APPEX_GET_GUEST_REGIONS     CTL_CODE(FILE_DEVICE_UNKNOWN, 0x827, METHOD_BUFFERED, FILE_ANY_ACCESS)
 
@@ -2293,6 +2297,120 @@ typedef APPEX_48L_BASIC_EPT_VIOLATION_RESULT *PAPPEX_48L_BASIC_EPT_VIOLATION_RES
 #define APPEX_48L_FLAG_CONTROLLED_STOP       0x00000020ULL
 #define APPEX_48L_FLAG_FINAL_PASS            0x00000040ULL
 
+// Fase 4.8M: EPT map-on-demand resume result
+typedef struct _APPEX_48M_EPT_MAP_ON_DEMAND_RESULT {
+    UINT32 Size;
+    UINT32 Version;
+    UINT64 TargetCpu;
+
+    UINT64 VmlaunchExecuted;
+    UINT64 VmlaunchSucceeded;
+    UINT64 ExitCount;
+    UINT64 VmresumeCount;
+    UINT64 FirstExitReason;
+    UINT64 FirstExitReasonBasic;
+    UINT64 FirstExitQualification;
+    UINT64 EptViolationRead;
+    UINT64 EptViolationWrite;
+    UINT64 EptViolationExecute;
+    UINT64 GuestPhysicalAddress;
+    UINT64 GuestLinearAddress;
+    UINT64 GuestLinearAddressValid;
+    UINT64 GuestRipAtViolation;
+    UINT64 EptEntryBefore;
+    UINT64 EptEntryAfter;
+    UINT64 EptMappedOnDemand;
+    UINT64 InveptAttempted;
+    UINT64 InveptSucceeded;
+    UINT64 VmresumeExecuted;
+    UINT64 VmresumeSucceeded;
+    UINT64 SecondExitReason;
+    UINT64 SecondExitReasonBasic;
+    UINT64 FinalGuestRip;
+    UINT64 GuestRaxAfterResume;
+    UINT64 ExpectedLoadedValue;
+    UINT64 LoadedValueMatches;
+    UINT64 VmInstructionErrorAfterLaunch;
+    UINT64 VmInstructionErrorAfterResume;
+    UINT64 VmxoffExecuted;
+    UINT64 VmxoffSucceeded;
+    UINT64 Cr4Original;
+    UINT64 Cr4Restored;
+    UINT64 FailureMask;
+    UINT64 Flags;
+} APPEX_48M_EPT_MAP_ON_DEMAND_RESULT;
+typedef APPEX_48M_EPT_MAP_ON_DEMAND_RESULT *PAPPEX_48M_EPT_MAP_ON_DEMAND_RESULT;
+
+#define APPEX_48M_FAIL_VMLAUNCH              0x00000001ULL
+#define APPEX_48M_FAIL_FIRST_EXIT            0x00000002ULL
+#define APPEX_48M_FAIL_FIRST_NOT_EPT         0x00000004ULL
+#define APPEX_48M_FAIL_EXIT_QUAL             0x00000008ULL
+#define APPEX_48M_FAIL_GPA                   0x00000010ULL
+#define APPEX_48M_FAIL_EPT_MAP               0x00000020ULL
+#define APPEX_48M_FAIL_INVEPT                0x00000040ULL
+#define APPEX_48M_FAIL_VMRESUME              0x00000080ULL
+#define APPEX_48M_FAIL_TOO_MANY_RESUMES      0x00000100ULL
+#define APPEX_48M_FAIL_SECOND_EXIT           0x00000200ULL
+#define APPEX_48M_FAIL_SECOND_NOT_HLT        0x00000400ULL
+#define APPEX_48M_FAIL_RAX_VALUE             0x00000800ULL
+#define APPEX_48M_FAIL_VMXOFF                0x00001000ULL
+#define APPEX_48M_FAIL_CR4                   0x00002000ULL
+#define APPEX_48M_FAIL_EXCEPTION             0x00004000ULL
+
+#define APPEX_48M_FLAG_VMLAUNCH_OK           0x00000001ULL
+#define APPEX_48M_FLAG_EPT_VIOLATION         0x00000002ULL
+#define APPEX_48M_FLAG_GPA_MATCHES           0x00000004ULL
+#define APPEX_48M_FLAG_EPT_MAPPED            0x00000008ULL
+#define APPEX_48M_FLAG_VMRESUME_OK           0x00000010ULL
+#define APPEX_48M_FLAG_HLT_EXIT              0x00000020ULL
+#define APPEX_48M_FLAG_RAX_MATCHES           0x00000040ULL
+#define APPEX_48M_FLAG_FINAL_PASS            0x00000080ULL
+
+// Fase 4.8M-BSOD1: EPT map-on-demand audit no-runtime result
+typedef struct _APPEX_48M_EPT_MAP_ON_DEMAND_AUDIT_RESULT {
+    UINT32 Size;
+    UINT32 Version;
+    UINT64 BackingPageVa;
+    UINT64 BackingPagePa;
+    UINT64 EptPtVa;
+    UINT64 EptEntryBefore;
+    UINT64 EptEntryAfter;
+    UINT64 EptEntryHasReservedBits;
+    UINT64 EptMemoryTypeValid;
+    UINT64 BackingPageIsNonPaged;
+    UINT64 HpaEqualsGpa;
+    UINT64 HpaEqualsVa;
+    UINT64 InveptSupported;
+    UINT64 InveptSingleContextSupported;
+    UINT64 FailureMask;
+    UINT64 Flags;
+} APPEX_48M_EPT_MAP_ON_DEMAND_AUDIT_RESULT;
+typedef APPEX_48M_EPT_MAP_ON_DEMAND_AUDIT_RESULT *PAPPEX_48M_EPT_MAP_ON_DEMAND_AUDIT_RESULT;
+
+#define APPEX_48M_AUDIT_FAIL_BACKING_NULL          0x00000001ULL
+#define APPEX_48M_AUDIT_FAIL_BACKING_PA_ZERO       0x00000002ULL
+#define APPEX_48M_AUDIT_FAIL_EPT_PT_VA_NULL        0x00000004ULL
+#define APPEX_48M_AUDIT_FAIL_EPT_ENTRY_BEFORE      0x00000008ULL
+#define APPEX_48M_AUDIT_FAIL_RESERVED_BITS         0x00000010ULL
+#define APPEX_48M_AUDIT_FAIL_MEMORY_TYPE           0x00000020ULL
+#define APPEX_48M_AUDIT_FAIL_NOT_NONPAGED          0x00000040ULL
+#define APPEX_48M_AUDIT_FAIL_HPA_IS_GPA            0x00000080ULL
+#define APPEX_48M_AUDIT_FAIL_HPA_IS_VA             0x00000100ULL
+#define APPEX_48M_AUDIT_FAIL_INVEPT_NOT_SUPPORTED  0x00000200ULL
+
+#define APPEX_48M_AUDIT_FLAG_BACKING_VA_VALID      0x00000001ULL
+#define APPEX_48M_AUDIT_FLAG_BACKING_HPA_VALID     0x00000002ULL
+#define APPEX_48M_AUDIT_FLAG_EPT_PT_VA_VALID       0x00000004ULL
+#define APPEX_48M_AUDIT_FLAG_EPT_BEFORE_ZERO       0x00000008ULL
+#define APPEX_48M_AUDIT_FLAG_EPT_AFTER_VALID       0x00000010ULL
+#define APPEX_48M_AUDIT_FLAG_NO_RESERVED_BITS      0x00000020ULL
+#define APPEX_48M_AUDIT_FLAG_MEMORY_TYPE_WB        0x00000040ULL
+#define APPEX_48M_AUDIT_FLAG_NONPAGED              0x00000080ULL
+#define APPEX_48M_AUDIT_FLAG_HPA_NOT_GPA           0x00000100ULL
+#define APPEX_48M_AUDIT_FLAG_HPA_NOT_VA            0x00000200ULL
+#define APPEX_48M_AUDIT_FLAG_INVEPT_CAPABLE        0x00000400ULL
+#define APPEX_48M_AUDIT_FLAG_FINAL_PASS            0x80000000ULL
+
 // ASM helpers (implementados em vmx_helpers.asm)
 void AppexAsmReadGdtr(PAPPEX_DTR Dtr);
 void AppexAsmReadIdtr(PAPPEX_DTR Dtr);
@@ -2322,6 +2440,7 @@ void Appex48iBasicWrmsrStub(void); // Fase 4.8I: WRMSR emulation with one VMRESU
 void Appex48jBasicCr3AccessStub(void); // Fase 4.8J: MOV CR3,RAX emulation with one VMRESUME
 void Appex48kBasicCr0Cr4AccessStub(void); // Fase 4.8K: MOV CR4/CR0,RAX emulation with one VMRESUME
 void Appex48lBasicEptViolationHandlerStub(void); // Fase 4.8L: EPT violation handler, zero VMRESUME
+void Appex48mEptMapOnDemandResumeStub(void); // Fase 4.8M: EPT map-on-demand with one VMRESUME
 void AppexGuestCpuidCodeAsm(void);  // Fase 4.5I: guest code in executable driver .text
 UCHAR AppexVmlaunchSafeEnterAsm(void);  // safe ASM VMLAUNCH trampoline
 UCHAR AppexAsmVmxOffStatus(void);
@@ -2556,6 +2675,36 @@ extern volatile UINT64 g_48lVmInstructionErrorAfterResume;
 extern volatile UINT64 g_48lFinalVmclearStatus;
 extern volatile UINT64 g_48lVmxoffStatus;
 extern volatile UINT64 g_48lVmcsPa;
+
+extern volatile UINT64 g_48mExitCount;
+extern volatile UINT64 g_48mVmresumeCount;
+extern volatile UINT64 g_48mFirstExitReason;
+extern volatile UINT64 g_48mFirstExitQualification;
+extern volatile UINT64 g_48mEptViolationRead;
+extern volatile UINT64 g_48mEptViolationWrite;
+extern volatile UINT64 g_48mEptViolationExecute;
+extern volatile UINT64 g_48mGuestPhysicalAddress;
+extern volatile UINT64 g_48mGuestLinearAddress;
+extern volatile UINT64 g_48mGuestLinearAddressValid;
+extern volatile UINT64 g_48mGuestRipAtViolation;
+extern volatile UINT64 g_48mEptEntryBefore;
+extern volatile UINT64 g_48mEptEntryAfter;
+extern volatile UINT64 g_48mEptMappedOnDemand;
+extern volatile UINT64 g_48mInveptAttempted;
+extern volatile UINT64 g_48mInveptSucceeded;
+extern volatile UINT64 g_48mVmresumeStatus;
+extern volatile UINT64 g_48mSecondExitReason;
+extern volatile UINT64 g_48mFinalGuestRip;
+extern volatile UINT64 g_48mGuestRaxAfterResume;
+extern volatile UINT64 g_48mExpectedLoadedValue;
+extern volatile UINT64 g_48mLoadedValueMatches;
+extern volatile UINT64 g_48mVmInstructionErrorAfterResume;
+extern volatile UINT64 g_48mFinalVmclearStatus;
+extern volatile UINT64 g_48mVmxoffStatus;
+extern volatile UINT64 g_48mVmcsPa;
+extern volatile UINT64 g_48mEptPtVa;
+extern volatile UINT64 g_48mNewEptEntry;
+extern volatile UINT64 g_48mEptp;
 
 #ifdef __cplusplus
 }

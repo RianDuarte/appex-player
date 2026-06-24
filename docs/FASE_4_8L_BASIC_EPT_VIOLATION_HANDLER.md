@@ -208,3 +208,7 @@ StartType: DEMAND_START
 ## Status
 
 4.8L PASS.
+
+## Nota: BSOD da Fase 4.8M
+
+A fase seguinte (4.8M) crashou com BSOD 0xD1 em appexhyper.sys devido a bug de ordem de inicializacao de globais (g_48mEptPtVa zerado apos ResetGlobals). Nao relacionado a 4.8L. Ver `FASE_4_8M_BSOD1_EPT_MAP_ON_DEMAND_FORENSICS.md`.

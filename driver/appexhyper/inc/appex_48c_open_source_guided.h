@@ -37,3 +37,9 @@ NTSTATUS Appex48kBasicCr0Cr4AccessEmulation(
 
 NTSTATUS Appex48lBasicEptViolationHandler(
     PAPPEX_48L_BASIC_EPT_VIOLATION_RESULT Result);
+
+NTSTATUS Appex48mBasicEptMapOnDemandResume(
+    PAPPEX_48M_EPT_MAP_ON_DEMAND_RESULT Result);
+
+NTSTATUS Appex48mEptMapOnDemandAuditNoRuntime(
+    PAPPEX_48M_EPT_MAP_ON_DEMAND_AUDIT_RESULT Audit);
