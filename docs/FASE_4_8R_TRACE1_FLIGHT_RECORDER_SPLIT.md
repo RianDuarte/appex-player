@@ -227,6 +227,78 @@ VmxoffAttempted=1 VmxoffSucceeded=1
 - PART2: NAO EXECUTADO
 - PART3: NAO EXECUTADO
 
+## Execucao: 4.8R-TRACE2-PART2-SERIAL-MSR (24/06/2026 ~15:00)
+
+### Etapa 1 — Auditorias no-runtime
+
+| Teste | Resultado |
+|-------|-----------|
+| ioctl_buffer_audit_test.exe | PASS |
+| vmexit_stub_context_audit_no_runtime_test.exe | PASS |
+| open_source_guided_vmcs_audit_no_launch_test.exe | PASS |
+| autoforensics_gate_audit_no_runtime_test.exe | PASS |
+| IOCTL 0x85D split audit | PASS |
+
+### Split Audit 0x85D
+
+```
+Runtime=0 VMXON=0 VMLAUNCH=0 VMRESUME=0
+Gate0x857Blocked=1
+Part1Available=1 Part2Available=1 Part3Available=1
+FlightRecorderEnabled=1 PersistentStateEnabled=1 AutopilotScriptExists=1
+FailureMask=0x0 Flags=0x1F
+```
+
+### Etapa 2 — PART2 0x85B
+
+```
+VmlaunchExecuted=1 VmlaunchSucceeded=1
+ExitCount=5 VmresumeCount=4 MaxVmresumeLimit=4
+SerialBuffer='MS' (len=2)
+RdmsrExitSeen=1 RdmsrIndex=0xC0000080 RdmsrValue=0xD01
+WrmsrExitSeen=1 WrmsrIndex=0xC0000080 WrmsrValue=0xD01
+FinalExitReason=0xC (HLT) basic=12
+FinalGuestRip=0x23
+VmInstructionErrorAfterLaunch=0 VmInstructionErrorAfterResume=0
+VmxoffSucceeded=1
+Cr4Original=0xB50EF8 Cr4Restored=0xB50EF8
+FailureMask=0x0 Flags=0x1F
+```
+
+### Flight Recorder pos-PART2
+
+```
+Size=408
+LastIoctl=0x22216C (CTL_CODE 0x85B)
+LastPhase='4.8R-TRACE1' LastRuntimeName='PART2 Serial MSR'
+LastStep=8 (AFTER_CLEANUP)
+ExitCount=5 LastExitReason=0xC (HLT)
+LastGuestRip=0x23 VmresumeCount=4
+LastFailureMask=0x0 VmInstructionError=0
+SubPhase=29 (AFTER_CLEANUP)
+LastCleanupPath=1
+VmxoffAttempted=1 VmxoffSucceeded=1
+```
+
+### Tabela dos exits
+
+| Exit | Tipo | Acao |
+|------|------|------|
+| 1 | I/O OUT 'M' (0x3F8) | Serial store + VMRESUME |
+| 2 | RDMSR IA32_EFER | Emulacao (ret 0xD01) + VMRESUME |
+| 3 | WRMSR IA32_EFER | Emulacao (store 0xD01) + VMRESUME |
+| 4 | I/O OUT 'S' (0x3F8) | Serial store + VMRESUME |
+| 5 | HLT | Captura final + cleanup |
+
+### Pos-execucao
+
+- Nenhum novo minidump apos a execucao
+- Nenhum novo evento 41/1001/6008
+- APPEXHyper: RUNNING (sem BSOD)
+- 0x857: BLOCKED (nao executado)
+- PART1: NAO EXECUTADO novamente
+- PART3: NAO EXECUTADO
+
 ## Status Final
 
 ```
@@ -244,7 +316,18 @@ PART1 0x85A:               EXECUTADO (24/06/2026 14:58) - PASS
   - VmxoffSucceeded=1
   - Cr4 restored (0xB50EF8)
   - Sem BSOD/freeze
-Audit no-runtime split:    EXECUTADO - PASS (FailureMask=0x0)
+PART2 0x85B:               EXECUTADO (24/06/2026 15:00) - PASS
+  - VmlaunchExecuted=1 VmlaunchSucceeded=1
+  - ExitCount=5 VmresumeCount=4
+  - SerialBuffer='MS'
+  - RdmsrIdx=0xC0000080 RdmsrVal=0xD01
+  - WrmsrIdx=0xC0000080 WrmsrVal=0xD01
+  - FinalExitReason=HLT
+  - FailureMask=0x0
+  - VmxoffSucceeded=1
+  - Cr4 restored (0xB50EF8)
+  - Sem BSOD/freeze
+Audit no-runtime split:    EXECUTADO x2 - PASS (FailureMask=0x0)
 APPEXHyper:                RUNNING
 Commit automatico:         nao realizado
 ```

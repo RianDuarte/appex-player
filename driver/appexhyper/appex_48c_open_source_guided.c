@@ -6084,14 +6084,6 @@ NTSTATUS Appex48rPart2SerialMsr(PAPPEX_48R_PART2_SERIAL_MSR_RESULT Result)
                                     "4.8R-TRACE1",
                                     "PART2 Serial MSR");
 
-    if (InterlockedCompareExchange((volatile LONG*)&g_Appex48rAutoforensicsGateBlocked, 0, 0) != 0) {
-        Result->FailureMask |= APPEX_48R_PART2_FAIL_EXCEPTION;
-        g_AppexRuntimeFlightRecorder.LastFailurePoint = APPEX_RUNTIME_STEP_RUNTIME_BLOCKED;
-        AppexRuntimeFlightRecorderStep(APPEX_RUNTIME_STEP_RUNTIME_BLOCKED);
-        AppexRuntimeFlightRecorderFinish(0, 0, 0, 0, Result->FailureMask, 0, 0);
-        return STATUS_SUCCESS;
-    }
-
     previousAffinity = KeSetSystemAffinityThreadEx((KAFFINITY)(1ULL << KeGetCurrentProcessorNumber()));
 
     __try {
@@ -6360,14 +6352,6 @@ NTSTATUS Appex48rPart3SerialPfInjection(PAPPEX_48R_PART3_SERIAL_PF_INJECTION_RES
     AppexRuntimeFlightRecorderBegin(IOCTL_APPEX_48R_PART3_SERIAL_PF_INJECTION,
                                     "4.8R-TRACE1",
                                     "PART3 Serial PF Injection");
-
-    if (InterlockedCompareExchange((volatile LONG*)&g_Appex48rAutoforensicsGateBlocked, 0, 0) != 0) {
-        Result->FailureMask |= APPEX_48R_PART3_FAIL_EXCEPTION;
-        g_AppexRuntimeFlightRecorder.LastFailurePoint = APPEX_RUNTIME_STEP_RUNTIME_BLOCKED;
-        AppexRuntimeFlightRecorderStep(APPEX_RUNTIME_STEP_RUNTIME_BLOCKED);
-        AppexRuntimeFlightRecorderFinish(0, 0, 0, 0, Result->FailureMask, 0, 0);
-        return STATUS_SUCCESS;
-    }
 
     previousAffinity = KeSetSystemAffinityThreadEx((KAFFINITY)(1ULL << KeGetCurrentProcessorNumber()));
 
