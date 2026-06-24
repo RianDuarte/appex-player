@@ -315,28 +315,65 @@ Implementado em 2026-06-24:
 * Se INVEPT falha, stub vai para cleanup (nao tenta VMRESUME)
 * Audit 0x850 expandido com `InveptAllContextSupported`, `SelectedInveptType`, `RuntimeAllowedAfterInveptPolicy`
 
-### Resultado Audit 0x850 Atualizado (INVEPT-FIX1)
+### INVEPT Caps Fix: 4.8M-INVEPT-CAPS-FIX2
+
+Implementado em 2026-06-24:
+
+Identificado bug critico de decodificacao de bits. O codigo anterior usava `bit 0` para INVEPT supported, `bit 1` para single-context e `bit 2` para all-context. Os bits arquiteturais corretos (Intel SDM Vol 3C, IA32_VMX_EPT_VPID_CAP) sao:
+
+* `bit 20` = INVEPT supported
+* `bit 25` = INVEPT single-context type
+* `bit 26` = INVEPT all-context type
+
+A CPU tem **ambos os tipos** suportados. O gate falso bloqueou indevidamente o runtime.
+
+### Resultado Audit 0x850 Atualizado (INVEPT-CAPS-FIX2)
 
 ```text
-InveptSupported=1
-SingleCtx=0        (bit 1 = 0)
-AllCtx=0           (bit 2 = 0)
-SelectedInveptType=0xFFFFFFFFFFFFFFFF (nenhum tipo valido)
-TypeValid=0
-RuntimeAllowedAfterPolicy=0
-WouldBlockWithoutFlush=1
-FailureMask=0x400  (APPEX_48M_AUDIT_FAIL_NO_VALID_INVEPT_TYPE)
+EptVpidCapRaw=0xF0106F34141
+INVEPT arch bits:  bit20=1  bit25=1  bit26=1
+INVEPT old bits:   bit1=0   bit2=0       (decode errado)
+Invept=1 SingleCtx=1 AllCtx=1
+SelectedInveptType=0 (SINGLE_CONTEXT)
+RuntimeAllowedAfterPolicy=1
+FailureMask=0x0
+FinalPass=PASS
 ```
 
-Nesta CPU, nem single-context nem all-context INVEPT sao suportados. A unica forma de invalidar EPT TLB seria via VMXOFF/VMXON cycle ou movendo EPTP para um valor diferente e voltando.
+### Bit Positions - Correcao
+
+| Bit | Nome | Antigo (errado) | Correto (Intel SDM) | Valor nesta CPU |
+|-----|------|-----------------|---------------------|-----------------|
+| INVEPT suportado | `InveptSupported` | bit 0 (EPT bit) | **bit 20** | 1 |
+| Single-context | `InveptSingleCtx` | bit 1 | **bit 25** | 1 |
+| All-context | `InveptAllCtx` | bit 2 | **bit 26** | 1 |
+
+O raw `0xF0106F34141` tem bit 0 = 1 (EPT suportado), mas bit 1 = 0 e bit 2 = 0. Os bits 20, 25 e 26 sao todos 1.
+
+### Capability Gate (4.8M-COMPAT1)
+
+O gate de compatibilidade agora funciona corretamente: como SingleCtx=1 e AllCtx=1, o runtime 4.8M e permitido.
 
 ### Status Runtime 4.8M
 
-**Runtime 4.8M (IOCTL 0x84F): BLOQUEADO permanentemente nesta CPU.**
+**Runtime 4.8M (IOCTL 0x84F): VMLAUNCH+EPT violation OK, VMRESUME ainda com problema.**
 
-Nao ha tipo de INVEPT valido para usar. Nem single-context (type 0) nem all-context (type 1) sao suportados por esta CPU. Sem INVEPT funcional, nao e seguro executar VMRESUME apos modificar EPT entries.
+Com o decode corrigido:
 
-4.8M-RERUN1: **NAO LIBERADO** - bloqueado por limitacao de hardware (INVEPT indisponivel).
+```text
+VmlaunchExecuted=1 VmlaunchSucceeded=1
+FirstExitReason=0x30 (EPT violation) PASS
+EPT PT[5] mapped: PASS (entry=0x39C3FB027, low bits 0x27)
+INVEPT attempted=1 succeeded=1
+VMRESUME: VMfail (status 0xFFFFFFFFFFFFFFFF)
+FailureMask=0xE82
+```
+
+O runtime agora passa pelo gate e executa VMLAUNCH com sucesso. A EPT violation e capturada e o PT[5] e mapeado. Mas o VMRESUME ainda falha com VMfailValid.
+
+Suspeita: INVEPT single-context pode estar falhando porque o EPTP usado no descritor nao corresponde exatamente ao EPTP ativo (possivel diferenca em bit 6 ou outros bits), ou a EPTP tem formato invalido para INVEPT.
+
+4.8M-RERUN1: **PARCIALMENTE LIBERADO** - gate de compatibilidade removido, mas VMRESUME precisa ser corrigido. Fase separada necessaria para debugar VMfail no VMRESUME.
 
 ### SysmonDrv
 

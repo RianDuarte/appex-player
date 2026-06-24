@@ -284,6 +284,20 @@ EXTERN g_48mEptPtVa:QWORD
 EXTERN g_48mNewEptEntry:QWORD
 EXTERN g_48mEptp:QWORD
 EXTERN g_48mInveptType:QWORD
+EXTERN g_48mInveptVmfailValid:QWORD
+EXTERN g_48mInveptVmfailInvalid:QWORD
+EXTERN g_48mVmresumeAttempted:QWORD
+EXTERN g_48mVmresumeVmfailValid:QWORD
+EXTERN g_48mVmresumeVmfailInvalid:QWORD
+EXTERN g_48mGuestRipBeforeResume:QWORD
+EXTERN g_48mGuestRspBeforeResume:QWORD
+EXTERN g_48mGuestCr0BeforeResume:QWORD
+EXTERN g_48mGuestCr3BeforeResume:QWORD
+EXTERN g_48mGuestCr4BeforeResume:QWORD
+EXTERN g_48mGuestRflagsBeforeResume:QWORD
+EXTERN g_48mGuestInterruptibilityBeforeResume:QWORD
+EXTERN g_48mGuestActivityStateBeforeResume:QWORD
+EXTERN g_48mEptPointerBeforeResume:QWORD
 
 .CODE
 
@@ -2876,7 +2890,9 @@ Appex48mFirstExit:
     mov QWORD PTR [g_48mEptEntryAfter], rax
 
     ; INVEPT - type from g_48mInveptType (set by C code based on CPU caps).
+    ; Per Intel SDM: write EPT entry -> MFENCE -> INVEPT -> VMRESUME
     mov QWORD PTR [g_48mInveptAttempted], 1
+    mfence
     sub rsp, 16
     mov rax, QWORD PTR [g_48mEptp]
     mov QWORD PTR [rsp], rax          ; descriptor.epTP
@@ -2891,10 +2907,48 @@ Appex48mFirstExit:
     or al, dl
     movzx eax, al
     mov QWORD PTR [g_48mInveptSucceeded], rax
+    ; Track VMfail type for INVEPT.
+    xor rcx, rcx
+    cmp QWORD PTR [g_48mInveptSucceeded], 1
+    sete cl
+    mov QWORD PTR [g_48mInveptVmfailValid], rcx
+    xor rcx, rcx
+    cmp QWORD PTR [g_48mInveptSucceeded], 2
+    sete cl
+    mov QWORD PTR [g_48mInveptVmfailInvalid], rcx
     add rsp, 16
     ; If INVEPT failed (nonzero status), skip VMRESUME -> go to cleanup.
     cmp QWORD PTR [g_48mInveptSucceeded], 0
     jne Appex48mCleanup
+
+    ; Capture VMCS state before VMRESUME for telemetry.
+    mov rcx, 0681Eh
+    vmread rax, rcx
+    mov QWORD PTR [g_48mGuestRipBeforeResume], rax
+    mov rcx, 0681Ch
+    vmread rax, rcx
+    mov QWORD PTR [g_48mGuestRspBeforeResume], rax
+    mov rcx, 06800h
+    vmread rax, rcx
+    mov QWORD PTR [g_48mGuestCr0BeforeResume], rax
+    mov rcx, 06802h
+    vmread rax, rcx
+    mov QWORD PTR [g_48mGuestCr3BeforeResume], rax
+    mov rcx, 06804h
+    vmread rax, rcx
+    mov QWORD PTR [g_48mGuestCr4BeforeResume], rax
+    mov rcx, 06820h
+    vmread rax, rcx
+    mov QWORD PTR [g_48mGuestRflagsBeforeResume], rax
+    mov rcx, 04824h
+    vmread rax, rcx
+    mov QWORD PTR [g_48mGuestInterruptibilityBeforeResume], rax
+    mov rcx, 04826h
+    vmread rax, rcx
+    mov QWORD PTR [g_48mGuestActivityStateBeforeResume], rax
+    mov rcx, 0201Ah
+    vmread rax, rcx
+    mov QWORD PTR [g_48mEptPointerBeforeResume], rax
 
     ; Restore guest RSP and RFLAGS.
     mov rcx, 0681Ch
@@ -2910,6 +2964,8 @@ Appex48mFirstExit:
     jae Appex48mCleanup
     inc rax
     mov QWORD PTR [g_48mVmresumeCount], rax
+
+    mov QWORD PTR [g_48mVmresumeAttempted], 1
 
     ; Restore all guest GPRs.
     mov rax, QWORD PTR [g_48fGuestContext + 000h]
@@ -2938,6 +2994,15 @@ Appex48mFirstExit:
     or al, dl
     movzx eax, al
     mov QWORD PTR [g_48mVmresumeStatus], rax
+    ; Track VMfail type for VMRESUME.
+    xor rcx, rcx
+    cmp QWORD PTR [g_48mVmresumeStatus], 1
+    sete cl
+    mov QWORD PTR [g_48mVmresumeVmfailValid], rcx
+    xor rcx, rcx
+    cmp QWORD PTR [g_48mVmresumeStatus], 2
+    sete cl
+    mov QWORD PTR [g_48mVmresumeVmfailInvalid], rcx
     mov rcx, 04400h
     vmread rax, rcx
     mov QWORD PTR [g_48mVmInstructionErrorAfterResume], rax

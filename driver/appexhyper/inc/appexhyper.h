@@ -2336,6 +2336,32 @@ typedef struct _APPEX_48M_EPT_MAP_ON_DEMAND_RESULT {
     UINT64 VmxoffSucceeded;
     UINT64 Cr4Original;
     UINT64 Cr4Restored;
+    UINT64 BlockedByInveptPolicy;
+    UINT64 RuntimeAllowedAfterInveptPolicy;
+    UINT64 InveptSupported;
+    UINT64 InveptSingleContextSupported;
+    UINT64 InveptAllContextSupported;
+    UINT64 SelectedInveptType;
+    UINT64 WouldRequireInvept;
+    UINT64 VmlaunchSkippedDueToInvept;
+    UINT64 VmresumeAttempted;
+    UINT64 VmresumeVmfailValid;
+    UINT64 VmresumeVmfailInvalid;
+    UINT64 VmInstructionErrorRawAfterResume;
+    UINT64 GuestRipBeforeResume;
+    UINT64 GuestRspBeforeResume;
+    UINT64 GuestCr0BeforeResume;
+    UINT64 GuestCr3BeforeResume;
+    UINT64 GuestCr4BeforeResume;
+    UINT64 GuestRflagsBeforeResume;
+    UINT64 GuestInterruptibilityBeforeResume;
+    UINT64 GuestActivityStateBeforeResume;
+    UINT64 EptPointerBeforeResume;
+    UINT64 EptPointerReadbackBeforeResume;
+    UINT64 InveptTypeUsed;
+    UINT64 InveptVmfailValid;
+    UINT64 InveptVmfailInvalid;
+    UINT64 FailurePoint;
     UINT64 FailureMask;
     UINT64 Flags;
 } APPEX_48M_EPT_MAP_ON_DEMAND_RESULT;
@@ -2356,6 +2382,7 @@ typedef APPEX_48M_EPT_MAP_ON_DEMAND_RESULT *PAPPEX_48M_EPT_MAP_ON_DEMAND_RESULT;
 #define APPEX_48M_FAIL_VMXOFF                0x00001000ULL
 #define APPEX_48M_FAIL_CR4                   0x00002000ULL
 #define APPEX_48M_FAIL_EXCEPTION             0x00004000ULL
+#define APPEX_48M_FAIL_INVEPT_UNAVAILABLE    0x00008000ULL
 
 #define APPEX_48M_FLAG_VMLAUNCH_OK           0x00000001ULL
 #define APPEX_48M_FLAG_EPT_VIOLATION         0x00000002ULL
@@ -2380,9 +2407,13 @@ typedef struct _APPEX_48M_EPT_MAP_ON_DEMAND_AUDIT_RESULT {
     UINT64 BackingPageIsNonPaged;
     UINT64 HpaEqualsGpa;
     UINT64 HpaEqualsVa;
-    UINT64 InveptSupported;
-    UINT64 InveptSingleContextSupported;
-    UINT64 InveptAllContextSupported;
+    UINT64 EptVpidCapRaw;
+    UINT64 DecodeUsesArchitecturalBitPositions;
+    UINT64 InveptBit20;
+    UINT64 InveptSingleContextBit25;
+    UINT64 InveptAllContextBit26;
+    UINT64 OldSingleCtxBit1;
+    UINT64 OldAllCtxBit2;
     UINT64 SelectedInveptType;
     UINT64 SelectedInveptTypeValid;
     UINT64 RuntimeAllowedAfterInveptPolicy;
@@ -2718,6 +2749,20 @@ extern volatile UINT64 g_48mEptPtVa;
 extern volatile UINT64 g_48mNewEptEntry;
 extern volatile UINT64 g_48mEptp;
 extern volatile UINT64 g_48mInveptType;
+extern volatile UINT64 g_48mInveptVmfailValid;
+extern volatile UINT64 g_48mInveptVmfailInvalid;
+extern volatile UINT64 g_48mVmresumeAttempted;
+extern volatile UINT64 g_48mVmresumeVmfailValid;
+extern volatile UINT64 g_48mVmresumeVmfailInvalid;
+extern volatile UINT64 g_48mGuestRipBeforeResume;
+extern volatile UINT64 g_48mGuestRspBeforeResume;
+extern volatile UINT64 g_48mGuestCr0BeforeResume;
+extern volatile UINT64 g_48mGuestCr3BeforeResume;
+extern volatile UINT64 g_48mGuestCr4BeforeResume;
+extern volatile UINT64 g_48mGuestRflagsBeforeResume;
+extern volatile UINT64 g_48mGuestInterruptibilityBeforeResume;
+extern volatile UINT64 g_48mGuestActivityStateBeforeResume;
+extern volatile UINT64 g_48mEptPointerBeforeResume;
 
 #ifdef __cplusplus
 }

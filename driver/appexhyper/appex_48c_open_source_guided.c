@@ -359,6 +359,20 @@ volatile UINT64 g_48mEptPtVa = 0;
 volatile UINT64 g_48mNewEptEntry = 0;
 volatile UINT64 g_48mEptp = 0;
 volatile UINT64 g_48mInveptType = 0;
+volatile UINT64 g_48mInveptVmfailValid = 0;
+volatile UINT64 g_48mInveptVmfailInvalid = 0;
+volatile UINT64 g_48mVmresumeAttempted = 0;
+volatile UINT64 g_48mVmresumeVmfailValid = 0;
+volatile UINT64 g_48mVmresumeVmfailInvalid = 0;
+volatile UINT64 g_48mGuestRipBeforeResume = 0;
+volatile UINT64 g_48mGuestRspBeforeResume = 0;
+volatile UINT64 g_48mGuestCr0BeforeResume = 0;
+volatile UINT64 g_48mGuestCr3BeforeResume = 0;
+volatile UINT64 g_48mGuestCr4BeforeResume = 0;
+volatile UINT64 g_48mGuestRflagsBeforeResume = 0;
+volatile UINT64 g_48mGuestInterruptibilityBeforeResume = 0;
+volatile UINT64 g_48mGuestActivityStateBeforeResume = 0;
+volatile UINT64 g_48mEptPointerBeforeResume = 0;
 
 typedef struct _APPEX_48C_PAGES {
     PVOID Vmxon;
@@ -3442,6 +3456,20 @@ static VOID Appex48mResetGlobals(UINT64 VmcsPa)
     g_48mNewEptEntry = 0;
     g_48mEptp = 0;
     g_48mInveptType = 0;
+    g_48mInveptVmfailValid = 0;
+    g_48mInveptVmfailInvalid = 0;
+    g_48mVmresumeAttempted = 0;
+    g_48mVmresumeVmfailValid = 0;
+    g_48mVmresumeVmfailInvalid = 0;
+    g_48mGuestRipBeforeResume = 0;
+    g_48mGuestRspBeforeResume = 0;
+    g_48mGuestCr0BeforeResume = 0;
+    g_48mGuestCr3BeforeResume = 0;
+    g_48mGuestCr4BeforeResume = 0;
+    g_48mGuestRflagsBeforeResume = 0;
+    g_48mGuestInterruptibilityBeforeResume = 0;
+    g_48mGuestActivityStateBeforeResume = 0;
+    g_48mEptPointerBeforeResume = 0;
     RtlZeroMemory((PVOID)&g_48fGuestContext, sizeof(g_48fGuestContext));
 }
 
@@ -3467,6 +3495,35 @@ NTSTATUS Appex48mBasicEptMapOnDemandResume(PAPPEX_48M_EPT_MAP_ON_DEMAND_RESULT R
     Result->Version = 1;
     Result->TargetCpu = KeGetCurrentProcessorNumber();
     previousAffinity = KeSetSystemAffinityThreadEx((KAFFINITY)(1ULL << KeGetCurrentProcessorNumber()));
+
+    {
+        UINT64 eptCap = Appex48cReadMsr(IA32_VMX_EPT_VPID_CAP);
+        // Architectural bits per Intel SDM Vol 3C:
+        // bit 20 = INVEPT supported, bit 25 = single-ctx, bit 26 = all-ctx
+        Result->InveptSupported = (eptCap >> 20) & 1ULL;
+        Result->InveptSingleContextSupported = (eptCap >> 25) & 1ULL;
+        Result->InveptAllContextSupported = (eptCap >> 26) & 1ULL;
+        Result->WouldRequireInvept = 1;
+        // Prefer all-context INVEPT (no EPTP match required)
+        if (Result->InveptAllContextSupported)
+            Result->SelectedInveptType = APPEX_INVEPT_ALL_CONTEXT;
+        else if (Result->InveptSingleContextSupported)
+            Result->SelectedInveptType = APPEX_INVEPT_SINGLE_CONTEXT;
+        else
+            Result->SelectedInveptType = 0xFFFFFFFFFFFFFFFFULL;
+        if (Result->InveptSingleContextSupported || Result->InveptAllContextSupported)
+            Result->RuntimeAllowedAfterInveptPolicy = 1;
+        else
+            Result->RuntimeAllowedAfterInveptPolicy = 0;
+        if (!Result->RuntimeAllowedAfterInveptPolicy)
+        {
+            Result->BlockedByInveptPolicy = 1;
+            Result->VmlaunchSkippedDueToInvept = 1;
+            Result->FailureMask |= APPEX_48M_FAIL_INVEPT_UNAVAILABLE;
+            KeRevertToUserAffinityThreadEx(previousAffinity);
+            return STATUS_SUCCESS;
+        }
+    }
 
     __try {
         if (!Appex48cAllocatePages(&pages)) {
@@ -3567,15 +3624,18 @@ NTSTATUS Appex48mBasicEptMapOnDemandResume(PAPPEX_48M_EPT_MAP_ON_DEMAND_RESULT R
 
         g_48mEptPtVa = (UINT64)Appex48cAligned(pages.EptPt);
         g_48mNewEptEntry = newEptEntry;
-        g_48mEptp = base.EptpReadback & ~(1ULL << 6);
+        // Read back EPTP after VMWRITE to ensure INVEPT descriptor matches VMCS.
+        Appex48cVmread(VMCS_CTRL_EPT_POINTER, &g_48mEptp, &base, APPEX_48C_FAIL_VMREAD_VALIDATE);
         g_48mExpectedLoadedValue = expectedValue;
 
         {
             UINT64 eptCap = Appex48cReadMsr(IA32_VMX_EPT_VPID_CAP);
-            if (eptCap & (1ULL << 1))
-                g_48mInveptType = APPEX_INVEPT_SINGLE_CONTEXT;
-            else if (eptCap & (1ULL << 2))
+            // Architectural bits: bit20=INVEPT, bit25=single-ctx, bit26=all-ctx
+            // Prefer all-context (type 1) because it doesn't require EPTP match.
+            if (eptCap & (1ULL << 26))
                 g_48mInveptType = APPEX_INVEPT_ALL_CONTEXT;
+            else if (eptCap & (1ULL << 25))
+                g_48mInveptType = APPEX_INVEPT_SINGLE_CONTEXT;
             else
                 g_48mInveptType = 0xFFFFFFFFFFFFFFFFULL;
         }
@@ -3619,8 +3679,32 @@ NTSTATUS Appex48mBasicEptMapOnDemandResume(PAPPEX_48M_EPT_MAP_ON_DEMAND_RESULT R
         Result->ExpectedLoadedValue = g_48mExpectedLoadedValue;
         Result->LoadedValueMatches = g_48mLoadedValueMatches;
         Result->VmInstructionErrorAfterResume = g_48mVmInstructionErrorAfterResume;
+        Result->VmInstructionErrorRawAfterResume = g_48mVmInstructionErrorAfterResume;
         Result->VmxoffExecuted = 1;
         Result->VmxoffSucceeded = (g_48mVmxoffStatus == 0) ? 1ULL : 0ULL;
+
+        Result->VmresumeAttempted = g_48mVmresumeAttempted;
+        Result->VmresumeVmfailValid = g_48mVmresumeVmfailValid;
+        Result->VmresumeVmfailInvalid = g_48mVmresumeVmfailInvalid;
+        Result->GuestRipBeforeResume = g_48mGuestRipBeforeResume;
+        Result->GuestRspBeforeResume = g_48mGuestRspBeforeResume;
+        Result->GuestCr0BeforeResume = g_48mGuestCr0BeforeResume;
+        Result->GuestCr3BeforeResume = g_48mGuestCr3BeforeResume;
+        Result->GuestCr4BeforeResume = g_48mGuestCr4BeforeResume;
+        Result->GuestRflagsBeforeResume = g_48mGuestRflagsBeforeResume;
+        Result->GuestInterruptibilityBeforeResume = g_48mGuestInterruptibilityBeforeResume;
+        Result->GuestActivityStateBeforeResume = g_48mGuestActivityStateBeforeResume;
+        Result->EptPointerBeforeResume = g_48mEptPointerBeforeResume;
+        Result->EptPointerReadbackBeforeResume = g_48mEptp;
+        Result->InveptTypeUsed = g_48mInveptType;
+        Result->InveptVmfailValid = g_48mInveptVmfailValid;
+        Result->InveptVmfailInvalid = g_48mInveptVmfailInvalid;
+        if (!g_48mVmresumeAttempted && g_48mInveptSucceeded != 0)
+            Result->FailurePoint = 1;
+        else if (g_48mVmresumeAttempted && g_48mVmresumeStatus != 0)
+            Result->FailurePoint = 2;
+        else if (g_48mVmresumeAttempted && g_48mVmresumeStatus == 0)
+            Result->FailurePoint = 0;
 
         if (Result->ExitCount != 2) Result->FailureMask |= APPEX_48M_FAIL_FIRST_EXIT | APPEX_48M_FAIL_SECOND_EXIT;
         if (Result->FirstExitReasonBasic != 48) Result->FailureMask |= APPEX_48M_FAIL_FIRST_NOT_EPT;
@@ -3719,9 +3803,13 @@ NTSTATUS Appex48mEptMapOnDemandAuditNoRuntime(
     Audit->BackingPageIsNonPaged = 0;
     Audit->HpaEqualsGpa = 0;
     Audit->HpaEqualsVa = 0;
-    Audit->InveptSupported = 0;
-    Audit->InveptSingleContextSupported = 0;
-    Audit->InveptAllContextSupported = 0;
+    Audit->EptVpidCapRaw = 0;
+    Audit->DecodeUsesArchitecturalBitPositions = 0;
+    Audit->InveptBit20 = 0;
+    Audit->InveptSingleContextBit25 = 0;
+    Audit->InveptAllContextBit26 = 0;
+    Audit->OldSingleCtxBit1 = 0;
+    Audit->OldAllCtxBit2 = 0;
     Audit->SelectedInveptType = 0xFFFFFFFFFFFFFFFFULL;
     Audit->SelectedInveptTypeValid = 0;
     Audit->RuntimeAllowedAfterInveptPolicy = 0;
@@ -3779,11 +3867,19 @@ NTSTATUS Appex48mEptMapOnDemandAuditNoRuntime(
     }
 
     eptCapMsr = Appex48cReadMsr(IA32_VMX_EPT_VPID_CAP);
-    Audit->InveptSupported = (eptCapMsr & (1ULL << 0)) ? 1ULL : 0ULL;
-    Audit->InveptSingleContextSupported = (eptCapMsr & (1ULL << 1)) ? 1ULL : 0ULL;
-    Audit->InveptAllContextSupported = (eptCapMsr & (1ULL << 2)) ? 1ULL : 0ULL;
+    Audit->EptVpidCapRaw = eptCapMsr;
+    Audit->DecodeUsesArchitecturalBitPositions = 1;
+    // Architectural bits per Intel SDM Vol 3C:
+    // bit 20 = INVEPT supported
+    // bit 25 = INVEPT single-context type
+    // bit 26 = INVEPT all-context type
+    Audit->InveptBit20 = (eptCapMsr >> 20) & 1ULL;
+    Audit->InveptSingleContextBit25 = (eptCapMsr >> 25) & 1ULL;
+    Audit->InveptAllContextBit26 = (eptCapMsr >> 26) & 1ULL;
+    Audit->OldSingleCtxBit1 = (eptCapMsr >> 1) & 1ULL;
+    Audit->OldAllCtxBit2 = (eptCapMsr >> 2) & 1ULL;
 
-    if (!Audit->InveptSupported)
+    if (!Audit->InveptBit20)
     {
         Audit->FailureMask |= APPEX_48M_AUDIT_FAIL_INVEPT_NOT_SUPPORTED;
         Audit->WouldBlockRuntimeWithoutFlush = 1;
@@ -3792,17 +3888,18 @@ NTSTATUS Appex48mEptMapOnDemandAuditNoRuntime(
     {
         Audit->Flags |= APPEX_48M_AUDIT_FLAG_INVEPT_CAPABLE;
 
-        if (Audit->InveptSingleContextSupported)
+        // Prefer all-context INVEPT (no EPTP match required)
+        if (Audit->InveptAllContextBit26)
         {
-            Audit->SelectedInveptType = APPEX_INVEPT_SINGLE_CONTEXT;
+            Audit->SelectedInveptType = APPEX_INVEPT_ALL_CONTEXT;
             Audit->SelectedInveptTypeValid = 1;
             Audit->RuntimeAllowedAfterInveptPolicy = 1;
             Audit->Flags |= APPEX_48M_AUDIT_FLAG_INVEPT_TYPE_SELECTED;
             Audit->Flags |= APPEX_48M_AUDIT_FLAG_RUNTIME_ALLOWED;
         }
-        else if (Audit->InveptAllContextSupported)
+        else if (Audit->InveptSingleContextBit25)
         {
-            Audit->SelectedInveptType = APPEX_INVEPT_ALL_CONTEXT;
+            Audit->SelectedInveptType = APPEX_INVEPT_SINGLE_CONTEXT;
             Audit->SelectedInveptTypeValid = 1;
             Audit->RuntimeAllowedAfterInveptPolicy = 1;
             Audit->Flags |= APPEX_48M_AUDIT_FLAG_INVEPT_TYPE_SELECTED;

@@ -58,7 +58,12 @@ int main() {
     std::printf("  EptMemoryTypeValid=%llu\n", r.EptMemoryTypeValid);
     std::printf("  BackingPageIsNonPaged=%llu\n", r.BackingPageIsNonPaged);
     std::printf("  HpaEqualsGpa=%llu HpaEqualsVa=%llu\n", r.HpaEqualsGpa, r.HpaEqualsVa);
-    std::printf("  InveptSupported=%llu SingleCtx=%llu AllCtx=%llu\n", r.InveptSupported, r.InveptSingleContextSupported, r.InveptAllContextSupported);
+    std::printf("  EptVpidCapRaw=0x%llX\n", r.EptVpidCapRaw);
+    std::printf("  DecodeUsesArchitecturalBits=%llu\n", r.DecodeUsesArchitecturalBitPositions);
+    std::printf("  INVEPT arch bits: bit20=%llu bit25=%llu bit26=%llu\n",
+                r.InveptBit20, r.InveptSingleContextBit25, r.InveptAllContextBit26);
+    std::printf("  INVEPT old bits: bit1=%llu bit2=%llu\n", r.OldSingleCtxBit1, r.OldAllCtxBit2);
+    std::printf("  Invept=%llu SingleCtx=%llu AllCtx=%llu\n", r.InveptBit20, r.InveptSingleContextBit25, r.InveptAllContextBit26);
     std::printf("  SelectedInveptType=%llu TypeValid=%llu\n", r.SelectedInveptType, r.SelectedInveptTypeValid);
     std::printf("  RuntimeAllowedAfterPolicy=%llu WouldBlockWithoutFlush=%llu\n", r.RuntimeAllowedAfterInveptPolicy, r.WouldBlockRuntimeWithoutFlush);
     std::printf("  FailureMask=0x%llX Flags=0x%llX\n\n", r.FailureMask, r.Flags);

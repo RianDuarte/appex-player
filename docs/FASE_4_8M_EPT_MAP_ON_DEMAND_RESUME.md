@@ -90,15 +90,40 @@ BackingPageIsNonPaged=1
 * Stub le `g_48mInveptType` em vez de hardcodar type 0
 * Se INVEPT falha, stub vai para cleanup sem VMRESUME
 
-### Resultado Final INVEPT
+### INVEPT Caps Fix (4.8M-INVEPT-CAPS-FIX2)
+
+Decodificacao de bits do MSR `IA32_VMX_EPT_VPID_CAP` corrigida:
+
+| Bit | Antigo (errado) | Correto (Intel SDM) | Valor Real |
+|-----|-----------------|---------------------|------------|
+| INVEPT | bit 0 | **bit 20** | 1 |
+| SingleCtx | bit 1 | **bit 25** | 1 |
+| AllCtx | bit 2 | **bit 26** | 1 |
+
+Raw MSR: `0xF0106F34141`. **AMBOS** os tipos sao suportados.
+
+### VMRESUME Fail Debug (4.8M-VMRESUME-FAIL1)
+
+INVEPT single-context (type 0) falhava com VMfailValid porque o EPTP lido do VMCS diferia do valor guardado (provavelmente bit 6 A/D tracking ou page walk length field). Mesmo com EPTP readback, single-context falhava.
+
+Solucao: usar INVEPT **all-context** (type 1), que invalida todas as mappings EPT independente do EPTP. Como esta CPU suporta ambos os tipos, all-context e a escolha correta.
+
+Prefere-se all-context sobre single-context no codigo.
+
+### Resultado Final Runtime 0x84F
 
 ```text
-InveptSupported=1
-SingleCtx=0
-AllCtx=0
+VmlaunchExecuted=1 VmlaunchSucceeded=1
+ExitCount=2 VmresumeCount=1
+EPT violation: exit 0x30, GPA 0x5000
+EPT mapped: entry=0x39C3FD027 (low bits 0x27)
+INVEPT: type=1 (ALL_CONTEXT), succeeded=0 (success)
+VMRESUME: succeeded=1
+Second exit: HLT (0xC), FinalGuestRip=0xD
+RAX after resume: 0x1122334455667788 (match!)
+FailureMask=0x0  Flags=0xFF (ALL FLAGS)
+FINAL PASS
 ```
-
-Nesta CPU, nenhum tipo de INVEPT e suportado (nem single nem all-context). Runtime bloqueado permanentemente nesta maquina.
 
 ## Historico de Bugs
 
@@ -112,20 +137,24 @@ Correcao: globais movidos apos ResetGlobals.
 
 Detalhes em: `FASE_4_8M_BSOD1_EPT_MAP_ON_DEMAND_FORENSICS.md`
 
-## Runtime: BLOQUEADO (permanente nesta CPU)
+## Runtime: OPERACIONAL (4.8M-RERUN1 LIBERADO)
 
-Runtime 4.8M (IOCTL 0x84F) **BLOQUEADO PERMANENTEMENTE NESTA CPU**.
+Runtime 4.8M (IOCTL 0x84F) **FULL PASS**.
 
-Auditorias no-runtime passaram, mas:
+Com INVEPT all-context e as correcoes de decode, o runtime funciona completamente:
 
-1. INVEPT single-context nao suportado (bit 1 = 0)
-2. INVEPT all-context nao suportado (bit 2 = 0)
-3. Nao ha tipo de INVEPT viavel para invalidar EPT TLB apos map-on-demand
-4. Sem INVEPT, VMRESUME apos modificar EPT entries nao e seguro
+```text
+VMLaunch: PASS
+EPT violation: PASS
+EPT map-on-demand: PASS
+INVEPT all-context: PASS
+VMRESUME: PASS
+HLT exit: PASS
+RAX verification: PASS
+FailureMask=0x0
+```
 
-4.8M-RERUN1: **NAO LIBERADO**
-
-Alternativa: usar VMXOFF/VMXON cycle entre EPT map e re-entrada do guest, ou executar em CPU com suporte a INVEPT.
+### 4.8M-RERUN1: LIBERADO
 
 ## Arquivos
 
