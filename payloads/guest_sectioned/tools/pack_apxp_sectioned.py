@@ -25,7 +25,9 @@ def main():
     parser = argparse.ArgumentParser(description="Pack sectioned binaries into APXP v3")
     parser.add_argument('--text', required=True, help='.text section binary')
     parser.add_argument('--handler', required=True, help='.handler section binary')
+    parser.add_argument('--handler-gpa', type=lambda x: int(x, 16), default=0x0100, help='Handler GPA (default: 0x0100)')
     parser.add_argument('--data', help='.data section binary (optional)')
+    parser.add_argument('--data-gpa', type=lambda x: int(x, 16), default=0x0200, help='Data GPA (default: 0x0200)')
     parser.add_argument('-o', '--output', required=True, help='Output .apxv file')
     parser.add_argument('--entry-gpa', type=lambda x: int(x, 16), default=0x0000)
     parser.add_argument('--stack-gpa', type=lambda x: int(x, 16), default=0x6000)
@@ -47,12 +49,14 @@ def main():
 
     handler_data = open(args.handler, 'rb').read()
     sections_data.append(handler_data)
-    sections_info.append(('HAND', 0x0100, handler_data))
+    sections_info.append(('HAND', args.handler_gpa, handler_data))
+    if args.handler_gpa != 0x0100:
+        print(f"[pack_apxp_sectioned] Handler GPA: 0x{args.handler_gpa:04X}")
 
     if args.data:
         data_data = open(args.data, 'rb').read()
         sections_data.append(data_data)
-        sections_info.append(('DATA', 0x0200, data_data))
+        sections_info.append(('DATA', args.data_gpa, data_data))
 
     section_count = len(sections_info)
     section_table_offset = APPEX_48V_HEADER_SIZE + sum(len(d) for d in sections_data)
@@ -68,10 +72,10 @@ def main():
             gpa = 0x0000
         elif name_str == 'HAND':
             flags = 1
-            gpa = 0x0100
+            # GPA already set from sections_info (--handler-gpa)
         elif name_str == 'DATA':
             flags = 6  # READ|WRITE
-            gpa = 0x0200
+            gpa = args.data_gpa
         cksum = compute_checksum32(data)
         sec_entries += build_section(SECTION_NAMES[name_str], flags, gpa, file_off, len(data), cksum)
         file_off += len(data)
