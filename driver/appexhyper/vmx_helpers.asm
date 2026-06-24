@@ -372,6 +372,32 @@ EXTERN g_48pFinalVmclearStatus:QWORD
 EXTERN g_48pVmxoffStatus:QWORD
 EXTERN g_48pVmcsPa:QWORD
 
+; Fase 4.8Q: basic #PF injection to guest handler globals
+EXTERN g_48qExitCount:QWORD
+EXTERN g_48qVmresumeCount:QWORD
+EXTERN g_48qFirstExitReason:QWORD
+EXTERN g_48qFirstVmExitIntrInfo:QWORD
+EXTERN g_48qFirstErrorCode:QWORD
+EXTERN g_48qFirstExitQualification:QWORD
+EXTERN g_48qGuestRipAtPf:QWORD
+EXTERN g_48qPfExpected:QWORD
+EXTERN g_48qInjectionPrepared:QWORD
+EXTERN g_48qVmEntryIntrInfo:QWORD
+EXTERN g_48qVmEntryExceptionErrorCode:QWORD
+EXTERN g_48qVmEntryControlsValid:QWORD
+EXTERN g_48qVmresumeExecuted:QWORD
+EXTERN g_48qVmresumeSucceeded:QWORD
+EXTERN g_48qSecondExitReason:QWORD
+EXTERN g_48qSecondVmExitIntrInfo:QWORD
+EXTERN g_48qSecondErrorCode:QWORD
+EXTERN g_48qSecondExitQualification:QWORD
+EXTERN g_48qHandlerMagicRax:QWORD
+EXTERN g_48qFinalGuestRip:QWORD
+EXTERN g_48qVmInstructionErrorAfterResume:QWORD
+EXTERN g_48qFinalVmclearStatus:QWORD
+EXTERN g_48qVmxoffStatus:QWORD
+EXTERN g_48qVmcsPa:QWORD
+
 .CODE
 
 ;==============================================================================
@@ -3783,5 +3809,213 @@ Appex48pCleanup:
     mov rsp, QWORD PTR [g_VmlaunchOrigRsp]
     jmp QWORD PTR [g_VmlaunchContRip]
 Appex48pBasicExceptionPfDecodeStub ENDP
+
+;==============================================================================
+; Appex48qBasicPfInjectionStub - Fase 4.8Q.
+; First exit: decode #PF, set VM-entry interruption info, VMRESUME once.
+; Second exit: expected HLT from the guest #PF handler after it writes magic RAX.
+;==============================================================================
+Appex48qBasicPfInjectionStub PROC
+    ; Save guest GPRs immediately.
+    mov QWORD PTR [g_48fGuestContext + 000h], rax
+    mov QWORD PTR [g_48fGuestContext + 008h], rcx
+    mov QWORD PTR [g_48fGuestContext + 010h], rdx
+    mov QWORD PTR [g_48fGuestContext + 018h], rbx
+    mov QWORD PTR [g_48fGuestContext + 028h], rbp
+    mov QWORD PTR [g_48fGuestContext + 030h], rsi
+    mov QWORD PTR [g_48fGuestContext + 038h], rdi
+    mov QWORD PTR [g_48fGuestContext + 040h], r8
+    mov QWORD PTR [g_48fGuestContext + 048h], r9
+    mov QWORD PTR [g_48fGuestContext + 050h], r10
+    mov QWORD PTR [g_48fGuestContext + 058h], r11
+    mov QWORD PTR [g_48fGuestContext + 060h], r12
+    mov QWORD PTR [g_48fGuestContext + 068h], r13
+    mov QWORD PTR [g_48fGuestContext + 070h], r14
+    mov QWORD PTR [g_48fGuestContext + 078h], r15
+
+    mov rax, QWORD PTR [g_48qExitCount]
+    inc rax
+    mov QWORD PTR [g_48qExitCount], rax
+    cmp rax, 1
+    je Appex48qFirstExit
+    cmp rax, 2
+    je Appex48qSecondExit
+    jmp Appex48qCleanup
+
+Appex48qFirstExit:
+    ; VM_EXIT_REASON encoding 0x4402.
+    mov rcx, 04402h
+    vmread rax, rcx
+    mov QWORD PTR [g_48qFirstExitReason], rax
+    mov r11, rax
+    and r11, 0FFFFh
+    cmp r11, 0
+    jne Appex48qCleanup
+
+    ; EXIT_QUALIFICATION carries the #PF linear address.
+    mov rcx, 06400h
+    vmread rax, rcx
+    mov QWORD PTR [g_48qFirstExitQualification], rax
+
+    ; VM_EXIT_INTR_INFO.
+    mov rcx, 04404h
+    vmread rax, rcx
+    mov QWORD PTR [g_48qFirstVmExitIntrInfo], rax
+
+    ; VM_EXIT_INTR_ERROR_CODE.
+    mov rcx, 04406h
+    vmread rax, rcx
+    mov QWORD PTR [g_48qFirstErrorCode], rax
+
+    ; GUEST_RIP at fault.
+    mov rcx, 0681Eh
+    vmread rax, rcx
+    mov QWORD PTR [g_48qGuestRipAtPf], rax
+
+    ; Validate #PF vector/type before attempting injection.
+    mov rax, QWORD PTR [g_48qFirstVmExitIntrInfo]
+    bt rax, 31
+    jnc Appex48qCleanup
+    mov rcx, rax
+    and rcx, 0FFh
+    cmp rcx, 14
+    jne Appex48qCleanup
+    mov rcx, rax
+    shr rcx, 8
+    and rcx, 7
+    cmp rcx, 3
+    jne Appex48qCleanup
+    mov QWORD PTR [g_48qPfExpected], 1
+
+    ; VM-entry interruption-information field: valid + hardware exception + error code + vector 14.
+    mov rax, 080000B0Eh
+    mov QWORD PTR [g_48qVmEntryIntrInfo], rax
+    mov rcx, 04016h
+    vmwrite rcx, rax
+
+    ; VM-entry exception error code field.
+    mov rax, QWORD PTR [g_48qFirstErrorCode]
+    mov QWORD PTR [g_48qVmEntryExceptionErrorCode], rax
+    mov rcx, 04018h
+    vmwrite rcx, rax
+
+    ; Not architecturally used for hardware exceptions, but keep it non-stale.
+    xor rax, rax
+    mov rcx, 0401Ah
+    vmwrite rcx, rax
+
+    mov QWORD PTR [g_48qInjectionPrepared], 1
+    mov QWORD PTR [g_48qVmEntryControlsValid], 1
+
+    ; Allow the injected #PF to be delivered to the guest IDT instead of
+    ; immediately causing another exception-bitmap VMEXIT.
+    mov rcx, 04004h
+    vmread rax, rcx
+    mov rdx, 0FFFFFFFFFFFFBFFFh
+    and rax, rdx
+    mov rcx, 04004h
+    vmwrite rcx, rax
+
+    ; VMRESUME exactly once. Do not advance the faulting RIP.
+    mov rax, QWORD PTR [g_48qVmresumeCount]
+    cmp rax, 1
+    jae Appex48qCleanup
+    inc rax
+    mov QWORD PTR [g_48qVmresumeCount], rax
+    mov QWORD PTR [g_48qVmresumeExecuted], 1
+
+    ; Restore guest GPRs.
+    mov rax, QWORD PTR [g_48fGuestContext + 000h]
+    mov rcx, QWORD PTR [g_48fGuestContext + 008h]
+    mov rdx, QWORD PTR [g_48fGuestContext + 010h]
+    mov rbx, QWORD PTR [g_48fGuestContext + 018h]
+    mov rbp, QWORD PTR [g_48fGuestContext + 028h]
+    mov rsi, QWORD PTR [g_48fGuestContext + 030h]
+    mov rdi, QWORD PTR [g_48fGuestContext + 038h]
+    mov r8,  QWORD PTR [g_48fGuestContext + 040h]
+    mov r9,  QWORD PTR [g_48fGuestContext + 048h]
+    mov r10, QWORD PTR [g_48fGuestContext + 050h]
+    mov r11, QWORD PTR [g_48fGuestContext + 058h]
+    mov r12, QWORD PTR [g_48fGuestContext + 060h]
+    mov r13, QWORD PTR [g_48fGuestContext + 068h]
+    mov r14, QWORD PTR [g_48fGuestContext + 070h]
+    mov r15, QWORD PTR [g_48fGuestContext + 078h]
+
+    vmresume
+
+    ; VMRESUME returns here only on VMfail.
+    setz al
+    setc dl
+    movzx eax, al
+    shl dl, 1
+    or al, dl
+    movzx eax, al
+    mov QWORD PTR [g_48qVmInstructionErrorAfterResume], rax
+    mov rcx, 04400h
+    vmread rax, rcx
+    mov QWORD PTR [g_48qVmInstructionErrorAfterResume], rax
+    jmp Appex48qCleanup
+
+Appex48qSecondExit:
+    mov QWORD PTR [g_48qVmresumeSucceeded], 1
+
+    mov rcx, 04402h
+    vmread rax, rcx
+    mov QWORD PTR [g_48qSecondExitReason], rax
+
+    mov rcx, 04404h
+    vmread rax, rcx
+    mov QWORD PTR [g_48qSecondVmExitIntrInfo], rax
+
+    mov rcx, 04406h
+    vmread rax, rcx
+    mov QWORD PTR [g_48qSecondErrorCode], rax
+
+    mov rcx, 06400h
+    vmread rax, rcx
+    mov QWORD PTR [g_48qSecondExitQualification], rax
+
+    mov rcx, 0681Eh
+    vmread rax, rcx
+    mov QWORD PTR [g_48qFinalGuestRip], rax
+
+    mov rax, QWORD PTR [g_48fGuestContext + 000h]
+    mov QWORD PTR [g_48qHandlerMagicRax], rax
+
+Appex48qCleanup:
+    vmclear QWORD PTR [g_48qVmcsPa]
+    setz al
+    setc dl
+    movzx eax, al
+    shl dl, 1
+    or al, dl
+    movzx eax, al
+    mov QWORD PTR [g_48qFinalVmclearStatus], rax
+
+    vmxoff
+    setz al
+    setc dl
+    movzx eax, al
+    shl dl, 1
+    or al, dl
+    movzx eax, al
+    mov QWORD PTR [g_48qVmxoffStatus], rax
+
+    mov rax, cr4
+    mov rcx, 0FFFFFFFFFFFFDFFFh
+    and rax, rcx
+    mov cr4, rax
+
+    mov rax, QWORD PTR [g_VmlaunchSavedCr8]
+    mov cr8, rax
+
+    mov rax, QWORD PTR [g_VmlaunchSavedRflags]
+    push rax
+    popfq
+    cld
+
+    mov rsp, QWORD PTR [g_VmlaunchOrigRsp]
+    jmp QWORD PTR [g_VmlaunchContRip]
+Appex48qBasicPfInjectionStub ENDP
 
 END

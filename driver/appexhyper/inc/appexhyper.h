@@ -130,6 +130,8 @@ extern "C" {
 #define IOCTL_APPEX_48O_UART_IN_OUT_STUB_AUDIT_NO_RUNTIME CTL_CODE(FILE_DEVICE_UNKNOWN, 0x854, METHOD_BUFFERED, FILE_ANY_ACCESS)
 // Fase 4.8P: Basic exception page fault decode. One VMLAUNCH, #PF exception/NMI exit, zero VMRESUME.
 #define IOCTL_APPEX_48P_BASIC_EXCEPTION_PF_DECODE CTL_CODE(FILE_DEVICE_UNKNOWN, 0x855, METHOD_BUFFERED, FILE_ANY_ACCESS)
+// Fase 4.8Q: Basic page fault injection to guest handler. One VMLAUNCH, one VMRESUME.
+#define IOCTL_APPEX_48Q_BASIC_PF_INJECTION CTL_CODE(FILE_DEVICE_UNKNOWN, 0x856, METHOD_BUFFERED, FILE_ANY_ACCESS)
 #define IOCTL_APPEX_FREE_GUEST_REGIONS    CTL_CODE(FILE_DEVICE_UNKNOWN, 0x826, METHOD_BUFFERED, FILE_ANY_ACCESS)
 #define IOCTL_APPEX_GET_GUEST_REGIONS     CTL_CODE(FILE_DEVICE_UNKNOWN, 0x827, METHOD_BUFFERED, FILE_ANY_ACCESS)
 
@@ -2756,6 +2758,81 @@ typedef APPEX_48P_BASIC_EXCEPTION_PF_RESULT *PAPPEX_48P_BASIC_EXCEPTION_PF_RESUL
 #define APPEX_48P_FLAG_CONTROLLED_STOP      0x00000040ULL
 #define APPEX_48P_FLAG_FINAL_PASS           0x00000080ULL
 
+// Fase 4.8Q: Basic Page Fault injection to guest handler result
+typedef struct _APPEX_48Q_BASIC_PF_INJECTION_RESULT {
+    UINT32 Size;
+    UINT32 Version;
+    UINT64 TargetCpu;
+    UINT64 VmlaunchExecuted;
+    UINT64 VmlaunchSucceeded;
+    UINT64 ExitCount;
+    UINT64 VmresumeCount;
+    UINT64 FirstExitReason;
+    UINT64 FirstExitReasonBasic;
+    UINT64 FirstVmExitIntrInfo;
+    UINT64 FirstVector;
+    UINT64 FirstType;
+    UINT64 FirstErrorCode;
+    UINT64 FirstExitQualification;
+    UINT64 PfLinearAddress;
+    UINT64 GuestRipAtPf;
+    UINT64 PfExpected;
+    UINT64 InjectionPrepared;
+    UINT64 VmEntryIntrInfo;
+    UINT64 VmEntryExceptionErrorCode;
+    UINT64 VmEntryControlsValid;
+    UINT64 VmresumeExecuted;
+    UINT64 VmresumeSucceeded;
+    UINT64 SecondExitReason;
+    UINT64 SecondExitReasonBasic;
+    UINT64 SecondVmExitIntrInfo;
+    UINT64 SecondVector;
+    UINT64 SecondType;
+    UINT64 SecondErrorCode;
+    UINT64 SecondExitQualification;
+    UINT64 HandlerReached;
+    UINT64 HandlerMagicRax;
+    UINT64 ExpectedMagicRax;
+    UINT64 MagicMatches;
+    UINT64 FinalGuestRip;
+    UINT64 VmInstructionErrorAfterLaunch;
+    UINT64 VmInstructionErrorAfterResume;
+    UINT64 VmxoffSucceeded;
+    UINT64 Cr4Original;
+    UINT64 Cr4Restored;
+    UINT64 FailureMask;
+    UINT64 Flags;
+} APPEX_48Q_BASIC_PF_INJECTION_RESULT;
+typedef APPEX_48Q_BASIC_PF_INJECTION_RESULT *PAPPEX_48Q_BASIC_PF_INJECTION_RESULT;
+
+#define APPEX_48Q_FAIL_VMLAUNCH             0x00000001ULL
+#define APPEX_48Q_FAIL_FIRST_EXIT           0x00000002ULL
+#define APPEX_48Q_FAIL_NOT_EXCEPTION        0x00000004ULL
+#define APPEX_48Q_FAIL_VECTOR               0x00000008ULL
+#define APPEX_48Q_FAIL_ERROR_CODE           0x00000010ULL
+#define APPEX_48Q_FAIL_LINEAR_ADDRESS       0x00000020ULL
+#define APPEX_48Q_FAIL_RIP                  0x00000040ULL
+#define APPEX_48Q_FAIL_INJECTION            0x00000080ULL
+#define APPEX_48Q_FAIL_VMRESUME             0x00000100ULL
+#define APPEX_48Q_FAIL_TOO_MANY_RESUMES     0x00000200ULL
+#define APPEX_48Q_FAIL_SECOND_EXIT          0x00000400ULL
+#define APPEX_48Q_FAIL_SECOND_NOT_HLT       0x00000800ULL
+#define APPEX_48Q_FAIL_HANDLER              0x00001000ULL
+#define APPEX_48Q_FAIL_MAGIC                0x00002000ULL
+#define APPEX_48Q_FAIL_UNEXPECTED_EPT       0x00004000ULL
+#define APPEX_48Q_FAIL_VMXOFF               0x00008000ULL
+#define APPEX_48Q_FAIL_CR4                  0x00010000ULL
+#define APPEX_48Q_FAIL_EXCEPTION            0x00020000ULL
+
+#define APPEX_48Q_FLAG_VMLAUNCH_OK          0x00000001ULL
+#define APPEX_48Q_FLAG_PF_EXIT              0x00000002ULL
+#define APPEX_48Q_FLAG_INJECTION_READY      0x00000004ULL
+#define APPEX_48Q_FLAG_VMRESUME_OK          0x00000008ULL
+#define APPEX_48Q_FLAG_HLT_EXIT             0x00000010ULL
+#define APPEX_48Q_FLAG_HANDLER_REACHED      0x00000020ULL
+#define APPEX_48Q_FLAG_MAGIC_MATCH          0x00000040ULL
+#define APPEX_48Q_FLAG_FINAL_PASS           0x00000080ULL
+
 // ASM helpers (implementados em vmx_helpers.asm)
 void AppexAsmReadGdtr(PAPPEX_DTR Dtr);
 void AppexAsmReadIdtr(PAPPEX_DTR Dtr);
@@ -2789,6 +2866,7 @@ void Appex48mEptMapOnDemandResumeStub(void); // Fase 4.8M: EPT map-on-demand wit
 void Appex48nBasicIoPortSerialCom1Stub(void); // Fase 4.8N: I/O port serial COM1 handler with one VMRESUME
 void Appex48oBasicCom1UartInOutStub(void); // Fase 4.8O: COM1 UART IN OUT emulation with 2 VMRESUMEs
 void Appex48pBasicExceptionPfDecodeStub(void); // Fase 4.8P: #PF exception/NMI decode, zero VMRESUME
+void Appex48qBasicPfInjectionStub(void); // Fase 4.8Q: inject #PF into guest handler with one VMRESUME
 void AppexGuestCpuidCodeAsm(void);  // Fase 4.5I: guest code in executable driver .text
 UCHAR AppexVmlaunchSafeEnterAsm(void);  // safe ASM VMLAUNCH trampoline
 UCHAR AppexAsmVmxOffStatus(void);
@@ -3139,6 +3217,31 @@ extern volatile UINT64 g_48pControlledStop;
 extern volatile UINT64 g_48pFinalVmclearStatus;
 extern volatile UINT64 g_48pVmxoffStatus;
 extern volatile UINT64 g_48pVmcsPa;
+
+extern volatile UINT64 g_48qExitCount;
+extern volatile UINT64 g_48qVmresumeCount;
+extern volatile UINT64 g_48qFirstExitReason;
+extern volatile UINT64 g_48qFirstVmExitIntrInfo;
+extern volatile UINT64 g_48qFirstErrorCode;
+extern volatile UINT64 g_48qFirstExitQualification;
+extern volatile UINT64 g_48qGuestRipAtPf;
+extern volatile UINT64 g_48qPfExpected;
+extern volatile UINT64 g_48qInjectionPrepared;
+extern volatile UINT64 g_48qVmEntryIntrInfo;
+extern volatile UINT64 g_48qVmEntryExceptionErrorCode;
+extern volatile UINT64 g_48qVmEntryControlsValid;
+extern volatile UINT64 g_48qVmresumeExecuted;
+extern volatile UINT64 g_48qVmresumeSucceeded;
+extern volatile UINT64 g_48qSecondExitReason;
+extern volatile UINT64 g_48qSecondVmExitIntrInfo;
+extern volatile UINT64 g_48qSecondErrorCode;
+extern volatile UINT64 g_48qSecondExitQualification;
+extern volatile UINT64 g_48qHandlerMagicRax;
+extern volatile UINT64 g_48qFinalGuestRip;
+extern volatile UINT64 g_48qVmInstructionErrorAfterResume;
+extern volatile UINT64 g_48qFinalVmclearStatus;
+extern volatile UINT64 g_48qVmxoffStatus;
+extern volatile UINT64 g_48qVmcsPa;
 
 #ifdef __cplusplus
 }

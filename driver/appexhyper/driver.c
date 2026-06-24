@@ -319,6 +319,9 @@ static NTSTATUS Appex48oUartInOutStubAuditNoRuntimeWrapper(
 static NTSTATUS Appex48pBasicExceptionPfDecodeWrapper(
     APPEX_DEVICE_EXTENSION* DevExt,
     PAPPEX_48P_BASIC_EXCEPTION_PF_RESULT Result);
+static NTSTATUS Appex48qBasicPfInjectionWrapper(
+    APPEX_DEVICE_EXTENSION* DevExt,
+    PAPPEX_48Q_BASIC_PF_INJECTION_RESULT Result);
 static VOID     AppexSyncVcpuCoreFromLegacy(APPEX_DEVICE_EXTENSION* DevExt);
 
 NTSTATUS DriverEntry(PDRIVER_OBJECT DriverObject, PUNICODE_STRING RegistryPath)
@@ -1788,6 +1791,15 @@ static NTSTATUS Appex48pBasicExceptionPfDecodeWrapper(
     UNREFERENCED_PARAMETER(DevExt);
     if (!Result) return STATUS_INVALID_PARAMETER;
     return Appex48pBasicExceptionPfDecode(Result);
+}
+
+static NTSTATUS Appex48qBasicPfInjectionWrapper(
+    APPEX_DEVICE_EXTENSION* DevExt,
+    PAPPEX_48Q_BASIC_PF_INJECTION_RESULT Result)
+{
+    UNREFERENCED_PARAMETER(DevExt);
+    if (!Result) return STATUS_INVALID_PARAMETER;
+    return Appex48qBasicPfInjection(Result);
 }
 
 static NTSTATUS AppexAllocHostStack(APPEX_DEVICE_EXTENSION* DevExt,
@@ -6095,6 +6107,22 @@ NTSTATUS AppexDeviceControl(PDEVICE_OBJECT DeviceObject, PIRP Irp)
             status = Appex48pBasicExceptionPfDecodeWrapper(devExt,
                 (PAPPEX_48P_BASIC_EXCEPTION_PF_RESULT)outputBuffer);
             bytesReturned = sizeof(APPEX_48P_BASIC_EXCEPTION_PF_RESULT);
+            break;
+        }
+
+        case IOCTL_APPEX_48Q_BASIC_PF_INJECTION:
+        {
+            status = AppexGetBufferedOutput(Irp,
+                                            irpSp,
+                                            sizeof(APPEX_48Q_BASIC_PF_INJECTION_RESULT),
+                                            &outputBuffer);
+            if (!NT_SUCCESS(status)) {
+                break;
+            }
+            RtlZeroMemory(outputBuffer, sizeof(APPEX_48Q_BASIC_PF_INJECTION_RESULT));
+            status = Appex48qBasicPfInjectionWrapper(devExt,
+                (PAPPEX_48Q_BASIC_PF_INJECTION_RESULT)outputBuffer);
+            bytesReturned = sizeof(APPEX_48Q_BASIC_PF_INJECTION_RESULT);
             break;
         }
 

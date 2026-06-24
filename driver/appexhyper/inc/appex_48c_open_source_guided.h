@@ -58,3 +58,6 @@ NTSTATUS Appex48oUartInOutStubAuditNoRuntime(
 
 NTSTATUS Appex48pBasicExceptionPfDecode(
     PAPPEX_48P_BASIC_EXCEPTION_PF_RESULT Result);
+
+NTSTATUS Appex48qBasicPfInjection(
+    PAPPEX_48Q_BASIC_PF_INJECTION_RESULT Result);

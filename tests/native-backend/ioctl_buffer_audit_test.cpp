@@ -94,6 +94,7 @@ static const char* IoctlName(DWORD code) {
     case IOCTL_APPEX_48O_BASIC_COM1_UART_IN_OUT: return "48O_COM1_IN_OUT_SMALL_ONLY";
     case IOCTL_APPEX_48O_UART_IN_OUT_STUB_AUDIT_NO_RUNTIME: return "48O_STUB_AUDIT_SMALL_ONLY";
     case IOCTL_APPEX_48P_BASIC_EXCEPTION_PF_DECODE: return "48P_EXCEPTION_PF_SMALL_ONLY";
+    case IOCTL_APPEX_48Q_BASIC_PF_INJECTION: return "48Q_PF_INJECTION_SMALL_ONLY";
     case IOCTL_APPEX_INVALID_NO_LAUNCH: return "INVALID_IOCTL";
     default: return "UNKNOWN";
     }
@@ -312,6 +313,10 @@ int main() {
     pass = ExpectControlledFailure(driver, IOCTL_APPEX_48P_BASIC_EXCEPTION_PF_DECODE,
                                     tiny, sizeof(tiny)) && pass;
     pass = ExpectControlledFailure(driver, IOCTL_APPEX_48P_BASIC_EXCEPTION_PF_DECODE,
+                                    dummy, 0) && pass;
+    pass = ExpectControlledFailure(driver, IOCTL_APPEX_48Q_BASIC_PF_INJECTION,
+                                    tiny, sizeof(tiny)) && pass;
+    pass = ExpectControlledFailure(driver, IOCTL_APPEX_48Q_BASIC_PF_INJECTION,
                                     dummy, 0) && pass;
     // 4.8F context audit is no-runtime, but buffer audit still uses tiny/zero only.
     pass = ExpectControlledFailure(driver, IOCTL_APPEX_48F_VMEXIT_STUB_CONTEXT_AUDIT_NO_RUNTIME,

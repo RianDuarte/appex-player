@@ -236,3 +236,16 @@ Loop infinito: nao houve
 BSOD/freeze: nao houve
 VMRESUME apos exception: 0
 ```
+
+## Proxima fase: 4.8Q
+
+A fase 4.8Q adiciona `IOCTL_APPEX_48Q_BASIC_PF_INJECTION = 0x856` e usa o decode validado aqui como entrada para reinjetar o `#PF` no guest via VM-entry interruption information.
+
+Pontos herdados da 4.8P:
+
+- `EXIT_QUALIFICATION=0x7000` e a fonte confiavel do endereco de falta;
+- CR2 continua opcional e nao e lido pelo handler guest;
+- o primeiro exit esperado continua sendo exception/NMI, vector 14, type 3, error code 0;
+- a 4.8Q permite no maximo um `VMRESUME`, apenas depois de preparar a injeção.
+
+Status em 2026-06-24: 4.8Q passou apos adicionar GDT guest local em `0x700`, IDT guest em `0x800`, handler #PF em `0x100`, limpar o bit 14 do exception bitmap antes da reinjeção e validar HLT final com `RAX=0x1122AA55CC33DD44`.
