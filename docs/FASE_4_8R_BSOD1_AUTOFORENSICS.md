@@ -223,3 +223,19 @@ Audit necessario antes de liberar: IOCTL_APPEX_48R_AUTOFORENSICS_AUDIT_NO_RUNTIM
 APPEXHyper: STOPPED, DEMAND_START
 Commit automatico: nao realizado
 ```
+
+## Proxima Fase: 4.8R-TRACE1
+
+A fase `FASE_4_8R_TRACE1_FLIGHT_RECORDER_SPLIT.md` divide o harness 4.8R em subfases parciais e expande o flight recorder com campos de subphase/handler para diagnosticar exatamente qual handler corrompe contexto/stack. O runtime `0x857` continua bloqueado.
+
+Novos IOCTLs introduzidos:
+
+```text
+IOCTL_APPEX_48R_PART1_SERIAL_CPUID           = 0x85A
+IOCTL_APPEX_48R_PART2_SERIAL_MSR             = 0x85B
+IOCTL_APPEX_48R_PART3_SERIAL_PF_INJECTION    = 0x85C
+IOCTL_APPEX_48R_SPLIT_AUDIT_NO_RUNTIME       = 0x85D
+```
+
+O flight recorder foi expandido para versao 2 (408 bytes) com 22 novos campos de rastreamento de handler e marcadores de subphase (valores 12-29) gravados diretamente no ASM stub.<｜｜DSML｜｜parameter>
+

@@ -87,3 +87,15 @@ NTSTATUS AppexRuntimeFlightRecorderQuery(
 
 NTSTATUS Appex48rAutoforensicsAuditNoRuntime(
     PAPPEX_48R_AUTOFORENSICS_AUDIT_RESULT Audit);
+
+NTSTATUS Appex48rPart1SerialCpuid(
+    PAPPEX_48R_PART1_SERIAL_CPUID_RESULT Result);
+
+NTSTATUS Appex48rPart2SerialMsr(
+    PAPPEX_48R_PART2_SERIAL_MSR_RESULT Result);
+
+NTSTATUS Appex48rPart3SerialPfInjection(
+    PAPPEX_48R_PART3_SERIAL_PF_INJECTION_RESULT Result);
+
+NTSTATUS Appex48rSplitAuditNoRuntime(
+    PAPPEX_48R_SPLIT_AUDIT_RESULT Audit);

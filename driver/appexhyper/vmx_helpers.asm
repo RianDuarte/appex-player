@@ -4135,6 +4135,7 @@ Appex48rNoPriorResume:
     jmp Appex48rCleanup
 
 Appex48rHandleIo:
+    mov QWORD PTR [g_AppexRuntimeFlightRecorder + 216], 18
     lea r13, QWORD PTR [g_48rExitQualification]
     mov rax, QWORD PTR [r13 + r12]
 
@@ -4163,9 +4164,11 @@ Appex48rHandleIo:
     mov QWORD PTR [r13 + rax * 8], rcx
     inc rax
     mov QWORD PTR [g_48rSerialBufferLength], rax
+    mov QWORD PTR [g_AppexRuntimeFlightRecorder + 216], 19
     jmp Appex48rAdvanceRipAndResume
 
 Appex48rHandleCpuid:
+    mov QWORD PTR [g_AppexRuntimeFlightRecorder + 216], 12
     mov QWORD PTR [g_48rCpuidExitSeen], 1
     mov rax, QWORD PTR [g_48fGuestContext + 000h]
     mov rdx, 0FFFFFFFFh
@@ -4180,9 +4183,11 @@ Appex48rCpuidOutputs:
     mov QWORD PTR [g_48fGuestContext + 018h], 045505041h
     mov QWORD PTR [g_48fGuestContext + 010h], 058485850h
     mov QWORD PTR [g_48fGuestContext + 008h], 020202020h
+    mov QWORD PTR [g_AppexRuntimeFlightRecorder + 216], 13
     jmp Appex48rAdvanceRipAndResume
 
 Appex48rHandleRdmsr:
+    mov QWORD PTR [g_AppexRuntimeFlightRecorder + 216], 14
     mov QWORD PTR [g_48rRdmsrExitSeen], 1
     mov rax, QWORD PTR [g_48fGuestContext + 008h]
     mov rdx, 0FFFFFFFFh
@@ -4195,9 +4200,11 @@ Appex48rHandleRdmsr:
     mov QWORD PTR [g_48rRdmsrValue], 0D01h
     mov QWORD PTR [g_48fGuestContext + 000h], 0D01h
     mov QWORD PTR [g_48fGuestContext + 010h], 0
+    mov QWORD PTR [g_AppexRuntimeFlightRecorder + 216], 15
     jmp Appex48rAdvanceRipAndResume
 
 Appex48rHandleWrmsr:
+    mov QWORD PTR [g_AppexRuntimeFlightRecorder + 216], 16
     mov QWORD PTR [g_48rWrmsrExitSeen], 1
     mov rax, QWORD PTR [g_48fGuestContext + 008h]
     mov rdx, 0FFFFFFFFh
@@ -4215,10 +4222,12 @@ Appex48rHandleWrmsr:
     and rcx, rdx
     or rax, rcx
     mov QWORD PTR [g_48rWrmsrValue], rax
+    mov QWORD PTR [g_AppexRuntimeFlightRecorder + 216], 17
     jmp Appex48rAdvanceRipAndResume
 
 Appex48rHandleException:
     mov QWORD PTR [g_AppexRuntimeFlightRecorder + 112], 5
+    mov QWORD PTR [g_AppexRuntimeFlightRecorder + 216], 22
 
     mov rcx, 04404h
     vmread rax, rcx
@@ -4242,10 +4251,12 @@ Appex48rHandleException:
     jne Appex48rCleanup
 
     mov QWORD PTR [g_48rPageFaultSeen], 1
+    mov QWORD PTR [g_AppexRuntimeFlightRecorder + 216], 23
     lea r13, QWORD PTR [g_48rExitQualification]
     mov rax, QWORD PTR [r13 + r12]
     mov QWORD PTR [g_48rPfLinearAddress], rax
 
+    mov QWORD PTR [g_AppexRuntimeFlightRecorder + 216], 24
     mov rax, 080000B0Eh
     mov QWORD PTR [g_48rVmEntryIntrInfo], rax
     mov rcx, 04016h
@@ -4270,6 +4281,7 @@ Appex48rHandleException:
 
     mov QWORD PTR [g_48rPageFaultInjected], 1
     mov QWORD PTR [g_AppexRuntimeFlightRecorder + 112], 6
+    mov QWORD PTR [g_AppexRuntimeFlightRecorder + 216], 25
     jmp Appex48rResumeGuest
 
 Appex48rHandleHlt:
@@ -4292,6 +4304,7 @@ Appex48rAdvanceRipAndResume:
     vmwrite rcx, rax
 
 Appex48rResumeGuest:
+    mov QWORD PTR [g_AppexRuntimeFlightRecorder + 216], 26
     mov QWORD PTR [g_AppexRuntimeFlightRecorder + 112], 3
     mov QWORD PTR [g_AppexRuntimeFlightRecorder + 152], 1
     mov rax, QWORD PTR [g_48rVmresumeCount]
@@ -4334,8 +4347,10 @@ Appex48rResumeGuest:
     mov QWORD PTR [g_AppexRuntimeFlightRecorder + 112], 4
     mov QWORD PTR [g_AppexRuntimeFlightRecorder + 160], 0
     mov QWORD PTR [g_AppexRuntimeFlightRecorder + 184], rax
+    mov QWORD PTR [g_AppexRuntimeFlightRecorder + 216], 27
 
 Appex48rCleanup:
+    mov QWORD PTR [g_AppexRuntimeFlightRecorder + 216], 28
     mov QWORD PTR [g_AppexRuntimeFlightRecorder + 112], 7
     mov QWORD PTR [g_AppexRuntimeFlightRecorder + 192], 1
     vmclear QWORD PTR [g_48rVmcsPa]
@@ -4378,6 +4393,7 @@ Appex48rVmxoffNotSucceeded:
 
     mov rsp, QWORD PTR [g_VmlaunchOrigRsp]
     mov QWORD PTR [g_AppexRuntimeFlightRecorder + 112], 8
+    mov QWORD PTR [g_AppexRuntimeFlightRecorder + 216], 29
     jmp QWORD PTR [g_VmlaunchContRip]
 Appex48rMinimalGuestKernelHarnessStub ENDP
 

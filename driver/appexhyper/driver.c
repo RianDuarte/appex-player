@@ -331,6 +331,18 @@ static NTSTATUS Appex48rAutoforensicsAuditNoRuntimeWrapper(
 static NTSTATUS AppexRuntimeFlightRecorderQueryWrapper(
     APPEX_DEVICE_EXTENSION* DevExt,
     PAPPEX_RUNTIME_FLIGHT_RECORDER Result);
+static NTSTATUS Appex48rPart1SerialCpuidWrapper(
+    APPEX_DEVICE_EXTENSION* DevExt,
+    PAPPEX_48R_PART1_SERIAL_CPUID_RESULT Result);
+static NTSTATUS Appex48rPart2SerialMsrWrapper(
+    APPEX_DEVICE_EXTENSION* DevExt,
+    PAPPEX_48R_PART2_SERIAL_MSR_RESULT Result);
+static NTSTATUS Appex48rPart3SerialPfInjectionWrapper(
+    APPEX_DEVICE_EXTENSION* DevExt,
+    PAPPEX_48R_PART3_SERIAL_PF_INJECTION_RESULT Result);
+static NTSTATUS Appex48rSplitAuditNoRuntimeWrapper(
+    APPEX_DEVICE_EXTENSION* DevExt,
+    PAPPEX_48R_SPLIT_AUDIT_RESULT Audit);
 static VOID     AppexSyncVcpuCoreFromLegacy(APPEX_DEVICE_EXTENSION* DevExt);
 
 NTSTATUS DriverEntry(PDRIVER_OBJECT DriverObject, PUNICODE_STRING RegistryPath)
@@ -1836,6 +1848,42 @@ static NTSTATUS AppexRuntimeFlightRecorderQueryWrapper(
     UNREFERENCED_PARAMETER(DevExt);
     if (!Result) return STATUS_INVALID_PARAMETER;
     return AppexRuntimeFlightRecorderQuery(Result);
+}
+
+static NTSTATUS Appex48rPart1SerialCpuidWrapper(
+    APPEX_DEVICE_EXTENSION* DevExt,
+    PAPPEX_48R_PART1_SERIAL_CPUID_RESULT Result)
+{
+    UNREFERENCED_PARAMETER(DevExt);
+    if (!Result) return STATUS_INVALID_PARAMETER;
+    return Appex48rPart1SerialCpuid(Result);
+}
+
+static NTSTATUS Appex48rPart2SerialMsrWrapper(
+    APPEX_DEVICE_EXTENSION* DevExt,
+    PAPPEX_48R_PART2_SERIAL_MSR_RESULT Result)
+{
+    UNREFERENCED_PARAMETER(DevExt);
+    if (!Result) return STATUS_INVALID_PARAMETER;
+    return Appex48rPart2SerialMsr(Result);
+}
+
+static NTSTATUS Appex48rPart3SerialPfInjectionWrapper(
+    APPEX_DEVICE_EXTENSION* DevExt,
+    PAPPEX_48R_PART3_SERIAL_PF_INJECTION_RESULT Result)
+{
+    UNREFERENCED_PARAMETER(DevExt);
+    if (!Result) return STATUS_INVALID_PARAMETER;
+    return Appex48rPart3SerialPfInjection(Result);
+}
+
+static NTSTATUS Appex48rSplitAuditNoRuntimeWrapper(
+    APPEX_DEVICE_EXTENSION* DevExt,
+    PAPPEX_48R_SPLIT_AUDIT_RESULT Audit)
+{
+    UNREFERENCED_PARAMETER(DevExt);
+    if (!Audit) return STATUS_INVALID_PARAMETER;
+    return Appex48rSplitAuditNoRuntime(Audit);
 }
 
 static NTSTATUS AppexAllocHostStack(APPEX_DEVICE_EXTENSION* DevExt,
@@ -6207,6 +6255,70 @@ NTSTATUS AppexDeviceControl(PDEVICE_OBJECT DeviceObject, PIRP Irp)
             status = AppexRuntimeFlightRecorderQueryWrapper(devExt,
                 (PAPPEX_RUNTIME_FLIGHT_RECORDER)outputBuffer);
             bytesReturned = sizeof(APPEX_RUNTIME_FLIGHT_RECORDER);
+            break;
+        }
+
+        case IOCTL_APPEX_48R_PART1_SERIAL_CPUID:
+        {
+            status = AppexGetBufferedOutput(Irp,
+                                            irpSp,
+                                            sizeof(APPEX_48R_PART1_SERIAL_CPUID_RESULT),
+                                            &outputBuffer);
+            if (!NT_SUCCESS(status)) {
+                break;
+            }
+            RtlZeroMemory(outputBuffer, sizeof(APPEX_48R_PART1_SERIAL_CPUID_RESULT));
+            status = Appex48rPart1SerialCpuidWrapper(devExt,
+                (PAPPEX_48R_PART1_SERIAL_CPUID_RESULT)outputBuffer);
+            bytesReturned = sizeof(APPEX_48R_PART1_SERIAL_CPUID_RESULT);
+            break;
+        }
+
+        case IOCTL_APPEX_48R_PART2_SERIAL_MSR:
+        {
+            status = AppexGetBufferedOutput(Irp,
+                                            irpSp,
+                                            sizeof(APPEX_48R_PART2_SERIAL_MSR_RESULT),
+                                            &outputBuffer);
+            if (!NT_SUCCESS(status)) {
+                break;
+            }
+            RtlZeroMemory(outputBuffer, sizeof(APPEX_48R_PART2_SERIAL_MSR_RESULT));
+            status = Appex48rPart2SerialMsrWrapper(devExt,
+                (PAPPEX_48R_PART2_SERIAL_MSR_RESULT)outputBuffer);
+            bytesReturned = sizeof(APPEX_48R_PART2_SERIAL_MSR_RESULT);
+            break;
+        }
+
+        case IOCTL_APPEX_48R_PART3_SERIAL_PF_INJECTION:
+        {
+            status = AppexGetBufferedOutput(Irp,
+                                            irpSp,
+                                            sizeof(APPEX_48R_PART3_SERIAL_PF_INJECTION_RESULT),
+                                            &outputBuffer);
+            if (!NT_SUCCESS(status)) {
+                break;
+            }
+            RtlZeroMemory(outputBuffer, sizeof(APPEX_48R_PART3_SERIAL_PF_INJECTION_RESULT));
+            status = Appex48rPart3SerialPfInjectionWrapper(devExt,
+                (PAPPEX_48R_PART3_SERIAL_PF_INJECTION_RESULT)outputBuffer);
+            bytesReturned = sizeof(APPEX_48R_PART3_SERIAL_PF_INJECTION_RESULT);
+            break;
+        }
+
+        case IOCTL_APPEX_48R_SPLIT_AUDIT_NO_RUNTIME:
+        {
+            status = AppexGetBufferedOutput(Irp,
+                                            irpSp,
+                                            sizeof(APPEX_48R_SPLIT_AUDIT_RESULT),
+                                            &outputBuffer);
+            if (!NT_SUCCESS(status)) {
+                break;
+            }
+            RtlZeroMemory(outputBuffer, sizeof(APPEX_48R_SPLIT_AUDIT_RESULT));
+            status = Appex48rSplitAuditNoRuntimeWrapper(devExt,
+                (PAPPEX_48R_SPLIT_AUDIT_RESULT)outputBuffer);
+            bytesReturned = sizeof(APPEX_48R_SPLIT_AUDIT_RESULT);
             break;
         }
 
