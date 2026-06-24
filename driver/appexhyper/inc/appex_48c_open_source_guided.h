@@ -128,3 +128,11 @@ NTSTATUS Appex48vSectionedPayloadLoader(
 
 NTSTATUS Appex48vSectionedPayloadAuditNoRuntime(
     PAPPEX_48V_SECTIONED_AUDIT_RESULT Audit);
+
+NTSTATUS Appex48wSectionedDataPayloadLoader(
+    PUCHAR Buffer,
+    ULONG BufferLength,
+    PAPPEX_48V_SECTIONED_PAYLOAD_RESULT Result);
+
+NTSTATUS Appex48wSectionedDataAuditNoRuntime(
+    PAPPEX_48W_SECTIONED_DATA_AUDIT_RESULT Audit);

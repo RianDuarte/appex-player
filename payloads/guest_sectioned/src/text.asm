@@ -1,5 +1,5 @@
-; 4.8V Sectioned Guest Payload - .text section (GPA 0x0000)
-; Serial output: VCMH
+; 4.8W Sectioned Payload - .text (GPA 0x0000)
+; Serial: WDCMH - reads byte from .data section at GPA 0x0200
 bits 64
 org 0x0000
 
@@ -7,7 +7,11 @@ org 0x0000
 
 _start:
     mov     dx, COM1_PORT
-    mov     al, 'V'
+    mov     al, 'W'
+    out     dx, al
+
+    mov     al, [DATA_GPA]
+    mov     dx, COM1_PORT
     out     dx, al
 
     xor     eax, eax

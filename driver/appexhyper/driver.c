@@ -371,6 +371,14 @@ static NTSTATUS Appex48vSectionedPayloadLoaderWrapper(
 static NTSTATUS Appex48vSectionedPayloadAuditNoRuntimeWrapper(
     APPEX_DEVICE_EXTENSION* DevExt,
     PAPPEX_48V_SECTIONED_AUDIT_RESULT Audit);
+static NTSTATUS Appex48wSectionedDataPayloadLoaderWrapper(
+    APPEX_DEVICE_EXTENSION* DevExt,
+    PUCHAR Buffer,
+    ULONG BufferLength,
+    PAPPEX_48V_SECTIONED_PAYLOAD_RESULT Result);
+static NTSTATUS Appex48wSectionedDataAuditNoRuntimeWrapper(
+    APPEX_DEVICE_EXTENSION* DevExt,
+    PAPPEX_48W_SECTIONED_DATA_AUDIT_RESULT Audit);
 static VOID     AppexSyncVcpuCoreFromLegacy(APPEX_DEVICE_EXTENSION* DevExt);
 
 NTSTATUS DriverEntry(PDRIVER_OBJECT DriverObject, PUNICODE_STRING RegistryPath)
@@ -1989,6 +1997,26 @@ static NTSTATUS Appex48vSectionedPayloadAuditNoRuntimeWrapper(
     UNREFERENCED_PARAMETER(DevExt);
     if (!Audit) return STATUS_INVALID_PARAMETER;
     return Appex48vSectionedPayloadAuditNoRuntime(Audit);
+}
+
+static NTSTATUS Appex48wSectionedDataPayloadLoaderWrapper(
+    APPEX_DEVICE_EXTENSION* DevExt,
+    PUCHAR Buffer,
+    ULONG BufferLength,
+    PAPPEX_48V_SECTIONED_PAYLOAD_RESULT Result)
+{
+    UNREFERENCED_PARAMETER(DevExt);
+    if (!Buffer || !Result) return STATUS_INVALID_PARAMETER;
+    return Appex48wSectionedDataPayloadLoader(Buffer, BufferLength, Result);
+}
+
+static NTSTATUS Appex48wSectionedDataAuditNoRuntimeWrapper(
+    APPEX_DEVICE_EXTENSION* DevExt,
+    PAPPEX_48W_SECTIONED_DATA_AUDIT_RESULT Audit)
+{
+    UNREFERENCED_PARAMETER(DevExt);
+    if (!Audit) return STATUS_INVALID_PARAMETER;
+    return Appex48wSectionedDataAuditNoRuntime(Audit);
 }
 
 static NTSTATUS AppexAllocHostStack(APPEX_DEVICE_EXTENSION* DevExt,
@@ -6591,13 +6619,77 @@ NTSTATUS AppexDeviceControl(PDEVICE_OBJECT DeviceObject, PIRP Irp)
             break;
         }
 
+        case IOCTL_APPEX_48W_SECTIONED_DATA_PAYLOAD:
+        {
+            // Same as 0x865 but with result fields for data section validation
+            // Data validation is done in the wrapper
+            PUCHAR apxvCopy;
+
+            if (inputLength < sizeof(APPEX_GUEST_PAYLOAD_HEADER_V3)) {
+                status = STATUS_BUFFER_TOO_SMALL;
+                break;
+            }
+            if (outputLength < sizeof(APPEX_48V_SECTIONED_PAYLOAD_RESULT)) {
+                status = STATUS_BUFFER_TOO_SMALL;
+                break;
+            }
+            outputBuffer = Irp->AssociatedIrp.SystemBuffer;
+            apxvCopy = (PUCHAR)ExAllocatePoolWithTag(
+                NonPagedPool, inputLength, '48Wn');
+            if (apxvCopy == NULL) {
+                status = STATUS_INSUFFICIENT_RESOURCES;
+                break;
+            }
+            RtlCopyMemory(apxvCopy, outputBuffer, inputLength);
+            RtlZeroMemory(outputBuffer, sizeof(APPEX_48V_SECTIONED_PAYLOAD_RESULT));
+            // Call the proven 0x865 handler, then add data section validation
+            status = Appex48vSectionedPayloadLoader(apxvCopy, inputLength,
+                (PAPPEX_48V_SECTIONED_PAYLOAD_RESULT)outputBuffer);
+            // Post-process: add data section info from the raw buffer
+            if (NT_SUCCESS(status)) {
+                PAPPEX_GUEST_PAYLOAD_HEADER_V3 h = (PAPPEX_GUEST_PAYLOAD_HEADER_V3)apxvCopy;
+                PAPPEX_48V_SECTIONED_PAYLOAD_RESULT r = (PAPPEX_48V_SECTIONED_PAYLOAD_RESULT)outputBuffer;
+                UINT32 off = h->SectionTableOffset;
+                if (off + h->SectionCount * sizeof(APPEX_PAYLOAD_SECTION) <= inputLength) {
+                    PAPPEX_PAYLOAD_SECTION s = (PAPPEX_PAYLOAD_SECTION)(apxvCopy + off);
+                    for (UINT32 i = 0; i < h->SectionCount; ++i) {
+                        if (s[i].Name == APPEX_48V_SECTION_NAME_DATA) {
+                            r->DataLoaded = 1;
+                            r->DataSectionGpa = s[i].Gpa;
+                            r->DataSectionSize = s[i].Size;
+                            r->DataSectionChecksum = s[i].Checksum32;
+                            if (s[i].FileOffset + s[i].Size <= inputLength) {
+                                r->DataByteRead = *(PUCHAR)(apxvCopy + s[i].FileOffset);
+                                r->DataValidationPass = 1;
+                            }
+                            break;
+                        }
+                    }
+                }
+            }
+            bytesReturned = sizeof(APPEX_48V_SECTIONED_PAYLOAD_RESULT);
+            ExFreePoolWithTag(apxvCopy, '48Wn');
+            break;
+        }
+
+        case IOCTL_APPEX_48W_SECTIONED_DATA_AUDIT_NO_RUNTIME:
+        {
+            status = AppexGetBufferedOutput(Irp,
+                                            irpSp,
+                                            sizeof(APPEX_48W_SECTIONED_DATA_AUDIT_RESULT),
+                                            &outputBuffer);
+            if (!NT_SUCCESS(status)) {
+                break;
+            }
+            RtlZeroMemory(outputBuffer, sizeof(APPEX_48W_SECTIONED_DATA_AUDIT_RESULT));
+            status = Appex48wSectionedDataAuditNoRuntimeWrapper(devExt,
+                (PAPPEX_48W_SECTIONED_DATA_AUDIT_RESULT)outputBuffer);
+            bytesReturned = sizeof(APPEX_48W_SECTIONED_DATA_AUDIT_RESULT);
+            break;
+        }
+
         default:
             status = STATUS_INVALID_DEVICE_REQUEST;
-            // Output the received ioctlCode for debugging
-            if (outputLength >= sizeof(ULONG)) {
-                *(ULONG *)Irp->AssociatedIrp.SystemBuffer = ioctlCode;
-                bytesReturned = sizeof(ULONG);
-            }
             break;
     }
 

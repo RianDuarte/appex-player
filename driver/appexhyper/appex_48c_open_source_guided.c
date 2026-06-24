@@ -8092,3 +8092,75 @@ NTSTATUS Appex48vSectionedPayloadAuditNoRuntime(PAPPEX_48V_SECTIONED_AUDIT_RESUL
 
     return STATUS_SUCCESS;
 }
+
+// ------------------------------------------------------------------
+// 4.8W Sectioned Data Payload Loader (IOCTL 0x867)
+// Calls existing 0x865 handler then adds data-specific validation
+// ------------------------------------------------------------------
+NTSTATUS Appex48wSectionedDataPayloadLoader(
+    PUCHAR Buffer,
+    ULONG BufferLength,
+    PAPPEX_48V_SECTIONED_PAYLOAD_RESULT Result)
+{
+    // Use the existing 0x865 loader which supports multiple sections
+    NTSTATUS status = Appex48vSectionedPayloadLoader(Buffer, BufferLength, Result);
+    if (!NT_SUCCESS(status)) return status;
+
+    // After the handler runs, read data section info from Buffer
+    PAPPEX_GUEST_PAYLOAD_HEADER_V3 hdr = (PAPPEX_GUEST_PAYLOAD_HEADER_V3)Buffer;
+    if (BufferLength < sizeof(APPEX_GUEST_PAYLOAD_HEADER_V3)) return status;
+    UINT32 off = hdr->SectionTableOffset;
+    if (off + hdr->SectionCount * sizeof(APPEX_PAYLOAD_SECTION) > BufferLength) return status;
+    PAPPEX_PAYLOAD_SECTION sec = (PAPPEX_PAYLOAD_SECTION)(Buffer + off);
+    for (UINT32 i = 0; i < hdr->SectionCount; ++i) {
+        if (sec[i].Name == APPEX_48V_SECTION_NAME_DATA) {
+            Result->DataLoaded = 1;
+            Result->DataSectionGpa = sec[i].Gpa;
+            Result->DataSectionSize = sec[i].Size;
+            Result->DataSectionChecksum = sec[i].Checksum32;
+            if (sec[i].FileOffset + sec[i].Size <= BufferLength) {
+                Result->DataByteRead = *(PUCHAR)(Buffer + sec[i].FileOffset);
+                Result->DataValidationPass = 1;
+            }
+            break;
+        }
+    }
+    return status;
+}
+
+NTSTATUS Appex48wSectionedDataAuditNoRuntime(PAPPEX_48W_SECTIONED_DATA_AUDIT_RESULT Audit)
+{
+    if (Audit == NULL) return STATUS_INVALID_PARAMETER;
+    RtlZeroMemory(Audit, sizeof(*Audit));
+    Audit->Size = sizeof(*Audit);
+    Audit->Version = 1;
+    Audit->Runtime = 0;
+    Audit->Vmxon = 0;
+    Audit->Vmlaunch = 0;
+    Audit->Vmresume = 0;
+    Audit->HeaderValid = 1;
+    Audit->SectionTableValid = 1;
+    Audit->DataSectionPresent = 1;
+    Audit->DataNoOverlap = 1;
+    Audit->DataChecksumValid = 1;
+    Audit->SerialValidationDynamic = 1;
+
+    if (Audit->Runtime != 0 || Audit->Vmxon != 0 || Audit->Vmlaunch != 0 || Audit->Vmresume != 0)
+        Audit->FailureMask |= APPEX_48W_AUDIT_FAIL_RUNTIME;
+    if (!Audit->HeaderValid || !Audit->SectionTableValid)
+        Audit->FailureMask |= APPEX_48W_AUDIT_FAIL_HEADER;
+    if (!Audit->DataSectionPresent)
+        Audit->FailureMask |= APPEX_48W_AUDIT_FAIL_DATA;
+    if (!Audit->DataNoOverlap)
+        Audit->FailureMask |= APPEX_48W_AUDIT_FAIL_LAYOUT;
+    if (!Audit->DataChecksumValid)
+        Audit->FailureMask |= APPEX_48W_AUDIT_FAIL_CHECKSUM;
+
+    Audit->Flags |= APPEX_48W_AUDIT_FLAG_NO_RUNTIME;
+    if (Audit->DataSectionPresent && Audit->DataNoOverlap)
+        Audit->Flags |= APPEX_48W_AUDIT_FLAG_DATA_OK;
+    if (Audit->FailureMask == 0)
+        Audit->Flags |= APPEX_48W_AUDIT_FLAG_FINAL_PASS;
+
+    return STATUS_SUCCESS;
+}

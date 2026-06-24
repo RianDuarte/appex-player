@@ -13,22 +13,21 @@ if (-not $nasm) {
 if (-not $nasm) { Write-Host "ERROR: NASM not found" -ForegroundColor Red; exit 1 }
 
 Write-Host "========================================"
-Write-Host " 4.8V Sectioned Guest Payload Toolchain"
+Write-Host " 4.8W Sectioned Payload (with .data)"
 Write-Host "========================================"
 Write-Host ""
 
-# Build .text
-& $nasm -f bin "$SrcDir\text.asm" -o "$BuildDir\text_48v.bin" -i "$SrcDir"
+& $nasm -f bin "$SrcDir\text.asm" -o "$BuildDir\text_48w.bin" -i "$SrcDir"
 if ($LASTEXITCODE -ne 0) { exit 1 }
 
-# Build .handler
-& $nasm -f bin "$SrcDir\handler.asm" -o "$BuildDir\handler_48v.bin" -i "$SrcDir"
+& $nasm -f bin "$SrcDir\handler.asm" -o "$BuildDir\handler_48w.bin" -i "$SrcDir"
 if ($LASTEXITCODE -ne 0) { exit 1 }
+
+Copy-Item "$SrcDir\data.bin" "$BuildDir\data_48w.bin" -Force
 
 Write-Host "[build] NASM compilation OK"
 
-# Pack
-& $PythonPath "$ScriptDir\pack_apxp_sectioned.py" --text "$BuildDir\text_48v.bin" --handler "$BuildDir\handler_48v.bin" -o "$BuildDir\payload_48v.apxv"
+& $PythonPath "$ScriptDir\pack_apxp_sectioned.py" --text "$BuildDir\text_48w.bin" --handler "$BuildDir\handler_48w.bin" --data "$BuildDir\data_48w.bin" -o "$BuildDir\payload_48w.apxv" --expected-serial "WDCMH"
 
 Write-Host ""
 Write-Host "[build] Build complete!" -ForegroundColor Green
