@@ -43,3 +43,9 @@ NTSTATUS Appex48mBasicEptMapOnDemandResume(
 
 NTSTATUS Appex48mEptMapOnDemandAuditNoRuntime(
     PAPPEX_48M_EPT_MAP_ON_DEMAND_AUDIT_RESULT Audit);
+
+NTSTATUS Appex48nBasicIoPortSerialCom1(
+    PAPPEX_48N_BASIC_IO_PORT_SERIAL_RESULT Result);
+
+NTSTATUS Appex48nIoExitCapsAuditNoRuntime(
+    PAPPEX_48N_IO_EXIT_CAPS_AUDIT_RESULT Audit);

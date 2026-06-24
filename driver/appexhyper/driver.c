@@ -307,6 +307,9 @@ static NTSTATUS Appex48mBasicEptMapOnDemandResumeWrapper(
 static NTSTATUS Appex48mEptMapOnDemandAuditNoRuntimeWrapper(
     APPEX_DEVICE_EXTENSION* DevExt,
     PAPPEX_48M_EPT_MAP_ON_DEMAND_AUDIT_RESULT Audit);
+static NTSTATUS Appex48nBasicIoPortSerialCom1Wrapper(
+    APPEX_DEVICE_EXTENSION* DevExt,
+    PAPPEX_48N_BASIC_IO_PORT_SERIAL_RESULT Result);
 static VOID     AppexSyncVcpuCoreFromLegacy(APPEX_DEVICE_EXTENSION* DevExt);
 
 NTSTATUS DriverEntry(PDRIVER_OBJECT DriverObject, PUNICODE_STRING RegistryPath)
@@ -1739,6 +1742,16 @@ static NTSTATUS Appex48mEptMapOnDemandAuditNoRuntimeWrapper(
 
     if (!Audit) return STATUS_INVALID_PARAMETER;
     return Appex48mEptMapOnDemandAuditNoRuntime(Audit);
+}
+
+static NTSTATUS Appex48nBasicIoPortSerialCom1Wrapper(
+    APPEX_DEVICE_EXTENSION* DevExt,
+    PAPPEX_48N_BASIC_IO_PORT_SERIAL_RESULT Result)
+{
+    UNREFERENCED_PARAMETER(DevExt);
+
+    if (!Result) return STATUS_INVALID_PARAMETER;
+    return Appex48nBasicIoPortSerialCom1(Result);
 }
 
 static NTSTATUS AppexAllocHostStack(APPEX_DEVICE_EXTENSION* DevExt,
@@ -5968,6 +5981,38 @@ NTSTATUS AppexDeviceControl(PDEVICE_OBJECT DeviceObject, PIRP Irp)
             status = Appex48mEptMapOnDemandAuditNoRuntimeWrapper(devExt,
                 (PAPPEX_48M_EPT_MAP_ON_DEMAND_AUDIT_RESULT)outputBuffer);
             bytesReturned = sizeof(APPEX_48M_EPT_MAP_ON_DEMAND_AUDIT_RESULT);
+            break;
+        }
+
+        case IOCTL_APPEX_48N_BASIC_IO_PORT_SERIAL_COM1:
+        {
+            status = AppexGetBufferedOutput(Irp,
+                                            irpSp,
+                                            sizeof(APPEX_48N_BASIC_IO_PORT_SERIAL_RESULT),
+                                            &outputBuffer);
+            if (!NT_SUCCESS(status)) {
+                break;
+            }
+            RtlZeroMemory(outputBuffer, sizeof(APPEX_48N_BASIC_IO_PORT_SERIAL_RESULT));
+            status = Appex48nBasicIoPortSerialCom1Wrapper(devExt,
+                (PAPPEX_48N_BASIC_IO_PORT_SERIAL_RESULT)outputBuffer);
+            bytesReturned = sizeof(APPEX_48N_BASIC_IO_PORT_SERIAL_RESULT);
+            break;
+        }
+
+        case IOCTL_APPEX_48N_IO_EXIT_CAPS_AUDIT_NO_RUNTIME:
+        {
+            status = AppexGetBufferedOutput(Irp,
+                                            irpSp,
+                                            sizeof(APPEX_48N_IO_EXIT_CAPS_AUDIT_RESULT),
+                                            &outputBuffer);
+            if (!NT_SUCCESS(status)) {
+                break;
+            }
+            RtlZeroMemory(outputBuffer, sizeof(APPEX_48N_IO_EXIT_CAPS_AUDIT_RESULT));
+            status = Appex48nIoExitCapsAuditNoRuntime(
+                (PAPPEX_48N_IO_EXIT_CAPS_AUDIT_RESULT)outputBuffer);
+            bytesReturned = sizeof(APPEX_48N_IO_EXIT_CAPS_AUDIT_RESULT);
             break;
         }
 

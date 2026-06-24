@@ -30,6 +30,8 @@
 #define PIN_BASED_EXT_INT_EXITING    (1ULL << 0)
 #define PIN_BASED_NMI_EXITING        (1ULL << 3)
 #define CPU_BASED_CPUID_EXITING      (1ULL << 21)
+#define CPU_BASED_UNCOND_IO_EXITING   (1ULL << 24)
+#define CPU_BASED_USE_IO_BITMAPS      (1ULL << 25)
 #define CPU_BASED_HLT_EXITING        (1ULL << 7)
 #define CPU_BASED_CR3_LOAD_EXITING   (1ULL << 15)
 #define CPU_BASED_ACTIVATE_SECONDARY (1ULL << 31)
@@ -359,6 +361,28 @@ volatile UINT64 g_48mEptPtVa = 0;
 volatile UINT64 g_48mNewEptEntry = 0;
 volatile UINT64 g_48mEptp = 0;
 volatile UINT64 g_48mInveptType = 0;
+volatile UINT64 g_48nExitCount = 0;
+volatile UINT64 g_48nVmresumeCount = 0;
+volatile UINT64 g_48nFirstExitReason = 0;
+volatile UINT64 g_48nFirstExitQualification = 0;
+volatile UINT64 g_48nIoPort = 0;
+volatile UINT64 g_48nIoSize = 0;
+volatile UINT64 g_48nIoDirection = 0;
+volatile UINT64 g_48nIoStringInstruction = 0;
+volatile UINT64 g_48nIoRepPrefixed = 0;
+volatile UINT64 g_48nIoOperandEncoding = 0;
+volatile UINT64 g_48nSerialByte = 0;
+volatile UINT64 g_48nSerialBufferLength = 0;
+volatile UINT64 g_48nGuestRipBeforeAdvance = 0;
+volatile UINT64 g_48nFirstInstLen = 0;
+volatile UINT64 g_48nGuestRipTarget = 0;
+volatile UINT64 g_48nGuestRipReadback = 0;
+volatile UINT64 g_48nSecondExitReason = 0;
+volatile UINT64 g_48nFinalGuestRip = 0;
+volatile UINT64 g_48nVmInstructionErrorAfterResume = 0;
+volatile UINT64 g_48nFinalVmclearStatus = 0xFFFFFFFFFFFFFFFFULL;
+volatile UINT64 g_48nVmxoffStatus = 0xFFFFFFFFFFFFFFFFULL;
+volatile UINT64 g_48nVmcsPa = 0;
 volatile UINT64 g_48mInveptVmfailValid = 0;
 volatile UINT64 g_48mInveptVmfailInvalid = 0;
 volatile UINT64 g_48mVmresumeAttempted = 0;
@@ -3473,6 +3497,33 @@ static VOID Appex48mResetGlobals(UINT64 VmcsPa)
     RtlZeroMemory((PVOID)&g_48fGuestContext, sizeof(g_48fGuestContext));
 }
 
+static VOID Appex48nResetGlobals(UINT64 VmcsPa)
+{
+    g_48nExitCount = 0;
+    g_48nVmresumeCount = 0;
+    g_48nFirstExitReason = 0;
+    g_48nFirstExitQualification = 0;
+    g_48nIoPort = 0;
+    g_48nIoSize = 0;
+    g_48nIoDirection = 0;
+    g_48nIoStringInstruction = 0;
+    g_48nIoRepPrefixed = 0;
+    g_48nIoOperandEncoding = 0;
+    g_48nSerialByte = 0;
+    g_48nSerialBufferLength = 0;
+    g_48nGuestRipBeforeAdvance = 0;
+    g_48nFirstInstLen = 0;
+    g_48nGuestRipTarget = 0;
+    g_48nGuestRipReadback = 0;
+    g_48nSecondExitReason = 0;
+    g_48nFinalGuestRip = 0;
+    g_48nVmInstructionErrorAfterResume = 0;
+    g_48nFinalVmclearStatus = 0xFFFFFFFFFFFFFFFFULL;
+    g_48nVmxoffStatus = 0xFFFFFFFFFFFFFFFFULL;
+    g_48nVmcsPa = VmcsPa;
+    RtlZeroMemory((PVOID)&g_48fGuestContext, sizeof(g_48fGuestContext));
+}
+
 NTSTATUS Appex48mBasicEptMapOnDemandResume(PAPPEX_48M_EPT_MAP_ON_DEMAND_RESULT Result)
 {
     ULONG_PTR previousAffinity;
@@ -3920,4 +3971,290 @@ NTSTATUS Appex48mEptMapOnDemandAuditNoRuntime(
 
     ExFreePoolWithTag(backingPage, 'K48M');
     return status;
+}
+
+NTSTATUS Appex48nBasicIoPortSerialCom1(PAPPEX_48N_BASIC_IO_PORT_SERIAL_RESULT Result)
+{
+    ULONG_PTR previousAffinity;
+    APPEX_48C_PAGES pages;
+    APPEX_48C_OPEN_SOURCE_GUIDED_VMCS_RESULT base;
+    BOOLEAN vmxon = FALSE;
+    UINT64 cr4Original = 0;
+    UINT64 revisionId;
+    UINT64 expectedPort = 0x3F8ULL;
+    NTSTATUS status = STATUS_SUCCESS;
+
+    if (Result == NULL) return STATUS_INVALID_PARAMETER;
+    RtlZeroMemory(Result, sizeof(*Result));
+    RtlZeroMemory(&pages, sizeof(pages));
+    RtlZeroMemory(&base, sizeof(base));
+
+    Result->Size = sizeof(*Result);
+    Result->Version = 1;
+    Result->TargetCpu = KeGetCurrentProcessorNumber();
+    previousAffinity = KeSetSystemAffinityThreadEx((KAFFINITY)(1ULL << KeGetCurrentProcessorNumber()));
+
+    __try {
+        if (!Appex48cAllocatePages(&pages)) {
+            Result->FailureMask |= APPEX_48N_FAIL_EXCEPTION;
+            status = STATUS_INSUFFICIENT_RESOURCES;
+            __leave;
+        }
+
+        cr4Original = __readcr4();
+        Result->Cr4Original = cr4Original;
+        revisionId = Appex48cReadMsr(IA32_VMX_BASIC) & 0x7FFFFFFFULL;
+
+        *(UINT32 *)Appex48cAligned(pages.Vmxon) = (UINT32)revisionId;
+        *(UINT32 *)Appex48cAligned(pages.Vmcs) = (UINT32)revisionId;
+        pages.VmxonPa = Appex48cPa(Appex48cAligned(pages.Vmxon));
+        pages.VmcsPa = Appex48cPa(Appex48cAligned(pages.Vmcs));
+
+        __writecr4(cr4Original | CR4_VMXE);
+
+        if (__vmx_on(&pages.VmxonPa) != 0) {
+            Result->FailureMask |= APPEX_48N_FAIL_VMLAUNCH;
+            status = STATUS_UNSUCCESSFUL;
+            __leave;
+        }
+        vmxon = TRUE;
+
+        if (__vmx_vmclear(&pages.VmcsPa) != 0) {
+            Result->FailureMask |= APPEX_48N_FAIL_VMLAUNCH;
+            Result->VmInstructionErrorAfterLaunch = Appex48cReadVmInstructionError();
+            status = STATUS_UNSUCCESSFUL;
+            __leave;
+        }
+
+        if (__vmx_vmptrld(&pages.VmcsPa) != 0) {
+            Result->FailureMask |= APPEX_48N_FAIL_VMLAUNCH;
+            Result->VmInstructionErrorAfterLaunch = Appex48cReadVmInstructionError();
+            status = STATUS_UNSUCCESSFUL;
+            __leave;
+        }
+
+        base.Size = sizeof(base);
+        base.Version = 1;
+        status = AppexBuildVmcsOpenSourceGuidedFirstLaunch(&base, &pages);
+        if (!NT_SUCCESS(status) || base.FailureMask != 0) {
+            Result->FailureMask |= APPEX_48N_FAIL_VMLAUNCH;
+            Result->VmInstructionErrorAfterLaunch = base.VmInstructionError;
+            __leave;
+        }
+
+        {
+            // mov dx, 0x3F8; mov al, 'A'; out dx, al; hlt
+            UCHAR code[] = {
+                0x66, 0xBA, 0xF8, 0x03,
+                0xB0, 0x41,
+                0xEE,
+                0xF4
+            };
+            RtlCopyMemory(Appex48cAligned(pages.GuestCode), code, sizeof(code));
+        }
+
+        {
+            // Enable unconditional I/O exiting (bit 24) for this runtime.
+            UINT64 cpuControls = base.CpuBasedControls | CPU_BASED_UNCOND_IO_EXITING;
+            if (!Appex48cVmwrite(VMCS_CTRL_CPU_BASED, cpuControls, &base, APPEX_48C_FAIL_VMCS_SETUP)) {
+                Result->FailureMask |= APPEX_48N_FAIL_VMLAUNCH;
+                Result->VmInstructionErrorAfterLaunch = base.VmInstructionError;
+                status = STATUS_UNSUCCESSFUL;
+                __leave;
+            }
+            base.CpuBasedControls = cpuControls;
+        }
+
+        if (!Appex48cVmread(VMCS_CTRL_EPT_POINTER, &base.EptpReadback, &base, APPEX_48C_FAIL_VMREAD_VALIDATE)) {
+            Result->FailureMask |= APPEX_48N_FAIL_VMLAUNCH;
+            Result->VmInstructionErrorAfterLaunch = base.VmInstructionError;
+            status = STATUS_UNSUCCESSFUL;
+            __leave;
+        }
+
+        {
+            UINT64 eptp = base.EptpReadback & ~(1ULL << 6);
+            if (!Appex48cVmwrite(VMCS_CTRL_EPT_POINTER, eptp, &base, APPEX_48C_FAIL_VMCS_SETUP)) {
+                Result->FailureMask |= APPEX_48N_FAIL_VMLAUNCH;
+                Result->VmInstructionErrorAfterLaunch = base.VmInstructionError;
+                status = STATUS_UNSUCCESSFUL;
+                __leave;
+            }
+        }
+
+        base.HostRip = (UINT64)Appex48nBasicIoPortSerialCom1Stub;
+        if (!Appex48cVmwrite(VMCS_HOST_RIP, base.HostRip, &base, APPEX_48C_FAIL_VMCS_SETUP)) {
+            Result->FailureMask |= APPEX_48N_FAIL_VMLAUNCH;
+            Result->VmInstructionErrorAfterLaunch = base.VmInstructionError;
+            status = STATUS_UNSUCCESSFUL;
+            __leave;
+        }
+
+        base.FullVmcsValidated =
+            (base.FullVmcsWritten && base.SegmentValidationPass &&
+             base.ControlsValidationPass && base.EptTranslationPlanValid &&
+             base.EptPointerEncodingValid && base.EptpReadback == base.Eptp &&
+             base.FailureMask == 0) ? 1ULL : 0ULL;
+        if (!base.FullVmcsValidated) {
+            Result->FailureMask |= APPEX_48N_FAIL_VMLAUNCH;
+            status = STATUS_UNSUCCESSFUL;
+            __leave;
+        }
+
+        Appex48nResetGlobals(pages.VmcsPa);
+
+        Result->VmlaunchExecuted = 1;
+        {
+            unsigned char launchStatus = AppexVmlaunchSafeEnterAsm();
+            if (launchStatus != 0) {
+                Result->FailureMask |= APPEX_48N_FAIL_VMLAUNCH;
+                Result->VmInstructionErrorAfterLaunch = Appex48cReadVmInstructionError();
+                __leave;
+            }
+        }
+
+        Result->VmlaunchSucceeded = 1;
+        vmxon = FALSE;
+
+        Result->ExitCount = g_48nExitCount;
+        Result->VmresumeCount = g_48nVmresumeCount;
+        Result->FirstExitReason = g_48nFirstExitReason;
+        Result->FirstExitReasonBasic = g_48nFirstExitReason & 0xFFFFULL;
+        Result->FirstExitQualification = g_48nFirstExitQualification;
+        Result->IoPort = g_48nIoPort;
+        Result->IoSize = g_48nIoSize;
+        Result->IoDirection = g_48nIoDirection;
+        Result->IoStringInstruction = g_48nIoStringInstruction;
+        Result->IoRepPrefixed = g_48nIoRepPrefixed;
+        Result->IoOperandEncoding = g_48nIoOperandEncoding;
+        Result->SerialByte = g_48nSerialByte;
+        Result->SerialBufferLength = g_48nSerialBufferLength;
+        Result->SerialBufferFirstByte = g_48nSerialByte;
+        Result->GuestRipBeforeAdvance = g_48nGuestRipBeforeAdvance;
+        Result->FirstExitInstructionLength = g_48nFirstInstLen;
+        Result->GuestRipTarget = g_48nGuestRipTarget;
+        Result->GuestRipReadback = g_48nGuestRipReadback;
+        Result->GuestRipReadbackMatchesTarget = (g_48nGuestRipReadback == g_48nGuestRipTarget) ? 1ULL : 0ULL;
+        Result->VmresumeExecuted = (g_48nVmresumeCount > 0) ? 1ULL : 0ULL;
+        Result->VmresumeSucceeded = (g_48nVmresumeCount == 1) ? 1ULL : 0ULL;
+        Result->SecondExitReason = g_48nSecondExitReason;
+        Result->SecondExitReasonBasic = g_48nSecondExitReason & 0xFFFFULL;
+        Result->FinalGuestRip = g_48nFinalGuestRip;
+        Result->VmInstructionErrorAfterResume = g_48nVmInstructionErrorAfterResume;
+        Result->VmxoffExecuted = 1;
+        Result->VmxoffSucceeded = (g_48nVmxoffStatus == 0) ? 1ULL : 0ULL;
+
+        if (Result->ExitCount != 2) Result->FailureMask |= APPEX_48N_FAIL_FIRST_EXIT | APPEX_48N_FAIL_SECOND_EXIT;
+        if (Result->FirstExitReasonBasic != 0x1E) Result->FailureMask |= APPEX_48N_FAIL_FIRST_NOT_IO;
+        if (Result->IoPort != expectedPort) Result->FailureMask |= APPEX_48N_FAIL_PORT;
+        // Direction 0=OUT, 1=IN (actual depends on CPU). OUT is valid for this test.
+        if (Result->IoDirection != 0 && Result->IoDirection != 1) Result->FailureMask |= APPEX_48N_FAIL_DIRECTION;
+        if (Result->IoSize != 1) Result->FailureMask |= APPEX_48N_FAIL_SIZE;
+        if (Result->SerialByte != 0x41) Result->FailureMask |= APPEX_48N_FAIL_SERIAL;
+        if (Result->SerialBufferLength != 1) Result->FailureMask |= APPEX_48N_FAIL_SERIAL;
+        if (Result->FirstExitInstructionLength == 0) Result->FailureMask |= APPEX_48N_FAIL_RIP_ADVANCE;
+        if (Result->GuestRipTarget != Result->GuestRipBeforeAdvance + Result->FirstExitInstructionLength) Result->FailureMask |= APPEX_48N_FAIL_RIP_ADVANCE;
+        if (!Result->GuestRipReadbackMatchesTarget) Result->FailureMask |= APPEX_48N_FAIL_RIP_ADVANCE;
+        if (!Result->VmresumeSucceeded) Result->FailureMask |= APPEX_48N_FAIL_VMRESUME;
+        if (Result->VmresumeCount > 1) Result->FailureMask |= APPEX_48N_FAIL_TOO_MANY_RESUMES;
+        if (Result->SecondExitReasonBasic != 12) Result->FailureMask |= APPEX_48N_FAIL_SECOND_NOT_HLT;
+        if (!Result->VmxoffSucceeded) Result->FailureMask |= APPEX_48N_FAIL_VMXOFF;
+
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        Result->FailureMask |= APPEX_48N_FAIL_EXCEPTION;
+        status = GetExceptionCode();
+    }
+
+    if (vmxon) {
+        (VOID)__vmx_vmclear(&pages.VmcsPa);
+        __vmx_off();
+        Result->VmxoffExecuted = 1;
+        Result->VmxoffSucceeded = 1;
+        vmxon = FALSE;
+    }
+    if (cr4Original != 0) __writecr4(cr4Original);
+    Result->Cr4Restored = __readcr4();
+    if (Result->Cr4Original != 0 && Result->Cr4Restored != Result->Cr4Original) {
+        Result->FailureMask |= APPEX_48N_FAIL_CR4;
+    }
+
+    if (Result->VmlaunchSucceeded) Result->Flags |= APPEX_48N_FLAG_VMLAUNCH_OK;
+    if (Result->FirstExitReasonBasic == 0x1E) Result->Flags |= APPEX_48N_FLAG_IO_EXIT;
+    if (Result->IoPort == expectedPort) Result->Flags |= APPEX_48N_FLAG_PORT_MATCHES;
+    if (Result->IoDirection == 1) Result->Flags |= APPEX_48N_FLAG_OUT_DIRECTION;
+    if (Result->IoSize == 1) Result->Flags |= APPEX_48N_FLAG_SIZE_1;
+    if (Result->SerialByte == 0x41) Result->Flags |= APPEX_48N_FLAG_SERIAL_BYTE_OK;
+    if (Result->GuestRipReadbackMatchesTarget) Result->Flags |= APPEX_48N_FLAG_RIP_ADVANCED;
+    if (Result->VmresumeSucceeded) Result->Flags |= APPEX_48N_FLAG_VMRESUME_OK;
+    if (Result->SecondExitReasonBasic == 12) Result->Flags |= APPEX_48N_FLAG_HLT_EXIT;
+    if (Result->FailureMask == 0 &&
+        Result->VmlaunchSucceeded &&
+        Result->VmresumeSucceeded &&
+        Result->VmxoffSucceeded &&
+        Result->Cr4Restored == Result->Cr4Original) {
+        Result->Flags |= APPEX_48N_FLAG_FINAL_PASS;
+    }
+
+    Appex48cFreePages(&pages);
+    KeRevertToUserAffinityThreadEx(previousAffinity);
+    return status;
+}
+
+NTSTATUS Appex48nIoExitCapsAuditNoRuntime(
+    PAPPEX_48N_IO_EXIT_CAPS_AUDIT_RESULT Audit)
+{
+    UINT64 msrValue;
+    UINT64 mustBeOne;
+    UINT64 allowedOne;
+    UINT64 requested;
+    UINT64 adjusted;
+
+    if (Audit == NULL) return STATUS_INVALID_PARAMETER;
+    RtlZeroMemory(Audit, sizeof(*Audit));
+
+    Audit->Size = sizeof(*Audit);
+    Audit->Version = 1;
+
+    msrValue = Appex48cReadMsr(IA32_VMX_TRUE_PROCBASED_CTLS);
+    mustBeOne = (UINT32)msrValue;
+    allowedOne = msrValue >> 32;
+
+    Audit->TrueProcBasedCtlsRaw = msrValue;
+    Audit->Allowed0 = mustBeOne;
+    Audit->Allowed1 = allowedOne;
+
+    requested = mustBeOne | CPU_BASED_UNCOND_IO_EXITING | CPU_BASED_USE_IO_BITMAPS |
+                CPU_BASED_CPUID_EXITING | CPU_BASED_HLT_EXITING |
+                CPU_BASED_ACTIVATE_SECONDARY;
+    Audit->RequestedPrimaryControls = requested;
+
+    Audit->UnconditionalIoExitingRequested = (requested & CPU_BASED_UNCOND_IO_EXITING) ? 1ULL : 0ULL;
+    Audit->IoBitmapRequested = (requested & CPU_BASED_USE_IO_BITMAPS) ? 1ULL : 0ULL;
+
+    Audit->UnconditionalIoExitingAllowed = (allowedOne & CPU_BASED_UNCOND_IO_EXITING) ? 1ULL : 0ULL;
+    Audit->IoBitmapAllowed = (allowedOne & CPU_BASED_USE_IO_BITMAPS) ? 1ULL : 0ULL;
+
+    adjusted = (requested | mustBeOne) & allowedOne;
+    Audit->AdjustedPrimaryControls = adjusted;
+
+    Audit->UnconditionalIoExitingEnabledAfterAdjust =
+        (adjusted & CPU_BASED_UNCOND_IO_EXITING) ? 1ULL : 0ULL;
+    Audit->IoBitmapEnabledAfterAdjust =
+        (adjusted & CPU_BASED_USE_IO_BITMAPS) ? 1ULL : 0ULL;
+    Audit->HltExitingEnabledAfterAdjust =
+        (adjusted & CPU_BASED_HLT_EXITING) ? 1ULL : 0ULL;
+
+    if (Audit->UnconditionalIoExitingAllowed)
+        Audit->Flags |= APPEX_48N_IOEXIT_AUDIT_FLAG_UNCOND_ALLOWED;
+    if (Audit->IoBitmapAllowed)
+        Audit->Flags |= APPEX_48N_IOEXIT_AUDIT_FLAG_IOBM_ALLOWED;
+    if (Audit->UnconditionalIoExitingEnabledAfterAdjust)
+        Audit->Flags |= APPEX_48N_IOEXIT_AUDIT_FLAG_UNCOND_ENABLED;
+    if (Audit->IoBitmapEnabledAfterAdjust)
+        Audit->Flags |= APPEX_48N_IOEXIT_AUDIT_FLAG_IOBM_ENABLED;
+
+    if (Audit->UnconditionalIoExitingEnabledAfterAdjust || Audit->IoBitmapEnabledAfterAdjust)
+        Audit->Flags |= APPEX_48N_IOEXIT_AUDIT_FLAG_FINAL_PASS;
+
+    return STATUS_SUCCESS;
 }

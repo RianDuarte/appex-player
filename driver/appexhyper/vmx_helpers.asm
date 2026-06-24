@@ -299,6 +299,29 @@ EXTERN g_48mGuestInterruptibilityBeforeResume:QWORD
 EXTERN g_48mGuestActivityStateBeforeResume:QWORD
 EXTERN g_48mEptPointerBeforeResume:QWORD
 
+EXTERN g_48nExitCount:QWORD
+EXTERN g_48nVmresumeCount:QWORD
+EXTERN g_48nFirstExitReason:QWORD
+EXTERN g_48nFirstExitQualification:QWORD
+EXTERN g_48nIoPort:QWORD
+EXTERN g_48nIoSize:QWORD
+EXTERN g_48nIoDirection:QWORD
+EXTERN g_48nIoStringInstruction:QWORD
+EXTERN g_48nIoRepPrefixed:QWORD
+EXTERN g_48nIoOperandEncoding:QWORD
+EXTERN g_48nSerialByte:QWORD
+EXTERN g_48nSerialBufferLength:QWORD
+EXTERN g_48nGuestRipBeforeAdvance:QWORD
+EXTERN g_48nFirstInstLen:QWORD
+EXTERN g_48nGuestRipTarget:QWORD
+EXTERN g_48nGuestRipReadback:QWORD
+EXTERN g_48nSecondExitReason:QWORD
+EXTERN g_48nFinalGuestRip:QWORD
+EXTERN g_48nVmInstructionErrorAfterResume:QWORD
+EXTERN g_48nFinalVmclearStatus:QWORD
+EXTERN g_48nVmxoffStatus:QWORD
+EXTERN g_48nVmcsPa:QWORD
+
 .CODE
 
 ;==============================================================================
@@ -3063,5 +3086,208 @@ Appex48mCleanup:
     mov rsp, QWORD PTR [g_VmlaunchOrigRsp]
     jmp QWORD PTR [g_VmlaunchContRip]
 Appex48mEptMapOnDemandResumeStub ENDP
+
+;==============================================================================
+; Appex48nBasicIoPortSerialCom1Stub - Fase 4.8N.
+; Guest bytes: mov dx, 3F8h; mov al, 'A'; out dx, al; hlt
+; I/O instruction (0x3F8) -> capture AL serial byte -> advance RIP -> VMRESUME -> HLT
+; I/O EXIT_QUALIFICATION: bits 15:0=port, bit 3=direction (1=OUT, 0=IN),
+;   bits 5:4=size (0=1,1=2,3=4), bit 2=string, bit 4=REP
+;==============================================================================
+Appex48nBasicIoPortSerialCom1Stub PROC
+    ; Save guest GPRs immediately.
+    mov QWORD PTR [g_48fGuestContext + 000h], rax
+    mov QWORD PTR [g_48fGuestContext + 008h], rcx
+    mov QWORD PTR [g_48fGuestContext + 010h], rdx
+    mov QWORD PTR [g_48fGuestContext + 018h], rbx
+    mov QWORD PTR [g_48fGuestContext + 028h], rbp
+    mov QWORD PTR [g_48fGuestContext + 030h], rsi
+    mov QWORD PTR [g_48fGuestContext + 038h], rdi
+    mov QWORD PTR [g_48fGuestContext + 040h], r8
+    mov QWORD PTR [g_48fGuestContext + 048h], r9
+    mov QWORD PTR [g_48fGuestContext + 050h], r10
+    mov QWORD PTR [g_48fGuestContext + 058h], r11
+    mov QWORD PTR [g_48fGuestContext + 060h], r12
+    mov QWORD PTR [g_48fGuestContext + 068h], r13
+    mov QWORD PTR [g_48fGuestContext + 070h], r14
+    mov QWORD PTR [g_48fGuestContext + 078h], r15
+
+    mov rax, QWORD PTR [g_48nExitCount]
+    inc rax
+    mov QWORD PTR [g_48nExitCount], rax
+    cmp rax, 1
+    je Appex48nFirstExit
+    cmp rax, 2
+    je Appex48nSecondExit
+    jmp Appex48nCleanup
+
+Appex48nFirstExit:
+    ; VM_EXIT_REASON encoding 0x4402.
+    mov rcx, 04402h
+    vmread rax, rcx
+    mov QWORD PTR [g_48nFirstExitReason], rax
+    mov r11, rax
+    and r11, 0FFFFh
+    cmp r11, 01Eh
+    jne Appex48nCleanup
+
+    ; EXIT_QUALIFICATION encoding 0x6400 for I/O instruction.
+    mov rcx, 06400h
+    vmread rax, rcx
+    mov QWORD PTR [g_48nFirstExitQualification], rax
+
+    ; Decode EXIT_QUALIFICATION for I/O per Intel SDM:
+    ; bits 31:16 = port, bit 6 = operand encoding, bit 5 = REP,
+    ; bit 4 = string, bit 3 = direction (0=OUT,1=IN), bits 2:0 = size encoding
+    mov r10, rax
+    shr r10, 16
+    and r10, 0FFFFh
+    mov QWORD PTR [g_48nIoPort], r10
+
+    mov r10, rax
+    shr r10, 3
+    and r10, 1
+    mov QWORD PTR [g_48nIoDirection], r10
+
+    mov r10, rax
+    and r10, 7
+    ; size encoding: 0=1, 1=2, 2=4, 3=4 (reserved treat as 4)
+    cmp r10, 0
+    je Appex48nSize1
+    cmp r10, 1
+    je Appex48nSize2
+    mov r10, 4
+    jmp Appex48nSizeDone
+Appex48nSize1:
+    mov r10, 1
+    jmp Appex48nSizeDone
+Appex48nSize2:
+    mov r10, 2
+Appex48nSizeDone:
+    mov QWORD PTR [g_48nIoSize], r10
+
+    mov r10, rax
+    shr r10, 4
+    and r10, 1
+    mov QWORD PTR [g_48nIoStringInstruction], r10
+
+    mov r10, rax
+    shr r10, 5
+    and r10, 1
+    mov QWORD PTR [g_48nIoRepPrefixed], r10
+
+    mov r10, rax
+    shr r10, 6
+    and r10, 1
+    mov QWORD PTR [g_48nIoOperandEncoding], r10
+
+    ; Capture serial byte from guest RAX (AL = low byte of RAX).
+    mov rax, QWORD PTR [g_48fGuestContext + 000h]
+    and rax, 0FFh
+    mov QWORD PTR [g_48nSerialByte], rax
+    mov QWORD PTR [g_48nSerialBufferLength], 1
+
+    ; VM_EXIT_INSTRUCTION_LEN encoding 0x440C.
+    mov rcx, 0440Ch
+    vmread rax, rcx
+    mov QWORD PTR [g_48nFirstInstLen], rax
+
+    ; GUEST_RIP encoding 0x681E.
+    mov rcx, 0681Eh
+    vmread rax, rcx
+    mov QWORD PTR [g_48nGuestRipBeforeAdvance], rax
+
+    ; Compute and write new GUEST_RIP = rip + instruction_len.
+    add rax, QWORD PTR [g_48nFirstInstLen]
+    mov QWORD PTR [g_48nGuestRipTarget], rax
+    mov rcx, 0681Eh
+    vmwrite rcx, rax
+
+    ; Read back GUEST_RIP to verify.
+    mov rcx, 0681Eh
+    vmread rax, rcx
+    mov QWORD PTR [g_48nGuestRipReadback], rax
+
+    ; VMRESUME (max 1).
+    mov rax, QWORD PTR [g_48nVmresumeCount]
+    cmp rax, 1
+    jae Appex48nCleanup
+    inc rax
+    mov QWORD PTR [g_48nVmresumeCount], rax
+
+    ; Restore guest GPRs (except RAX which holds serial byte we captured).
+    mov rax, QWORD PTR [g_48fGuestContext + 000h]
+    mov rcx, QWORD PTR [g_48fGuestContext + 008h]
+    mov rdx, QWORD PTR [g_48fGuestContext + 010h]
+    mov rbx, QWORD PTR [g_48fGuestContext + 018h]
+    mov rbp, QWORD PTR [g_48fGuestContext + 028h]
+    mov rsi, QWORD PTR [g_48fGuestContext + 030h]
+    mov rdi, QWORD PTR [g_48fGuestContext + 038h]
+    mov r8,  QWORD PTR [g_48fGuestContext + 040h]
+    mov r9,  QWORD PTR [g_48fGuestContext + 048h]
+    mov r10, QWORD PTR [g_48fGuestContext + 050h]
+    mov r11, QWORD PTR [g_48fGuestContext + 058h]
+    mov r12, QWORD PTR [g_48fGuestContext + 060h]
+    mov r13, QWORD PTR [g_48fGuestContext + 068h]
+    mov r14, QWORD PTR [g_48fGuestContext + 070h]
+    mov r15, QWORD PTR [g_48fGuestContext + 078h]
+
+    vmresume
+
+    ; VMRESUME returns here only on VMfail.
+    setz al
+    setc dl
+    movzx eax, al
+    shl dl, 1
+    or al, dl
+    movzx eax, al
+    mov QWORD PTR [g_48nVmInstructionErrorAfterResume], rax
+    jmp Appex48nCleanup
+
+Appex48nSecondExit:
+    ; Expected HLT.
+    mov rcx, 04402h
+    vmread rax, rcx
+    mov QWORD PTR [g_48nSecondExitReason], rax
+
+    mov rcx, 0681Eh
+    vmread rax, rcx
+    mov QWORD PTR [g_48nFinalGuestRip], rax
+
+Appex48nCleanup:
+    vmclear QWORD PTR [g_48nVmcsPa]
+    setz al
+    setc dl
+    movzx eax, al
+    shl dl, 1
+    or al, dl
+    movzx eax, al
+    mov QWORD PTR [g_48nFinalVmclearStatus], rax
+
+    vmxoff
+    setz al
+    setc dl
+    movzx eax, al
+    shl dl, 1
+    or al, dl
+    movzx eax, al
+    mov QWORD PTR [g_48nVmxoffStatus], rax
+
+    mov rax, cr4
+    mov rcx, 0FFFFFFFFFFFFDFFFh
+    and rax, rcx
+    mov cr4, rax
+
+    mov rax, QWORD PTR [g_VmlaunchSavedCr8]
+    mov cr8, rax
+
+    mov rax, QWORD PTR [g_VmlaunchSavedRflags]
+    push rax
+    popfq
+    cld
+
+    mov rsp, QWORD PTR [g_VmlaunchOrigRsp]
+    jmp QWORD PTR [g_VmlaunchContRip]
+Appex48nBasicIoPortSerialCom1Stub ENDP
 
 END
