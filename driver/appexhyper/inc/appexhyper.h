@@ -1948,6 +1948,7 @@ typedef struct _APPEX_48G_CPUID_MULTI_LEAF_RESULT {
     UINT64 CpuidOutputEdx[APPEX_48G_MAX_EXITS];
     UINT64 RipTarget[APPEX_48G_MAX_EXITS];
     UINT64 RipReadback[APPEX_48G_MAX_EXITS];
+    UINT64 RipReadbackMatchesTarget[APPEX_48G_MAX_EXITS];
 
     UINT64 FinalExitReason;
     UINT64 FinalExitReasonBasic;
@@ -2097,6 +2098,29 @@ extern volatile UINT64 g_48eVmInstructionErrorAfterResume;
 extern volatile UINT64 g_48eFinalVmclearStatus;
 extern volatile UINT64 g_48eVmxoffStatus;
 extern volatile UINT64 g_48eVmcsPa;
+
+extern volatile UINT64 g_48gExitCount;
+extern volatile UINT64 g_48gCpuidExitCount;
+extern volatile UINT64 g_48gVmresumeCount;
+extern volatile UINT64 g_48gExitReason[4];
+extern volatile UINT64 g_48gExitInstructionLen[4];
+extern volatile UINT64 g_48gExitRip[4];
+extern volatile UINT64 g_48gCpuidInputEax[4];
+extern volatile UINT64 g_48gCpuidInputEcx[4];
+extern volatile UINT64 g_48gCpuidOutputEax[4];
+extern volatile UINT64 g_48gCpuidOutputEbx[4];
+extern volatile UINT64 g_48gCpuidOutputEcx[4];
+extern volatile UINT64 g_48gCpuidOutputEdx[4];
+extern volatile UINT64 g_48gRipTarget[4];
+extern volatile UINT64 g_48gRipReadback[4];
+extern volatile UINT64 g_48gRipReadbackMatchesTarget[4];
+extern volatile UINT64 g_48gVmwriteGuestRipStatus[4];
+extern volatile UINT64 g_48gVmreadGuestRipAfterWriteStatus[4];
+extern volatile UINT64 g_48gVmresumeStatus;
+extern volatile UINT64 g_48gVmInstructionErrorAfterResume;
+extern volatile UINT64 g_48gFinalVmclearStatus;
+extern volatile UINT64 g_48gVmxoffStatus;
+extern volatile UINT64 g_48gVmcsPa;
 
 #ifdef __cplusplus
 }

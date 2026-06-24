@@ -132,3 +132,43 @@ C:\APPEXTest\logs\48f_rerun1_sequence_20260623_202215.log
 C:\APPEXTest\logs\48f_rerun1_cpuid_emulation_after_context_fix_20260623_202215.log
 C:\APPEXTest\logs\48f_rerun1_post_events_recent.txt
 ```
+
+## Continuidade - 4.8G
+
+A fase 4.8G foi criada para corrigir a entrada CPUID nao controlada observada na 4.8F-RERUN1:
+
+```text
+4.8F CpuidInputEax = 0xB000000B
+4.8F CpuidInputEcx = 0x40BEFE000
+```
+
+Na 4.8G o guest inicializa explicitamente `EAX` e `ECX` antes de cada CPUID:
+
+```asm
+mov eax, 0
+xor ecx, ecx
+cpuid
+mov eax, 1
+xor ecx, ecx
+cpuid
+hlt
+```
+
+Resultado 4.8G:
+
+```text
+IOCTL 0x848: PASS
+CPUID[0] input: EAX=0, ECX=0
+CPUID[1] input: EAX=1, ECX=0
+VMRESUME count = 2
+Final exit = HLT 0xC
+FailureMask = 0x0
+Novo BSOD/freeze: nao observado
+Signed/deployed SHA256: D560596DD1BD3D9656A06146DB783F2F2CCA1F7F61BAFEE890564979B20958AC
+```
+
+Detalhes:
+
+```text
+docs/FASE_4_8G_CPUID_MULTI_LEAF_EMULATION.md
+```

@@ -283,6 +283,9 @@ static NTSTATUS Appex48fCpuidEmulationBasicWrapper(
 static NTSTATUS Appex48fVmexitStubContextAuditNoRuntimeWrapper(
     APPEX_DEVICE_EXTENSION* DevExt,
     PAPPEX_48F_VMEXIT_STUB_CONTEXT_AUDIT Audit);
+static NTSTATUS Appex48gCpuidMultiLeafEmulationWrapper(
+    APPEX_DEVICE_EXTENSION* DevExt,
+    PAPPEX_48G_CPUID_MULTI_LEAF_RESULT Result);
 static VOID     AppexSyncVcpuCoreFromLegacy(APPEX_DEVICE_EXTENSION* DevExt);
 
 NTSTATUS DriverEntry(PDRIVER_OBJECT DriverObject, PUNICODE_STRING RegistryPath)
@@ -1635,6 +1638,16 @@ static NTSTATUS Appex48fVmexitStubContextAuditNoRuntimeWrapper(
 
     if (!Audit) return STATUS_INVALID_PARAMETER;
     return Appex48fVmexitStubContextAuditNoRuntime(Audit);
+}
+
+static NTSTATUS Appex48gCpuidMultiLeafEmulationWrapper(
+    APPEX_DEVICE_EXTENSION* DevExt,
+    PAPPEX_48G_CPUID_MULTI_LEAF_RESULT Result)
+{
+    UNREFERENCED_PARAMETER(DevExt);
+
+    if (!Result) return STATUS_INVALID_PARAMETER;
+    return Appex48gCpuidMultiLeafEmulation(Result);
 }
 
 static NTSTATUS AppexAllocHostStack(APPEX_DEVICE_EXTENSION* DevExt,
@@ -5720,6 +5733,22 @@ NTSTATUS AppexDeviceControl(PDEVICE_OBJECT DeviceObject, PIRP Irp)
             status = Appex48fCpuidEmulationBasicWrapper(devExt,
                 (PAPPEX_48F_CPUID_EMULATION_RESULT)outputBuffer);
             bytesReturned = sizeof(APPEX_48F_CPUID_EMULATION_RESULT);
+            break;
+        }
+
+        case IOCTL_APPEX_48G_CPUID_MULTI_LEAF_EMULATION:
+        {
+            status = AppexGetBufferedOutput(Irp,
+                                            irpSp,
+                                            sizeof(APPEX_48G_CPUID_MULTI_LEAF_RESULT),
+                                            &outputBuffer);
+            if (!NT_SUCCESS(status)) {
+                break;
+            }
+            RtlZeroMemory(outputBuffer, sizeof(APPEX_48G_CPUID_MULTI_LEAF_RESULT));
+            status = Appex48gCpuidMultiLeafEmulationWrapper(devExt,
+                (PAPPEX_48G_CPUID_MULTI_LEAF_RESULT)outputBuffer);
+            bytesReturned = sizeof(APPEX_48G_CPUID_MULTI_LEAF_RESULT);
             break;
         }
 

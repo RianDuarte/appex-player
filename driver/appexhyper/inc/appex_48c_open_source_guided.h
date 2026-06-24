@@ -19,3 +19,6 @@ NTSTATUS Appex48fCpuidEmulationBasic(
 
 NTSTATUS Appex48fVmexitStubContextAuditNoRuntime(
     PAPPEX_48F_VMEXIT_STUB_CONTEXT_AUDIT Audit);
+
+NTSTATUS Appex48gCpuidMultiLeafEmulation(
+    PAPPEX_48G_CPUID_MULTI_LEAF_RESULT Result);

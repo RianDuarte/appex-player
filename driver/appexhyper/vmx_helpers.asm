@@ -109,6 +109,29 @@ EXTERN g_48fVmxoffStatus:QWORD
 EXTERN g_48fVmcsPa:QWORD
 EXTERN g_48fGuestContext:QWORD
 
+; Fase 4.8G: CPUID multi-leaf globals
+EXTERN g_48gExitCount:QWORD
+EXTERN g_48gCpuidExitCount:QWORD
+EXTERN g_48gVmresumeCount:QWORD
+EXTERN g_48gExitReason:QWORD
+EXTERN g_48gExitInstructionLen:QWORD
+EXTERN g_48gExitRip:QWORD
+EXTERN g_48gCpuidOutputEax:QWORD
+EXTERN g_48gCpuidOutputEbx:QWORD
+EXTERN g_48gCpuidOutputEcx:QWORD
+EXTERN g_48gCpuidOutputEdx:QWORD
+EXTERN g_48gRipTarget:QWORD
+EXTERN g_48gRipReadback:QWORD
+EXTERN g_48gRipReadbackMatchesTarget:QWORD
+EXTERN g_48gVmwriteGuestRipStatus:QWORD
+EXTERN g_48gVmreadGuestRipAfterWriteStatus:QWORD
+EXTERN g_48gVmresumeStatus:QWORD
+EXTERN g_48gVmInstructionErrorAfterResume:QWORD
+EXTERN g_48gFinalVmclearStatus:QWORD
+EXTERN g_48gVmxoffStatus:QWORD
+EXTERN g_48gVmcsPa:QWORD
+EXTERN Appex48gCpuidHandler:PROC
+
 .CODE
 
 ;==============================================================================
@@ -1406,5 +1429,210 @@ Appex48fCleanup:
     mov rsp, QWORD PTR [g_VmlaunchOrigRsp]
     jmp QWORD PTR [g_VmlaunchContRip]
 Appex48fCpuidEmulationBasicStub ENDP
+
+;==============================================================================
+; Appex48gCpuidMultiLeafStub - Fase 4.8G.
+; Guest bytes: mov eax,0; xor ecx,ecx; cpuid; mov eax,1; xor ecx,ecx; cpuid; hlt.
+; At most two VMRESUMEs. CPUID exits call a tiny C handler after saving all guest
+; GPRs into g_48fGuestContext; no DbgPrint and no unbounded loop.
+;==============================================================================
+Appex48gCpuidMultiLeafStub PROC
+    ; Save guest GPRs immediately on every VMEXIT.
+    mov QWORD PTR [g_48fGuestContext + 000h], rax
+    mov QWORD PTR [g_48fGuestContext + 008h], rcx
+    mov QWORD PTR [g_48fGuestContext + 010h], rdx
+    mov QWORD PTR [g_48fGuestContext + 018h], rbx
+    mov QWORD PTR [g_48fGuestContext + 028h], rbp
+    mov QWORD PTR [g_48fGuestContext + 030h], rsi
+    mov QWORD PTR [g_48fGuestContext + 038h], rdi
+    mov QWORD PTR [g_48fGuestContext + 040h], r8
+    mov QWORD PTR [g_48fGuestContext + 048h], r9
+    mov QWORD PTR [g_48fGuestContext + 050h], r10
+    mov QWORD PTR [g_48fGuestContext + 058h], r11
+    mov QWORD PTR [g_48fGuestContext + 060h], r12
+    mov QWORD PTR [g_48fGuestContext + 068h], r13
+    mov QWORD PTR [g_48fGuestContext + 070h], r14
+    mov QWORD PTR [g_48fGuestContext + 078h], r15
+
+    mov rax, QWORD PTR [g_48gExitCount]
+    inc rax
+    mov QWORD PTR [g_48gExitCount], rax
+    cmp rax, 3
+    ja Appex48gCleanup
+
+    mov rbx, rax
+    dec rbx
+
+    ; VM_EXIT_REASON encoding 0x4402.
+    mov rcx, 04402h
+    vmread rax, rcx
+    lea r12, g_48gExitReason
+    mov QWORD PTR [r12 + rbx * 8], rax
+    mov r11, rax
+    and r11, 0FFFFh
+
+    ; VM_EXIT_INSTRUCTION_LEN encoding 0x440C.
+    mov rcx, 0440Ch
+    vmread rax, rcx
+    lea r12, g_48gExitInstructionLen
+    mov QWORD PTR [r12 + rbx * 8], rax
+
+    ; GUEST_RIP encoding 0x681E.
+    mov rcx, 0681Eh
+    vmread rax, rcx
+    lea r12, g_48gExitRip
+    mov QWORD PTR [r12 + rbx * 8], rax
+
+    ; GUEST_RSP and GUEST_RFLAGS snapshots for context completeness.
+    mov rcx, 0681Ch
+    vmread rax, rcx
+    mov QWORD PTR [g_48fGuestContext + 020h], rax
+    mov rcx, 06820h
+    vmread rax, rcx
+    mov QWORD PTR [g_48fGuestContext + 080h], rax
+
+    cmp r11, 0Ah
+    je Appex48gCpuidExit
+    cmp r11, 0Ch
+    je Appex48gCleanup
+    jmp Appex48gCleanup
+
+Appex48gCpuidExit:
+    mov rax, QWORD PTR [g_48gCpuidExitCount]
+    inc rax
+    mov QWORD PTR [g_48gCpuidExitCount], rax
+
+    ; Call Appex48gCpuidHandler(exitIndex, leaf, subleaf) after saving guest GPRs.
+    ; RCX/RDX/R8 are Windows x64 args; 32 bytes shadow space, no C debug output.
+    sub rsp, 020h
+    mov rcx, rbx
+    mov rdx, QWORD PTR [g_48fGuestContext + 000h]
+    mov r8,  QWORD PTR [g_48fGuestContext + 008h]
+    call Appex48gCpuidHandler
+    add rsp, 020h
+
+    ; Target RIP = current GUEST_RIP + VM_EXIT_INSTRUCTION_LEN.
+    lea r12, g_48gExitRip
+    mov r9, QWORD PTR [r12 + rbx * 8]
+    lea r12, g_48gExitInstructionLen
+    add r9, QWORD PTR [r12 + rbx * 8]
+    lea r12, g_48gRipTarget
+    mov QWORD PTR [r12 + rbx * 8], r9
+
+    mov rcx, 0681Eh
+    vmwrite rcx, r9
+    setz al
+    setc dl
+    movzx eax, al
+    shl dl, 1
+    or al, dl
+    movzx eax, al
+    lea r12, g_48gVmwriteGuestRipStatus
+    mov QWORD PTR [r12 + rbx * 8], rax
+    test rax, rax
+    jne Appex48gCleanup
+
+    mov rcx, 0681Eh
+    vmread rax, rcx
+    setz dl
+    setc r8b
+    movzx edx, dl
+    shl r8b, 1
+    or dl, r8b
+    movzx edx, dl
+    lea r12, g_48gVmreadGuestRipAfterWriteStatus
+    mov QWORD PTR [r12 + rbx * 8], rdx
+    lea r12, g_48gRipReadback
+    mov QWORD PTR [r12 + rbx * 8], rax
+    xor r10, r10
+    lea r12, g_48gRipTarget
+    cmp rax, QWORD PTR [r12 + rbx * 8]
+    sete r10b
+    lea r12, g_48gRipReadbackMatchesTarget
+    mov QWORD PTR [r12 + rbx * 8], r10
+    test rdx, rdx
+    jne Appex48gCleanup
+    test r10, r10
+    je Appex48gCleanup
+
+    mov rax, QWORD PTR [g_48gVmresumeCount]
+    cmp rax, 2
+    jae Appex48gCleanup
+    inc rax
+    mov QWORD PTR [g_48gVmresumeCount], rax
+
+    ; Restore guest GPRs that CPUID must not modify.
+    mov rbp, QWORD PTR [g_48fGuestContext + 028h]
+    mov rsi, QWORD PTR [g_48fGuestContext + 030h]
+    mov rdi, QWORD PTR [g_48fGuestContext + 038h]
+    mov r8,  QWORD PTR [g_48fGuestContext + 040h]
+    mov r9,  QWORD PTR [g_48fGuestContext + 048h]
+    mov r10, QWORD PTR [g_48fGuestContext + 050h]
+    mov r11, QWORD PTR [g_48fGuestContext + 058h]
+    mov r12, QWORD PTR [g_48fGuestContext + 060h]
+    mov r13, QWORD PTR [g_48fGuestContext + 068h]
+    mov r14, QWORD PTR [g_48fGuestContext + 070h]
+    mov r15, QWORD PTR [g_48fGuestContext + 078h]
+
+    ; CPUID architectural outputs for this exit index.
+    lea r13, g_48gCpuidOutputEax
+    mov rax, QWORD PTR [r13 + rbx * 8]
+    lea r13, g_48gCpuidOutputEcx
+    mov rcx, QWORD PTR [r13 + rbx * 8]
+    lea r13, g_48gCpuidOutputEdx
+    mov rdx, QWORD PTR [r13 + rbx * 8]
+    lea r13, g_48gCpuidOutputEbx
+    mov rbx, QWORD PTR [r13 + rbx * 8]
+    mov r13, QWORD PTR [g_48fGuestContext + 068h]
+
+    vmresume
+
+    ; VMRESUME returns here only on VMfail.
+    setz al
+    setc dl
+    movzx eax, al
+    shl dl, 1
+    or al, dl
+    movzx eax, al
+    mov QWORD PTR [g_48gVmresumeStatus], rax
+    mov rcx, 04400h
+    vmread rax, rcx
+    mov QWORD PTR [g_48gVmInstructionErrorAfterResume], rax
+
+Appex48gCleanup:
+    vmclear QWORD PTR [g_48gVmcsPa]
+    setz al
+    setc dl
+    movzx eax, al
+    shl dl, 1
+    or al, dl
+    movzx eax, al
+    mov QWORD PTR [g_48gFinalVmclearStatus], rax
+
+    vmxoff
+    setz al
+    setc dl
+    movzx eax, al
+    shl dl, 1
+    or al, dl
+    movzx eax, al
+    mov QWORD PTR [g_48gVmxoffStatus], rax
+
+    mov rax, cr4
+    mov rcx, 0FFFFFFFFFFFFDFFFh
+    and rax, rcx
+    mov cr4, rax
+
+    mov rax, QWORD PTR [g_VmlaunchSavedCr8]
+    mov cr8, rax
+
+    mov rax, QWORD PTR [g_VmlaunchSavedRflags]
+    push rax
+    popfq
+    cld
+
+    mov rsp, QWORD PTR [g_VmlaunchOrigRsp]
+    jmp QWORD PTR [g_VmlaunchContRip]
+Appex48gCpuidMultiLeafStub ENDP
 
 END
