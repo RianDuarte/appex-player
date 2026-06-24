@@ -1,6 +1,6 @@
-; 4.8Y Guest Kernel - #PF handler (GPA 0x0200)
+; 4.8Z Guest Kernel - #PF handler (GPA 0x0300)
 bits 64
-org 0x0200
+org 0x0300
 
 pf_handler:
     mov     dx, 0x3F8

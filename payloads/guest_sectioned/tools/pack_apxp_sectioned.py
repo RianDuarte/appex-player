@@ -13,7 +13,7 @@ APPEX_48V_HEADER_SIZE = 104
 APPEX_48V_SECTION_SIZE = 32
 APPEX_48V_MAX_SECTIONS = 8
 
-SECTION_NAMES = {'TEXT': 0x54584554, 'HAND': 0x444E4148, 'DATA': 0x41544144}
+SECTION_NAMES = {'TEXT': 0x54584554, 'HAND': 0x444E4148, 'DATA': 0x41544144, 'BSS ': 0x20535342, 'STAT': 0x54415453}
 
 def compute_checksum32(data):
     return sum(data) & 0xFFFFFFFF
@@ -28,6 +28,10 @@ def main():
     parser.add_argument('--handler-gpa', type=lambda x: int(x, 16), default=0x0100, help='Handler GPA (default: 0x0100)')
     parser.add_argument('--data', help='.data section binary (optional)')
     parser.add_argument('--data-gpa', type=lambda x: int(x, 16), default=0x0200, help='Data GPA (default: 0x0200)')
+    parser.add_argument('--bss', help='.bss section binary (optional)')
+    parser.add_argument('--bss-gpa', type=lambda x: int(x, 16), default=0x0400, help='BSS GPA (default: 0x0400)')
+    parser.add_argument('--status', help='.status section binary (optional)')
+    parser.add_argument('--status-gpa', type=lambda x: int(x, 16), default=0x0500, help='Status GPA (default: 0x0500)')
     parser.add_argument('-o', '--output', required=True, help='Output .apxv file')
     parser.add_argument('--entry-gpa', type=lambda x: int(x, 16), default=0x0000)
     parser.add_argument('--stack-gpa', type=lambda x: int(x, 16), default=0x6000)
@@ -58,6 +62,16 @@ def main():
         sections_data.append(data_data)
         sections_info.append(('DATA', args.data_gpa, data_data))
 
+    if args.bss:
+        bss_data = open(args.bss, 'rb').read()
+        sections_data.append(bss_data)
+        sections_info.append(('BSS ', args.bss_gpa, bss_data))
+
+    if args.status:
+        status_data = open(args.status, 'rb').read()
+        sections_data.append(status_data)
+        sections_info.append(('STAT', args.status_gpa, status_data))
+
     section_count = len(sections_info)
     section_table_offset = APPEX_48V_HEADER_SIZE + sum(len(d) for d in sections_data)
 
@@ -76,6 +90,10 @@ def main():
         elif name_str == 'DATA':
             flags = 6  # READ|WRITE
             gpa = args.data_gpa
+        elif name_str == 'BSS ':
+            flags = 6  # READ|WRITE
+        elif name_str == 'STAT':
+            flags = 6  # READ|WRITE
         cksum = compute_checksum32(data)
         sec_entries += build_section(SECTION_NAMES[name_str], flags, gpa, file_off, len(data), cksum)
         file_off += len(data)
