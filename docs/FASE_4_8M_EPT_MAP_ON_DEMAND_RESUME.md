@@ -84,9 +84,21 @@ BackingPageIsNonPaged=1
 
 `Appex48mResetGlobals()` -> setup globais -> VMLAUNCH (sem reset entre).
 
-### INVEPT: Single-Context NOT Supported
+### INVEPT Fix (4.8M-INVEPT-FIX1)
 
-`InveptSupported=1 InveptSingleContextSupported=0` - necessita ajuste para ALL-CONTEXT.
+* `g_48mInveptType` global para tipo de INVEPT (setado pela C code)
+* Stub le `g_48mInveptType` em vez de hardcodar type 0
+* Se INVEPT falha, stub vai para cleanup sem VMRESUME
+
+### Resultado Final INVEPT
+
+```text
+InveptSupported=1
+SingleCtx=0
+AllCtx=0
+```
+
+Nesta CPU, nenhum tipo de INVEPT e suportado (nem single nem all-context). Runtime bloqueado permanentemente nesta maquina.
 
 ## Historico de Bugs
 
@@ -100,15 +112,20 @@ Correcao: globais movidos apos ResetGlobals.
 
 Detalhes em: `FASE_4_8M_BSOD1_EPT_MAP_ON_DEMAND_FORENSICS.md`
 
-## Runtime: BLOQUEADO
+## Runtime: BLOQUEADO (permanente nesta CPU)
 
-Runtime 4.8M (IOCTL 0x84F) **PERMANECE BLOQUEADO**.
+Runtime 4.8M (IOCTL 0x84F) **BLOQUEADO PERMANENTEMENTE NESTA CPU**.
 
 Auditorias no-runtime passaram, mas:
 
-1. INVEPT single-context nao e suportado nesta CPU
-2. Necessario ajustar stub para INVEPT all-context (type 1) ou contornar
-3. Fase `4.8M-RERUN1` proposta para re-run apos ajuste de INVEPT
+1. INVEPT single-context nao suportado (bit 1 = 0)
+2. INVEPT all-context nao suportado (bit 2 = 0)
+3. Nao ha tipo de INVEPT viavel para invalidar EPT TLB apos map-on-demand
+4. Sem INVEPT, VMRESUME apos modificar EPT entries nao e seguro
+
+4.8M-RERUN1: **NAO LIBERADO**
+
+Alternativa: usar VMXOFF/VMXON cycle entre EPT map e re-entrada do guest, ou executar em CPU com suporte a INVEPT.
 
 ## Arquivos
 

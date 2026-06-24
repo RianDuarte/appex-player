@@ -302,17 +302,41 @@ Nao usa GPA (0x5000) como HPA
 Nao usa VA como HPA
 ```
 
-### INVEPT Observation
+### INVEPT Observation (Audit 1)
 
-O audit mostra `InveptSupported=1, InveptSingleContextSupported=0`. Isto significa que INVEPT e suportado mas o tipo SINGLE_CONTEXT (type 0) NAO e suportado nesta CPU. Para o re-run 4.8M, sera necessario usar ALL-CONTEXT (type 1) se suportado, ou entao contornar a falta de invalidation EPT TLB.
+O audit 1 mostrou `InveptSupported=1, InveptSingleContextSupported=0`. Necessario verificar all-context.
+
+### INVEPT Fix: 4.8M-INVEPT-FIX1
+
+Implementado em 2026-06-24:
+
+* Adicionado `g_48mInveptType` global, setado pela C code baseado em `IA32_VMX_EPT_VPID_CAP`
+* Stub le `g_48mInveptType` em vez de hardcodar type 0
+* Se INVEPT falha, stub vai para cleanup (nao tenta VMRESUME)
+* Audit 0x850 expandido com `InveptAllContextSupported`, `SelectedInveptType`, `RuntimeAllowedAfterInveptPolicy`
+
+### Resultado Audit 0x850 Atualizado (INVEPT-FIX1)
+
+```text
+InveptSupported=1
+SingleCtx=0        (bit 1 = 0)
+AllCtx=0           (bit 2 = 0)
+SelectedInveptType=0xFFFFFFFFFFFFFFFF (nenhum tipo valido)
+TypeValid=0
+RuntimeAllowedAfterPolicy=0
+WouldBlockWithoutFlush=1
+FailureMask=0x400  (APPEX_48M_AUDIT_FAIL_NO_VALID_INVEPT_TYPE)
+```
+
+Nesta CPU, nem single-context nem all-context INVEPT sao suportados. A unica forma de invalidar EPT TLB seria via VMXOFF/VMXON cycle ou movendo EPTP para um valor diferente e voltando.
 
 ### Status Runtime 4.8M
 
-**Runtime 4.8M (IOCTL 0x84F): BLOQUEADO** - nao liberado para rerun.
+**Runtime 4.8M (IOCTL 0x84F): BLOQUEADO permanentemente nesta CPU.**
 
-Motivo: embora todas as auditorias tenham passado, o INVEPT single-context nao e suportado nesta CPU. O runtime 4.8M precisa ser revisado para usar INVEPT all-context ou outro mecanismo de invalidacao. Alem disso, a recomendacao e executar um teste de CI/CD controlado.
+Nao ha tipo de INVEPT valido para usar. Nem single-context (type 0) nem all-context (type 1) sao suportados por esta CPU. Sem INVEPT funcional, nao e seguro executar VMRESUME apos modificar EPT entries.
 
-Fase proposta: `4.8M-RERUN1` (futura, apos ajuste de INVEPT).
+4.8M-RERUN1: **NAO LIBERADO** - bloqueado por limitacao de hardware (INVEPT indisponivel).
 
 ### SysmonDrv
 

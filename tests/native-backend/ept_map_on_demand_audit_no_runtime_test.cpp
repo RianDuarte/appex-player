@@ -58,7 +58,9 @@ int main() {
     std::printf("  EptMemoryTypeValid=%llu\n", r.EptMemoryTypeValid);
     std::printf("  BackingPageIsNonPaged=%llu\n", r.BackingPageIsNonPaged);
     std::printf("  HpaEqualsGpa=%llu HpaEqualsVa=%llu\n", r.HpaEqualsGpa, r.HpaEqualsVa);
-    std::printf("  InveptSupported=%llu InveptSingleContextSupported=%llu\n", r.InveptSupported, r.InveptSingleContextSupported);
+    std::printf("  InveptSupported=%llu SingleCtx=%llu AllCtx=%llu\n", r.InveptSupported, r.InveptSingleContextSupported, r.InveptAllContextSupported);
+    std::printf("  SelectedInveptType=%llu TypeValid=%llu\n", r.SelectedInveptType, r.SelectedInveptTypeValid);
+    std::printf("  RuntimeAllowedAfterPolicy=%llu WouldBlockWithoutFlush=%llu\n", r.RuntimeAllowedAfterInveptPolicy, r.WouldBlockRuntimeWithoutFlush);
     std::printf("  FailureMask=0x%llX Flags=0x%llX\n\n", r.FailureMask, r.Flags);
 
     std::printf("--- Validations ---\n");
@@ -112,11 +114,25 @@ int main() {
     std::printf("  BackingPageIsNonPaged=%s\n", vNonPaged ? "PASS" : "FAIL");
     pass = vNonPaged && pass;
 
-    // INVEPT support check
-    bool vInvept = (r.Flags & APPEX_48M_AUDIT_FLAG_INVEPT_CAPABLE) != 0;
-    std::printf("  InveptCapable=%s (Supported=%llu SingleCtx=%llu)\n",
-                vInvept ? "PASS" : "FAIL", r.InveptSupported, r.InveptSingleContextSupported);
-    pass = vInvept && pass;
+    // INVEPT general support
+    bool vInveptSupported = (r.Flags & APPEX_48M_AUDIT_FLAG_INVEPT_CAPABLE) != 0;
+    std::printf("  InveptCapable=%s\n", vInveptSupported ? "PASS" : "FAIL");
+    pass = vInveptSupported && pass;
+
+    // INVEPT type was selected
+    bool vTypeSelected = (r.Flags & APPEX_48M_AUDIT_FLAG_INVEPT_TYPE_SELECTED) != 0;
+    std::printf("  InveptTypeSelected=%s (Type=%llu)\n", vTypeSelected ? "PASS" : "FAIL", r.SelectedInveptType);
+    pass = vTypeSelected && pass;
+
+    // INVEPT type valid
+    bool vTypeValid = (r.SelectedInveptTypeValid == 1);
+    std::printf("  SelectedInveptTypeValid=%s\n", vTypeValid ? "PASS" : "FAIL");
+    pass = vTypeValid && pass;
+
+    // Runtime allowed after INVEPT policy
+    bool vRuntimeAllowed = (r.Flags & APPEX_48M_AUDIT_FLAG_RUNTIME_ALLOWED) != 0;
+    std::printf("  RuntimeAllowedAfterInveptPolicy=%s\n", vRuntimeAllowed ? "PASS" : "FAIL");
+    pass = vRuntimeAllowed && pass;
 
     // FailureMask must be 0
     bool vFailMask = (r.FailureMask == 0);

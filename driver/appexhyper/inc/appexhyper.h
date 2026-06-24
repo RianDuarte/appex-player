@@ -2382,6 +2382,11 @@ typedef struct _APPEX_48M_EPT_MAP_ON_DEMAND_AUDIT_RESULT {
     UINT64 HpaEqualsVa;
     UINT64 InveptSupported;
     UINT64 InveptSingleContextSupported;
+    UINT64 InveptAllContextSupported;
+    UINT64 SelectedInveptType;
+    UINT64 SelectedInveptTypeValid;
+    UINT64 RuntimeAllowedAfterInveptPolicy;
+    UINT64 WouldBlockRuntimeWithoutFlush;
     UINT64 FailureMask;
     UINT64 Flags;
 } APPEX_48M_EPT_MAP_ON_DEMAND_AUDIT_RESULT;
@@ -2397,6 +2402,7 @@ typedef APPEX_48M_EPT_MAP_ON_DEMAND_AUDIT_RESULT *PAPPEX_48M_EPT_MAP_ON_DEMAND_A
 #define APPEX_48M_AUDIT_FAIL_HPA_IS_GPA            0x00000080ULL
 #define APPEX_48M_AUDIT_FAIL_HPA_IS_VA             0x00000100ULL
 #define APPEX_48M_AUDIT_FAIL_INVEPT_NOT_SUPPORTED  0x00000200ULL
+#define APPEX_48M_AUDIT_FAIL_NO_VALID_INVEPT_TYPE  0x00000400ULL
 
 #define APPEX_48M_AUDIT_FLAG_BACKING_VA_VALID      0x00000001ULL
 #define APPEX_48M_AUDIT_FLAG_BACKING_HPA_VALID     0x00000002ULL
@@ -2409,7 +2415,13 @@ typedef APPEX_48M_EPT_MAP_ON_DEMAND_AUDIT_RESULT *PAPPEX_48M_EPT_MAP_ON_DEMAND_A
 #define APPEX_48M_AUDIT_FLAG_HPA_NOT_GPA           0x00000100ULL
 #define APPEX_48M_AUDIT_FLAG_HPA_NOT_VA            0x00000200ULL
 #define APPEX_48M_AUDIT_FLAG_INVEPT_CAPABLE        0x00000400ULL
+#define APPEX_48M_AUDIT_FLAG_INVEPT_TYPE_SELECTED  0x00000800ULL
+#define APPEX_48M_AUDIT_FLAG_RUNTIME_ALLOWED       0x00001000ULL
 #define APPEX_48M_AUDIT_FLAG_FINAL_PASS            0x80000000ULL
+
+// INVEPT type constants
+#define APPEX_INVEPT_SINGLE_CONTEXT  0ULL
+#define APPEX_INVEPT_ALL_CONTEXT     1ULL
 
 // ASM helpers (implementados em vmx_helpers.asm)
 void AppexAsmReadGdtr(PAPPEX_DTR Dtr);
@@ -2705,6 +2717,7 @@ extern volatile UINT64 g_48mVmcsPa;
 extern volatile UINT64 g_48mEptPtVa;
 extern volatile UINT64 g_48mNewEptEntry;
 extern volatile UINT64 g_48mEptp;
+extern volatile UINT64 g_48mInveptType;
 
 #ifdef __cplusplus
 }

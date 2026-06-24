@@ -283,6 +283,7 @@ EXTERN g_48mVmcsPa:QWORD
 EXTERN g_48mEptPtVa:QWORD
 EXTERN g_48mNewEptEntry:QWORD
 EXTERN g_48mEptp:QWORD
+EXTERN g_48mInveptType:QWORD
 
 .CODE
 
@@ -2778,7 +2779,8 @@ Appex48lBasicEptViolationHandlerStub ENDP
 ;==============================================================================
 ; Appex48mEptMapOnDemandResumeStub - Fase 4.8M.
 ; Guest bytes: mov rax, 5000h; mov rax, [rax]; hlt
-; EPT violation on GPA 0x5000 -> map EPT PT[5] -> INVEPT -> VMRESUME
+; EPT violation on GPA 0x5000 -> map EPT PT[5] -> INVEPT (type from g_48mInveptType) -> VMRESUME
+; INVEPT type selection: single-context if supported, else all-context (set by C code)
 ; Second exit on HLT -> capture RAX -> cleanup
 ;==============================================================================
 Appex48mEptMapOnDemandResumeStub PROC
@@ -2873,14 +2875,14 @@ Appex48mFirstExit:
     mov QWORD PTR [rcx + 028h], rax      ; PT[5] at offset 5*8 = 0x28
     mov QWORD PTR [g_48mEptEntryAfter], rax
 
-    ; INVEPT single-context.
+    ; INVEPT - type from g_48mInveptType (set by C code based on CPU caps).
     mov QWORD PTR [g_48mInveptAttempted], 1
     sub rsp, 16
     mov rax, QWORD PTR [g_48mEptp]
-    mov QWORD PTR [rsp], rax
-    mov QWORD PTR [rsp + 8], 0
-    mov rcx, 0            ; INVEPT_SINGLE_CONTEXT
-    mov rdx, rsp
+    mov QWORD PTR [rsp], rax          ; descriptor.epTP
+    mov QWORD PTR [rsp + 8], 0        ; descriptor.reserved (must be 0)
+    mov rcx, QWORD PTR [g_48mInveptType]  ; type: 0=single-ctx, 1=all-ctx
+    mov rdx, rsp                      ; descriptor pointer
     invept rcx, oword ptr [rdx]
     setz al
     setc dl
@@ -2890,6 +2892,9 @@ Appex48mFirstExit:
     movzx eax, al
     mov QWORD PTR [g_48mInveptSucceeded], rax
     add rsp, 16
+    ; If INVEPT failed (nonzero status), skip VMRESUME -> go to cleanup.
+    cmp QWORD PTR [g_48mInveptSucceeded], 0
+    jne Appex48mCleanup
 
     ; Restore guest RSP and RFLAGS.
     mov rcx, 0681Ch

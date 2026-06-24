@@ -358,6 +358,7 @@ volatile UINT64 g_48mVmcsPa = 0;
 volatile UINT64 g_48mEptPtVa = 0;
 volatile UINT64 g_48mNewEptEntry = 0;
 volatile UINT64 g_48mEptp = 0;
+volatile UINT64 g_48mInveptType = 0;
 
 typedef struct _APPEX_48C_PAGES {
     PVOID Vmxon;
@@ -3440,6 +3441,7 @@ static VOID Appex48mResetGlobals(UINT64 VmcsPa)
     g_48mEptPtVa = 0;
     g_48mNewEptEntry = 0;
     g_48mEptp = 0;
+    g_48mInveptType = 0;
     RtlZeroMemory((PVOID)&g_48fGuestContext, sizeof(g_48fGuestContext));
 }
 
@@ -3567,6 +3569,16 @@ NTSTATUS Appex48mBasicEptMapOnDemandResume(PAPPEX_48M_EPT_MAP_ON_DEMAND_RESULT R
         g_48mNewEptEntry = newEptEntry;
         g_48mEptp = base.EptpReadback & ~(1ULL << 6);
         g_48mExpectedLoadedValue = expectedValue;
+
+        {
+            UINT64 eptCap = Appex48cReadMsr(IA32_VMX_EPT_VPID_CAP);
+            if (eptCap & (1ULL << 1))
+                g_48mInveptType = APPEX_INVEPT_SINGLE_CONTEXT;
+            else if (eptCap & (1ULL << 2))
+                g_48mInveptType = APPEX_INVEPT_ALL_CONTEXT;
+            else
+                g_48mInveptType = 0xFFFFFFFFFFFFFFFFULL;
+        }
 
         Result->VmlaunchExecuted = 1;
         {
@@ -3709,6 +3721,11 @@ NTSTATUS Appex48mEptMapOnDemandAuditNoRuntime(
     Audit->HpaEqualsVa = 0;
     Audit->InveptSupported = 0;
     Audit->InveptSingleContextSupported = 0;
+    Audit->InveptAllContextSupported = 0;
+    Audit->SelectedInveptType = 0xFFFFFFFFFFFFFFFFULL;
+    Audit->SelectedInveptTypeValid = 0;
+    Audit->RuntimeAllowedAfterInveptPolicy = 0;
+    Audit->WouldBlockRuntimeWithoutFlush = 0;
 
     Audit->Flags |= APPEX_48M_AUDIT_FLAG_BACKING_VA_VALID;
 
@@ -3764,11 +3781,42 @@ NTSTATUS Appex48mEptMapOnDemandAuditNoRuntime(
     eptCapMsr = Appex48cReadMsr(IA32_VMX_EPT_VPID_CAP);
     Audit->InveptSupported = (eptCapMsr & (1ULL << 0)) ? 1ULL : 0ULL;
     Audit->InveptSingleContextSupported = (eptCapMsr & (1ULL << 1)) ? 1ULL : 0ULL;
+    Audit->InveptAllContextSupported = (eptCapMsr & (1ULL << 2)) ? 1ULL : 0ULL;
 
-    if (Audit->InveptSupported)
-        Audit->Flags |= APPEX_48M_AUDIT_FLAG_INVEPT_CAPABLE;
-    else
+    if (!Audit->InveptSupported)
+    {
         Audit->FailureMask |= APPEX_48M_AUDIT_FAIL_INVEPT_NOT_SUPPORTED;
+        Audit->WouldBlockRuntimeWithoutFlush = 1;
+    }
+    else
+    {
+        Audit->Flags |= APPEX_48M_AUDIT_FLAG_INVEPT_CAPABLE;
+
+        if (Audit->InveptSingleContextSupported)
+        {
+            Audit->SelectedInveptType = APPEX_INVEPT_SINGLE_CONTEXT;
+            Audit->SelectedInveptTypeValid = 1;
+            Audit->RuntimeAllowedAfterInveptPolicy = 1;
+            Audit->Flags |= APPEX_48M_AUDIT_FLAG_INVEPT_TYPE_SELECTED;
+            Audit->Flags |= APPEX_48M_AUDIT_FLAG_RUNTIME_ALLOWED;
+        }
+        else if (Audit->InveptAllContextSupported)
+        {
+            Audit->SelectedInveptType = APPEX_INVEPT_ALL_CONTEXT;
+            Audit->SelectedInveptTypeValid = 1;
+            Audit->RuntimeAllowedAfterInveptPolicy = 1;
+            Audit->Flags |= APPEX_48M_AUDIT_FLAG_INVEPT_TYPE_SELECTED;
+            Audit->Flags |= APPEX_48M_AUDIT_FLAG_RUNTIME_ALLOWED;
+        }
+        else
+        {
+            Audit->SelectedInveptType = 0xFFFFFFFFFFFFFFFFULL;
+            Audit->SelectedInveptTypeValid = 0;
+            Audit->RuntimeAllowedAfterInveptPolicy = 0;
+            Audit->WouldBlockRuntimeWithoutFlush = 1;
+            Audit->FailureMask |= APPEX_48M_AUDIT_FAIL_NO_VALID_INVEPT_TYPE;
+        }
+    }
 
     if (Audit->FailureMask == 0)
         Audit->Flags |= APPEX_48M_AUDIT_FLAG_FINAL_PASS;
