@@ -89,6 +89,11 @@ static const char* IoctlName(DWORD code) {
     case IOCTL_APPEX_48K_BASIC_CR0_CR4_ACCESS_EMULATION: return "48K_CR0_CR4_ACCESS_SMALL_ONLY";
     case IOCTL_APPEX_48L_BASIC_EPT_VIOLATION_HANDLER: return "48L_EPT_VIOLATION_SMALL_ONLY";
     case IOCTL_APPEX_48M_EPT_MAP_ON_DEMAND_RESUME: return "48M_EPT_MAP_ON_DEMAND_SMALL_ONLY";
+    case IOCTL_APPEX_48N_BASIC_IO_PORT_SERIAL_COM1: return "48N_IO_PORT_SERIAL_SMALL_ONLY";
+    case IOCTL_APPEX_48N_IO_EXIT_CAPS_AUDIT_NO_RUNTIME: return "48N_IO_EXIT_CAPS_SMALL_ONLY";
+    case IOCTL_APPEX_48O_BASIC_COM1_UART_IN_OUT: return "48O_COM1_IN_OUT_SMALL_ONLY";
+    case IOCTL_APPEX_48O_UART_IN_OUT_STUB_AUDIT_NO_RUNTIME: return "48O_STUB_AUDIT_SMALL_ONLY";
+    case IOCTL_APPEX_48P_BASIC_EXCEPTION_PF_DECODE: return "48P_EXCEPTION_PF_SMALL_ONLY";
     case IOCTL_APPEX_INVALID_NO_LAUNCH: return "INVALID_IOCTL";
     default: return "UNKNOWN";
     }
@@ -287,6 +292,26 @@ int main() {
     pass = ExpectControlledFailure(driver, IOCTL_APPEX_48M_EPT_MAP_ON_DEMAND_RESUME,
                                     tiny, sizeof(tiny)) && pass;
     pass = ExpectControlledFailure(driver, IOCTL_APPEX_48M_EPT_MAP_ON_DEMAND_RESUME,
+                                    dummy, 0) && pass;
+    pass = ExpectControlledFailure(driver, IOCTL_APPEX_48N_BASIC_IO_PORT_SERIAL_COM1,
+                                    tiny, sizeof(tiny)) && pass;
+    pass = ExpectControlledFailure(driver, IOCTL_APPEX_48N_BASIC_IO_PORT_SERIAL_COM1,
+                                    dummy, 0) && pass;
+    pass = ExpectControlledFailure(driver, IOCTL_APPEX_48N_IO_EXIT_CAPS_AUDIT_NO_RUNTIME,
+                                    tiny, sizeof(tiny)) && pass;
+    pass = ExpectControlledFailure(driver, IOCTL_APPEX_48N_IO_EXIT_CAPS_AUDIT_NO_RUNTIME,
+                                    dummy, 0) && pass;
+    pass = ExpectControlledFailure(driver, IOCTL_APPEX_48O_BASIC_COM1_UART_IN_OUT,
+                                    tiny, sizeof(tiny)) && pass;
+    pass = ExpectControlledFailure(driver, IOCTL_APPEX_48O_BASIC_COM1_UART_IN_OUT,
+                                    dummy, 0) && pass;
+    pass = ExpectControlledFailure(driver, IOCTL_APPEX_48O_UART_IN_OUT_STUB_AUDIT_NO_RUNTIME,
+                                    tiny, sizeof(tiny)) && pass;
+    pass = ExpectControlledFailure(driver, IOCTL_APPEX_48O_UART_IN_OUT_STUB_AUDIT_NO_RUNTIME,
+                                    dummy, 0) && pass;
+    pass = ExpectControlledFailure(driver, IOCTL_APPEX_48P_BASIC_EXCEPTION_PF_DECODE,
+                                    tiny, sizeof(tiny)) && pass;
+    pass = ExpectControlledFailure(driver, IOCTL_APPEX_48P_BASIC_EXCEPTION_PF_DECODE,
                                     dummy, 0) && pass;
     // 4.8F context audit is no-runtime, but buffer audit still uses tiny/zero only.
     pass = ExpectControlledFailure(driver, IOCTL_APPEX_48F_VMEXIT_STUB_CONTEXT_AUDIT_NO_RUNTIME,

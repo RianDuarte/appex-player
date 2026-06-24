@@ -55,3 +55,6 @@ NTSTATUS Appex48oBasicCom1UartInOut(
 
 NTSTATUS Appex48oUartInOutStubAuditNoRuntime(
     PAPPEX_48O_UART_IN_OUT_STUB_AUDIT_RESULT Audit);
+
+NTSTATUS Appex48pBasicExceptionPfDecode(
+    PAPPEX_48P_BASIC_EXCEPTION_PF_RESULT Result);

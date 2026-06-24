@@ -157,3 +157,17 @@ tests/native-backend/uart_in_out_stub_audit_no_runtime_test.cpp
 tests/native-backend/basic_com1_uart_in_out_test.cpp
 docs/FASE_4_8O_BSOD1_COM1_IN_OUT_FORENSICS.md
 ```
+
+## Proxima fase: 4.8P
+
+A fase seguinte adiciona `IOCTL_APPEX_48P_BASIC_EXCEPTION_PF_DECODE = 0x855` para decodificar o primeiro VMEXIT por exception (`#PF`, vector 14).
+
+Disciplina mantida:
+
+- audits antes de runtime;
+- uma unica execucao runtime autorizada;
+- zero VMRESUME apos exception na 4.8P;
+- controlled stop em vez de reinjecao de exception;
+- nao usar rota antiga `0x841` nem Stage0/SAFE/Stage1/Stage2/Test17.
+
+Status em 2026-06-24: 4.8P passou com `ExitCount=1`, `VmresumeCount=0`, `FirstExitReasonBasic=0`, `IntrInfoVector=14`, `ExitQualification=0x7000`, `GuestRip=0xA`, `FailureMask=0`.

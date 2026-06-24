@@ -353,6 +353,25 @@ EXTERN g_48oFinalVmclearStatus:QWORD
 EXTERN g_48oVmxoffStatus:QWORD
 EXTERN g_48oVmcsPa:QWORD
 
+; Fase 4.8P: basic exception #PF decode globals
+EXTERN g_48pExitCount:QWORD
+EXTERN g_48pVmresumeCount:QWORD
+EXTERN g_48pFirstExitReason:QWORD
+EXTERN g_48pExitQualification:QWORD
+EXTERN g_48pVmExitIntrInfo:QWORD
+EXTERN g_48pVmExitIntrErrorCode:QWORD
+EXTERN g_48pIdtVectoringInfo:QWORD
+EXTERN g_48pGuestRip:QWORD
+EXTERN g_48pGuestLinearAddress:QWORD
+EXTERN g_48pGuestLinearAddressCaptured:QWORD
+EXTERN g_48pGuestCr2Value:QWORD
+EXTERN g_48pGuestCr2Captured:QWORD
+EXTERN g_48pExpectedException:QWORD
+EXTERN g_48pControlledStop:QWORD
+EXTERN g_48pFinalVmclearStatus:QWORD
+EXTERN g_48pVmxoffStatus:QWORD
+EXTERN g_48pVmcsPa:QWORD
+
 .CODE
 
 ;==============================================================================
@@ -3637,5 +3656,132 @@ Appex48oCleanup:
     mov rsp, QWORD PTR [g_VmlaunchOrigRsp]
     jmp QWORD PTR [g_VmlaunchContRip]
 Appex48oBasicCom1UartInOutStub ENDP
+
+;==============================================================================
+; Appex48pBasicExceptionPfDecodeStub - Fase 4.8P.
+; Guest bytes: mov rax, 7000h; mov rax, [rax]; hlt
+; PT[7] is not-present, page-table pages remain EPT-mapped, so the first exit
+; should be exception/NMI with VM_EXIT_INTR_INFO vector 14 (#PF).
+; No VMRESUME - controlled stop after decoding the exception.
+;==============================================================================
+Appex48pBasicExceptionPfDecodeStub PROC
+    ; Save guest GPRs immediately.
+    mov QWORD PTR [g_48fGuestContext + 000h], rax
+    mov QWORD PTR [g_48fGuestContext + 008h], rcx
+    mov QWORD PTR [g_48fGuestContext + 010h], rdx
+    mov QWORD PTR [g_48fGuestContext + 018h], rbx
+    mov QWORD PTR [g_48fGuestContext + 028h], rbp
+    mov QWORD PTR [g_48fGuestContext + 030h], rsi
+    mov QWORD PTR [g_48fGuestContext + 038h], rdi
+    mov QWORD PTR [g_48fGuestContext + 040h], r8
+    mov QWORD PTR [g_48fGuestContext + 048h], r9
+    mov QWORD PTR [g_48fGuestContext + 050h], r10
+    mov QWORD PTR [g_48fGuestContext + 058h], r11
+    mov QWORD PTR [g_48fGuestContext + 060h], r12
+    mov QWORD PTR [g_48fGuestContext + 068h], r13
+    mov QWORD PTR [g_48fGuestContext + 070h], r14
+    mov QWORD PTR [g_48fGuestContext + 078h], r15
+
+    mov rax, QWORD PTR [g_48pExitCount]
+    inc rax
+    mov QWORD PTR [g_48pExitCount], rax
+    cmp rax, 1
+    jne Appex48pCleanup
+
+    ; VM_EXIT_REASON encoding 0x4402. Exception/NMI basic reason is 0.
+    mov rcx, 04402h
+    vmread rax, rcx
+    mov QWORD PTR [g_48pFirstExitReason], rax
+
+    ; EXIT_QUALIFICATION for page fault exits carries the faulting linear address.
+    mov rcx, 06400h
+    vmread rax, rcx
+    mov QWORD PTR [g_48pExitQualification], rax
+    mov QWORD PTR [g_48pGuestLinearAddress], rax
+    mov QWORD PTR [g_48pGuestLinearAddressCaptured], 1
+
+    ; VM_EXIT_INTR_INFO encoding 0x4404.
+    mov rcx, 04404h
+    vmread rax, rcx
+    mov QWORD PTR [g_48pVmExitIntrInfo], rax
+
+    ; VM_EXIT_INTR_ERROR_CODE encoding 0x4406.
+    mov rcx, 04406h
+    vmread rax, rcx
+    mov QWORD PTR [g_48pVmExitIntrErrorCode], rax
+
+    ; IDT_VECTORING_INFO_FIELD encoding 0x4408.
+    mov rcx, 04408h
+    vmread rax, rcx
+    mov QWORD PTR [g_48pIdtVectoringInfo], rax
+
+    ; GUEST_RIP encoding 0x681E.
+    mov rcx, 0681Eh
+    vmread rax, rcx
+    mov QWORD PTR [g_48pGuestRip], rax
+
+    ; CR2 is not a VMCS guest-state field; capture current CR2 after VMEXIT.
+    mov rax, cr2
+    mov QWORD PTR [g_48pGuestCr2Value], rax
+    mov QWORD PTR [g_48pGuestCr2Captured], 1
+
+    ; Mark expected exception only for exception/NMI + valid hardware exception #PF.
+    mov rax, QWORD PTR [g_48pFirstExitReason]
+    and rax, 0FFFFh
+    cmp rax, 0
+    jne Appex48pMarkStopOnly
+
+    mov rax, QWORD PTR [g_48pVmExitIntrInfo]
+    bt rax, 31
+    jnc Appex48pMarkStopOnly
+    mov rcx, rax
+    and rcx, 0FFh
+    cmp rcx, 14
+    jne Appex48pMarkStopOnly
+    mov rcx, rax
+    shr rcx, 8
+    and rcx, 7
+    cmp rcx, 3
+    jne Appex48pMarkStopOnly
+    mov QWORD PTR [g_48pExpectedException], 1
+
+Appex48pMarkStopOnly:
+    mov QWORD PTR [g_48pControlledStop], 1
+
+Appex48pCleanup:
+    vmclear QWORD PTR [g_48pVmcsPa]
+    setz al
+    setc dl
+    movzx eax, al
+    shl dl, 1
+    or al, dl
+    movzx eax, al
+    mov QWORD PTR [g_48pFinalVmclearStatus], rax
+
+    vmxoff
+    setz al
+    setc dl
+    movzx eax, al
+    shl dl, 1
+    or al, dl
+    movzx eax, al
+    mov QWORD PTR [g_48pVmxoffStatus], rax
+
+    mov rax, cr4
+    mov rcx, 0FFFFFFFFFFFFDFFFh
+    and rax, rcx
+    mov cr4, rax
+
+    mov rax, QWORD PTR [g_VmlaunchSavedCr8]
+    mov cr8, rax
+
+    mov rax, QWORD PTR [g_VmlaunchSavedRflags]
+    push rax
+    popfq
+    cld
+
+    mov rsp, QWORD PTR [g_VmlaunchOrigRsp]
+    jmp QWORD PTR [g_VmlaunchContRip]
+Appex48pBasicExceptionPfDecodeStub ENDP
 
 END

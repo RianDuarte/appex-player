@@ -316,6 +316,9 @@ static NTSTATUS Appex48oBasicCom1UartInOutWrapper(
 static NTSTATUS Appex48oUartInOutStubAuditNoRuntimeWrapper(
     APPEX_DEVICE_EXTENSION* DevExt,
     PAPPEX_48O_UART_IN_OUT_STUB_AUDIT_RESULT Audit);
+static NTSTATUS Appex48pBasicExceptionPfDecodeWrapper(
+    APPEX_DEVICE_EXTENSION* DevExt,
+    PAPPEX_48P_BASIC_EXCEPTION_PF_RESULT Result);
 static VOID     AppexSyncVcpuCoreFromLegacy(APPEX_DEVICE_EXTENSION* DevExt);
 
 NTSTATUS DriverEntry(PDRIVER_OBJECT DriverObject, PUNICODE_STRING RegistryPath)
@@ -1776,6 +1779,15 @@ static NTSTATUS Appex48oUartInOutStubAuditNoRuntimeWrapper(
     UNREFERENCED_PARAMETER(DevExt);
     if (!Audit) return STATUS_INVALID_PARAMETER;
     return Appex48oUartInOutStubAuditNoRuntime(Audit);
+}
+
+static NTSTATUS Appex48pBasicExceptionPfDecodeWrapper(
+    APPEX_DEVICE_EXTENSION* DevExt,
+    PAPPEX_48P_BASIC_EXCEPTION_PF_RESULT Result)
+{
+    UNREFERENCED_PARAMETER(DevExt);
+    if (!Result) return STATUS_INVALID_PARAMETER;
+    return Appex48pBasicExceptionPfDecode(Result);
 }
 
 static NTSTATUS AppexAllocHostStack(APPEX_DEVICE_EXTENSION* DevExt,
@@ -6067,6 +6079,22 @@ NTSTATUS AppexDeviceControl(PDEVICE_OBJECT DeviceObject, PIRP Irp)
             status = Appex48oUartInOutStubAuditNoRuntimeWrapper(devExt,
                 (PAPPEX_48O_UART_IN_OUT_STUB_AUDIT_RESULT)outputBuffer);
             bytesReturned = sizeof(APPEX_48O_UART_IN_OUT_STUB_AUDIT_RESULT);
+            break;
+        }
+
+        case IOCTL_APPEX_48P_BASIC_EXCEPTION_PF_DECODE:
+        {
+            status = AppexGetBufferedOutput(Irp,
+                                            irpSp,
+                                            sizeof(APPEX_48P_BASIC_EXCEPTION_PF_RESULT),
+                                            &outputBuffer);
+            if (!NT_SUCCESS(status)) {
+                break;
+            }
+            RtlZeroMemory(outputBuffer, sizeof(APPEX_48P_BASIC_EXCEPTION_PF_RESULT));
+            status = Appex48pBasicExceptionPfDecodeWrapper(devExt,
+                (PAPPEX_48P_BASIC_EXCEPTION_PF_RESULT)outputBuffer);
+            bytesReturned = sizeof(APPEX_48P_BASIC_EXCEPTION_PF_RESULT);
             break;
         }
 

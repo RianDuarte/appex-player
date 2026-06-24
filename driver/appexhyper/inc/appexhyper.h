@@ -128,6 +128,8 @@ extern "C" {
 #define IOCTL_APPEX_48O_BASIC_COM1_UART_IN_OUT           CTL_CODE(FILE_DEVICE_UNKNOWN, 0x853, METHOD_BUFFERED, FILE_ANY_ACCESS)
 // Fase 4.8O-BSOD1: COM1 IN/OUT stub audit no-runtime. No VMXON/VMLAUNCH/VMRESUME.
 #define IOCTL_APPEX_48O_UART_IN_OUT_STUB_AUDIT_NO_RUNTIME CTL_CODE(FILE_DEVICE_UNKNOWN, 0x854, METHOD_BUFFERED, FILE_ANY_ACCESS)
+// Fase 4.8P: Basic exception page fault decode. One VMLAUNCH, #PF exception/NMI exit, zero VMRESUME.
+#define IOCTL_APPEX_48P_BASIC_EXCEPTION_PF_DECODE CTL_CODE(FILE_DEVICE_UNKNOWN, 0x855, METHOD_BUFFERED, FILE_ANY_ACCESS)
 #define IOCTL_APPEX_FREE_GUEST_REGIONS    CTL_CODE(FILE_DEVICE_UNKNOWN, 0x826, METHOD_BUFFERED, FILE_ANY_ACCESS)
 #define IOCTL_APPEX_GET_GUEST_REGIONS     CTL_CODE(FILE_DEVICE_UNKNOWN, 0x827, METHOD_BUFFERED, FILE_ANY_ACCESS)
 
@@ -2688,6 +2690,72 @@ typedef APPEX_48O_UART_IN_OUT_STUB_AUDIT_RESULT *PAPPEX_48O_UART_IN_OUT_STUB_AUD
 #define APPEX_48O_FLAG_HLT_EXIT             0x00000400ULL
 #define APPEX_48O_FLAG_FINAL_PASS           0x00000800ULL
 
+// Fase 4.8P: Basic exception Page Fault decode result
+typedef struct _APPEX_48P_BASIC_EXCEPTION_PF_RESULT {
+    UINT32 Size;
+    UINT32 Version;
+    UINT64 TargetCpu;
+    UINT64 VmlaunchExecuted;
+    UINT64 VmlaunchSucceeded;
+    UINT64 ExitCount;
+    UINT64 VmresumeCount;
+    UINT64 FirstExitReason;
+    UINT64 FirstExitReasonBasic;
+    UINT64 ExitQualification;
+    UINT64 VmExitIntrInfo;
+    UINT64 VmExitIntrErrorCode;
+    UINT64 VmExitIntrErrorCodeValid;
+    UINT64 IntrInfoValid;
+    UINT64 IntrInfoVector;
+    UINT64 IntrInfoType;
+    UINT64 IntrInfoDeliverErrorCode;
+    UINT64 IsPageFault;
+    UINT64 PageFaultErrorCode;
+    UINT64 GuestRip;
+    UINT64 GuestLinearAddressExpected;
+    UINT64 GuestLinearAddress;
+    UINT64 GuestLinearAddressCaptured;
+    UINT64 GuestCr2Value;
+    UINT64 GuestCr2Captured;
+    UINT64 IdtVectoringInfo;
+    UINT64 IdtVectoringValid;
+    UINT64 ExpectedException;
+    UINT64 ControlledStop;
+    UINT64 VmInstructionErrorAfterLaunch;
+    UINT64 VmxoffExecuted;
+    UINT64 VmxoffSucceeded;
+    UINT64 Cr4Original;
+    UINT64 Cr4Restored;
+    UINT64 FailureMask;
+    UINT64 Flags;
+} APPEX_48P_BASIC_EXCEPTION_PF_RESULT;
+typedef APPEX_48P_BASIC_EXCEPTION_PF_RESULT *PAPPEX_48P_BASIC_EXCEPTION_PF_RESULT;
+
+#define APPEX_48P_FAIL_VMLAUNCH             0x00000001ULL
+#define APPEX_48P_FAIL_FIRST_EXIT           0x00000002ULL
+#define APPEX_48P_FAIL_NOT_EXCEPTION        0x00000004ULL
+#define APPEX_48P_FAIL_INTR_INFO            0x00000008ULL
+#define APPEX_48P_FAIL_VECTOR               0x00000010ULL
+#define APPEX_48P_FAIL_TYPE                 0x00000020ULL
+#define APPEX_48P_FAIL_ERROR_CODE           0x00000040ULL
+#define APPEX_48P_FAIL_RIP                  0x00000080ULL
+#define APPEX_48P_FAIL_LINEAR_ADDRESS       0x00000100ULL
+#define APPEX_48P_FAIL_UNEXPECTED_EPT       0x00000200ULL
+#define APPEX_48P_FAIL_UNEXPECTED_HLT       0x00000400ULL
+#define APPEX_48P_FAIL_UNEXPECTED_RESUME    0x00000800ULL
+#define APPEX_48P_FAIL_VMXOFF               0x00001000ULL
+#define APPEX_48P_FAIL_CR4                  0x00002000ULL
+#define APPEX_48P_FAIL_EXCEPTION            0x00004000ULL
+
+#define APPEX_48P_FLAG_VMLAUNCH_OK          0x00000001ULL
+#define APPEX_48P_FLAG_EXCEPTION_EXIT       0x00000002ULL
+#define APPEX_48P_FLAG_PF_VECTOR            0x00000004ULL
+#define APPEX_48P_FLAG_ERROR_CODE           0x00000008ULL
+#define APPEX_48P_FLAG_CR2_CAPTURED         0x00000010ULL
+#define APPEX_48P_FLAG_LINEAR_CAPTURED      0x00000020ULL
+#define APPEX_48P_FLAG_CONTROLLED_STOP      0x00000040ULL
+#define APPEX_48P_FLAG_FINAL_PASS           0x00000080ULL
+
 // ASM helpers (implementados em vmx_helpers.asm)
 void AppexAsmReadGdtr(PAPPEX_DTR Dtr);
 void AppexAsmReadIdtr(PAPPEX_DTR Dtr);
@@ -2720,6 +2788,7 @@ void Appex48lBasicEptViolationHandlerStub(void); // Fase 4.8L: EPT violation han
 void Appex48mEptMapOnDemandResumeStub(void); // Fase 4.8M: EPT map-on-demand with one VMRESUME
 void Appex48nBasicIoPortSerialCom1Stub(void); // Fase 4.8N: I/O port serial COM1 handler with one VMRESUME
 void Appex48oBasicCom1UartInOutStub(void); // Fase 4.8O: COM1 UART IN OUT emulation with 2 VMRESUMEs
+void Appex48pBasicExceptionPfDecodeStub(void); // Fase 4.8P: #PF exception/NMI decode, zero VMRESUME
 void AppexGuestCpuidCodeAsm(void);  // Fase 4.5I: guest code in executable driver .text
 UCHAR AppexVmlaunchSafeEnterAsm(void);  // safe ASM VMLAUNCH trampoline
 UCHAR AppexAsmVmxOffStatus(void);
@@ -3052,6 +3121,24 @@ extern volatile UINT64 g_48oVmInstructionErrorAfterResume;
 extern volatile UINT64 g_48oFinalVmclearStatus;
 extern volatile UINT64 g_48oVmxoffStatus;
 extern volatile UINT64 g_48oVmcsPa;
+
+extern volatile UINT64 g_48pExitCount;
+extern volatile UINT64 g_48pVmresumeCount;
+extern volatile UINT64 g_48pFirstExitReason;
+extern volatile UINT64 g_48pExitQualification;
+extern volatile UINT64 g_48pVmExitIntrInfo;
+extern volatile UINT64 g_48pVmExitIntrErrorCode;
+extern volatile UINT64 g_48pIdtVectoringInfo;
+extern volatile UINT64 g_48pGuestRip;
+extern volatile UINT64 g_48pGuestLinearAddress;
+extern volatile UINT64 g_48pGuestLinearAddressCaptured;
+extern volatile UINT64 g_48pGuestCr2Value;
+extern volatile UINT64 g_48pGuestCr2Captured;
+extern volatile UINT64 g_48pExpectedException;
+extern volatile UINT64 g_48pControlledStop;
+extern volatile UINT64 g_48pFinalVmclearStatus;
+extern volatile UINT64 g_48pVmxoffStatus;
+extern volatile UINT64 g_48pVmcsPa;
 
 #ifdef __cplusplus
 }
