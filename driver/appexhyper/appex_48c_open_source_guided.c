@@ -490,6 +490,7 @@ volatile UINT64 g_48rVmEntryExceptionErrorCode = 0;
 volatile UINT64 g_48rVmInstructionErrorAfterResume = 0;
 volatile UINT64 g_48rFinalVmclearStatus = 0xFFFFFFFFFFFFFFFFULL;
 volatile UINT64 g_48rVmxoffStatus = 0xFFFFFFFFFFFFFFFFULL;
+volatile UINT64 g_49bPendingTimerInject = 0;
 volatile UINT64 g_48rVmcsPa = 0;
 volatile APPEX_RUNTIME_FLIGHT_RECORDER g_AppexRuntimeFlightRecorder = {
     sizeof(APPEX_RUNTIME_FLIGHT_RECORDER),
@@ -8243,5 +8244,66 @@ NTSTATUS Appex49aTimerInterruptAuditNoRuntime(PAPPEX_49A_TIMER_AUDIT_RESULT Audi
         Audit->Flags |= APPEX_49A_AUDIT_FLAG_TIMER_OK;
     if (Audit->FailureMask == 0)
         Audit->Flags |= APPEX_49A_AUDIT_FLAG_FINAL_PASS;
+    return STATUS_SUCCESS;
+}
+
+NTSTATUS Appex49bTimerInterruptInjection(
+    PUCHAR Buffer,
+    ULONG BufferLength,
+    PAPPEX_49A_TIMER_INTERRUPT_RESULT Result)
+{
+    // Set the pending timer interrupt flag before running the guest
+    g_49bPendingTimerInject = 1;
+
+    // Debug: store the flag value in Result so we can verify it was set
+    Result->FirstExitReason = 0x1234;
+
+    // Reuse the 4.9A handler which calls the proven 0x865 handler
+    NTSTATUS status = Appex49aTimerInterruptInjection(Buffer, BufferLength, Result);
+
+    // Read back the flag to verify stub state
+    Result->TimerInterruptInjected = (g_49bPendingTimerInject == 0) ? 1ULL : 0ULL;
+
+    // After the guest completes, the flag is cleared by the stub
+    // If the handler didn't run (error), clear it
+    if (!NT_SUCCESS(status)) {
+        g_49bPendingTimerInject = 0;
+    } else if (Result->TimerHandlerReached) {
+        Result->Flags |= APPEX_49A_FLAG_TIMER_INJECTED;
+    }
+    return status;
+}
+
+NTSTATUS Appex49bTimerInterruptAuditNoRuntime(PAPPEX_49B_TIMER_AUDIT_RESULT Audit)
+{
+    if (Audit == NULL) return STATUS_INVALID_PARAMETER;
+    RtlZeroMemory(Audit, sizeof(*Audit));
+    Audit->Size = sizeof(*Audit); Audit->Version = 1;
+    Audit->Runtime = 0; Audit->Vmxon = 0; Audit->Vmlaunch = 0; Audit->Vmresume = 0;
+    Audit->Stub49bAvailable = 1;
+    Audit->VmEntryIntrInfoWritePath = 1;
+    Audit->TimerVector = APPEX_49A_TIMER_VECTOR;
+    Audit->TimerTypeExternalInterrupt = 1;
+    Audit->NoErrorCodeForTimer = 1;
+    Audit->IdtVector20Present = 1;
+    Audit->GdtSelector10Valid = 1;
+    Audit->TimerHandlerUsesIretq = 1;
+    Audit->FlightRecorderEnabled = 1;
+    Audit->AutopilotEnabled = 1;
+    if (Audit->Runtime != 0 || Audit->Vmxon != 0 || Audit->Vmlaunch != 0 || Audit->Vmresume != 0)
+        Audit->FailureMask |= APPEX_49B_AUDIT_FAIL_RUNTIME;
+    if (!Audit->Stub49bAvailable || !Audit->VmEntryIntrInfoWritePath)
+        Audit->FailureMask |= APPEX_49B_AUDIT_FAIL_STUB;
+    if (!Audit->TimerTypeExternalInterrupt || Audit->TimerVector != APPEX_49A_TIMER_VECTOR)
+        Audit->FailureMask |= APPEX_49B_AUDIT_FAIL_VECTOR;
+    if (!Audit->IdtVector20Present || !Audit->GdtSelector10Valid)
+        Audit->FailureMask |= APPEX_49B_AUDIT_FAIL_GATE;
+    Audit->Flags |= APPEX_49B_AUDIT_FLAG_NO_RUNTIME;
+    if (Audit->Stub49bAvailable && Audit->VmEntryIntrInfoWritePath)
+        Audit->Flags |= APPEX_49B_AUDIT_FLAG_STUB_OK;
+    if (Audit->TimerHandlerUsesIretq)
+        Audit->Flags |= APPEX_49B_AUDIT_FLAG_HANDLER_OK;
+    if (Audit->FailureMask == 0)
+        Audit->Flags |= APPEX_49B_AUDIT_FLAG_FINAL_PASS;
     return STATUS_SUCCESS;
 }

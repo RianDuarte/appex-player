@@ -387,6 +387,14 @@ static NTSTATUS Appex49aTimerInterruptInjectionWrapper(
 static NTSTATUS Appex49aTimerInterruptAuditNoRuntimeWrapper(
     APPEX_DEVICE_EXTENSION* DevExt,
     PAPPEX_49A_TIMER_AUDIT_RESULT Audit);
+static NTSTATUS Appex49bTimerInterruptInjectionWrapper(
+    APPEX_DEVICE_EXTENSION* DevExt,
+    PUCHAR Buffer,
+    ULONG BufferLength,
+    PAPPEX_49A_TIMER_INTERRUPT_RESULT Result);
+static NTSTATUS Appex49bTimerInterruptAuditNoRuntimeWrapper(
+    APPEX_DEVICE_EXTENSION* DevExt,
+    PAPPEX_49B_TIMER_AUDIT_RESULT Audit);
 static VOID     AppexSyncVcpuCoreFromLegacy(APPEX_DEVICE_EXTENSION* DevExt);
 
 NTSTATUS DriverEntry(PDRIVER_OBJECT DriverObject, PUNICODE_STRING RegistryPath)
@@ -2045,6 +2053,26 @@ static NTSTATUS Appex49aTimerInterruptAuditNoRuntimeWrapper(
     UNREFERENCED_PARAMETER(DevExt);
     if (!Audit) return STATUS_INVALID_PARAMETER;
     return Appex49aTimerInterruptAuditNoRuntime(Audit);
+}
+
+static NTSTATUS Appex49bTimerInterruptInjectionWrapper(
+    APPEX_DEVICE_EXTENSION* DevExt,
+    PUCHAR Buffer,
+    ULONG BufferLength,
+    PAPPEX_49A_TIMER_INTERRUPT_RESULT Result)
+{
+    UNREFERENCED_PARAMETER(DevExt);
+    if (!Buffer || !Result) return STATUS_INVALID_PARAMETER;
+    return Appex49bTimerInterruptInjection(Buffer, BufferLength, Result);
+}
+
+static NTSTATUS Appex49bTimerInterruptAuditNoRuntimeWrapper(
+    APPEX_DEVICE_EXTENSION* DevExt,
+    PAPPEX_49B_TIMER_AUDIT_RESULT Audit)
+{
+    UNREFERENCED_PARAMETER(DevExt);
+    if (!Audit) return STATUS_INVALID_PARAMETER;
+    return Appex49bTimerInterruptAuditNoRuntime(Audit);
 }
 
 static NTSTATUS AppexAllocHostStack(APPEX_DEVICE_EXTENSION* DevExt,
@@ -6744,6 +6772,35 @@ NTSTATUS AppexDeviceControl(PDEVICE_OBJECT DeviceObject, PIRP Irp)
             RtlZeroMemory(outputBuffer, sizeof(APPEX_49A_TIMER_AUDIT_RESULT));
             status = Appex49aTimerInterruptAuditNoRuntime((PAPPEX_49A_TIMER_AUDIT_RESULT)outputBuffer);
             bytesReturned = sizeof(APPEX_49A_TIMER_AUDIT_RESULT);
+            break;
+        }
+
+        case IOCTL_APPEX_49B_TIMER_INTERRUPT_INJECTION:
+        {
+            PUCHAR apxvCopy;
+            if (inputLength < sizeof(APPEX_GUEST_PAYLOAD_HEADER_V3) ||
+                outputLength < sizeof(APPEX_49A_TIMER_INTERRUPT_RESULT)) {
+                status = STATUS_BUFFER_TOO_SMALL; break;
+            }
+            outputBuffer = Irp->AssociatedIrp.SystemBuffer;
+            apxvCopy = (PUCHAR)ExAllocatePoolWithTag(NonPagedPool, inputLength, '49Bn');
+            if (apxvCopy == NULL) { status = STATUS_INSUFFICIENT_RESOURCES; break; }
+            RtlCopyMemory(apxvCopy, outputBuffer, inputLength);
+            RtlZeroMemory(outputBuffer, sizeof(APPEX_49A_TIMER_INTERRUPT_RESULT));
+            status = Appex49bTimerInterruptInjection(apxvCopy, inputLength,
+                (PAPPEX_49A_TIMER_INTERRUPT_RESULT)outputBuffer);
+            bytesReturned = sizeof(APPEX_49A_TIMER_INTERRUPT_RESULT);
+            ExFreePoolWithTag(apxvCopy, '49Bn');
+            break;
+        }
+
+        case IOCTL_APPEX_49B_TIMER_INTR_AUDIT_NO_RUNTIME:
+        {
+            status = AppexGetBufferedOutput(Irp, irpSp, sizeof(APPEX_49B_TIMER_AUDIT_RESULT), &outputBuffer);
+            if (!NT_SUCCESS(status)) break;
+            RtlZeroMemory(outputBuffer, sizeof(APPEX_49B_TIMER_AUDIT_RESULT));
+            status = Appex49bTimerInterruptAuditNoRuntime((PAPPEX_49B_TIMER_AUDIT_RESULT)outputBuffer);
+            bytesReturned = sizeof(APPEX_49B_TIMER_AUDIT_RESULT);
             break;
         }
 

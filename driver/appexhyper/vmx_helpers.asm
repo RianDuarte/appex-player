@@ -429,6 +429,7 @@ EXTERN g_48rVmInstructionErrorAfterResume:QWORD
 EXTERN g_48rFinalVmclearStatus:QWORD
 EXTERN g_48rVmxoffStatus:QWORD
 EXTERN g_48rVmcsPa:QWORD
+EXTERN g_49bPendingTimerInject:QWORD
 EXTERN g_AppexRuntimeFlightRecorder:QWORD
 
 .CODE
@@ -4144,6 +4145,7 @@ Appex48rHandleIo:
     and rcx, 7
     cmp rcx, 0
     jne Appex48rCleanup
+
     mov rcx, rax
     shr rcx, 3
     and rcx, 1
@@ -4155,9 +4157,10 @@ Appex48rHandleIo:
     cmp rcx, 03F8h
     jne Appex48rCleanup
 
+    ; Store serial byte BEFORE any injection check
     mov rax, QWORD PTR [g_48rSerialBufferLength]
     cmp rax, 16
-    jae Appex48rAdvanceRipAndResume
+    jae Appex48rTimerInjectCheck
     mov rcx, QWORD PTR [g_48fGuestContext + 000h]
     and rcx, 0FFh
     lea r13, QWORD PTR [g_48rSerialByte]
@@ -4184,6 +4187,14 @@ Appex48rCpuidOutputs:
     mov QWORD PTR [g_48fGuestContext + 010h], 058485850h
     mov QWORD PTR [g_48fGuestContext + 008h], 020202020h
     mov QWORD PTR [g_AppexRuntimeFlightRecorder + 216], 13
+    ; Fase 4.9B: Inject timer interrupt after CPUID
+    cmp QWORD PTR [g_49bPendingTimerInject], 0
+    je Appex48rAdvanceRipAndResume
+    mov QWORD PTR [g_49bPendingTimerInject], 0
+    mov QWORD PTR [g_AppexRuntimeFlightRecorder + 216], 29
+    mov rcx, 04016h
+    mov rax, 080000020h
+    vmwrite rcx, rax
     jmp Appex48rAdvanceRipAndResume
 
 Appex48rHandleRdmsr:

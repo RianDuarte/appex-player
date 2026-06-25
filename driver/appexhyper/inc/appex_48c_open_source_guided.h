@@ -144,3 +144,11 @@ NTSTATUS Appex49aTimerInterruptInjection(
 
 NTSTATUS Appex49aTimerInterruptAuditNoRuntime(
     PAPPEX_49A_TIMER_AUDIT_RESULT Audit);
+
+NTSTATUS Appex49bTimerInterruptInjection(
+    PUCHAR Buffer,
+    ULONG BufferLength,
+    PAPPEX_49A_TIMER_INTERRUPT_RESULT Result);
+
+NTSTATUS Appex49bTimerInterruptAuditNoRuntime(
+    PAPPEX_49B_TIMER_AUDIT_RESULT Audit);
