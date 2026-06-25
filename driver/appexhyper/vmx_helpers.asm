@@ -483,6 +483,11 @@ EXTERN g_49oPitProgrammedByGuest:QWORD
 EXTERN g_49oPitPort43Count:QWORD
 EXTERN g_49oPitPort40Count:QWORD
 EXTERN g_49oPitLobyteReceived:QWORD
+EXTERN g_49pVpicEnabled:QWORD
+EXTERN g_49pVpicIrq0Vector:QWORD
+EXTERN g_49pVpicIrq0RaisedCount:QWORD
+EXTERN g_49pVpicIrq0PendingCount:QWORD
+EXTERN g_49pVpicIrq0DeliveredCount:QWORD
 EXTERN g_AppexRuntimeFlightRecorder:QWORD
 
 .CODE
@@ -4703,7 +4708,23 @@ check_49n:
     dec QWORD PTR [g_49nVpitCh0CurrentCount]
     inc QWORD PTR [g_49nVpitCh0TicksGenerated]
     inc QWORD PTR [g_49nVpitIrq0RaisedCount]
-    ; Route IRQ0 to vLAPIC: increment vLAPIC current count
+    ; Route to vPIC instead of vLAPIC (4.9P)
+    inc QWORD PTR [g_49pVpicIrq0RaisedCount]
+    inc QWORD PTR [g_49pVpicIrq0PendingCount]
+    ; Fall through to check_49p
+
+check_49p:
+    ; Fase 4.9P: vPIC IRQ0 Routing
+    cmp QWORD PTR [g_49pVpicEnabled], 0
+    je check_49m
+    cmp QWORD PTR [g_49pVpicIrq0PendingCount], 0
+    je check_49m
+
+    dec QWORD PTR [g_49pVpicIrq0PendingCount]
+    inc QWORD PTR [g_49pVpicIrq0DeliveredCount]
+    ; Route IRQ0 to vLAPIC: set vector and increment current count
+    mov rax, QWORD PTR [g_49pVpicIrq0Vector]
+    mov QWORD PTR [g_49mVlapicTimerVector], rax
     inc QWORD PTR [g_49mVlapicCurrentCount]
     ; Fall through to check_49m
 

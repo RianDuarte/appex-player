@@ -548,6 +548,12 @@ volatile UINT64 g_49oPitProgrammedByGuest = 0;
 volatile UINT64 g_49oPitPort43Count = 0;
 volatile UINT64 g_49oPitPort40Count = 0;
 volatile UINT64 g_49oPitLobyteReceived = 0;
+volatile UINT64 g_49pVpicEnabled = 0;
+volatile UINT64 g_49pVpicBaseVector = 0x20;
+volatile UINT64 g_49pVpicIrq0Vector = 0x20;
+volatile UINT64 g_49pVpicIrq0RaisedCount = 0;
+volatile UINT64 g_49pVpicIrq0PendingCount = 0;
+volatile UINT64 g_49pVpicIrq0DeliveredCount = 0;
 volatile UINT64 g_48rVmcsPa = 0;
 volatile APPEX_RUNTIME_FLIGHT_RECORDER g_AppexRuntimeFlightRecorder = {
     sizeof(APPEX_RUNTIME_FLIGHT_RECORDER),
