@@ -7041,6 +7041,39 @@ NTSTATUS AppexDeviceControl(PDEVICE_OBJECT DeviceObject, PIRP Irp)
             break;
         }
 
+        // Fase 4.9G: STI-enabled Safe VM Entry INT20 Injection - audit no-runtime
+        case IOCTL_APPEX_49G_STI_INT20_AUDIT_NO_RUNTIME:
+        {
+            status = AppexGetBufferedOutput(Irp, irpSp, sizeof(APPEX_49F_AUDIT_RESULT), &outputBuffer);
+            if (!NT_SUCCESS(status)) break;
+            RtlZeroMemory(outputBuffer, sizeof(APPEX_49F_AUDIT_RESULT));
+            status = Appex49gStiInt20AuditNoRuntime((PAPPEX_49F_AUDIT_RESULT)outputBuffer);
+            bytesReturned = sizeof(APPEX_49F_AUDIT_RESULT);
+            break;
+        }
+
+        // Fase 4.9G: STI-enabled Safe VM Entry INT20 Injection - runtime
+        // Guest executes STI+NOP before CPUID to ensure IF=1 at exit.
+        // Same safety checks as 4.9F in vmx_helpers.asm check_49g.
+        case IOCTL_APPEX_49G_STI_SAFE_INT20_INJECT:
+        {
+            PUCHAR apxvCopy49g;
+            if (inputLength < sizeof(APPEX_GUEST_PAYLOAD_HEADER_V3) ||
+                outputLength < sizeof(APPEX_49F_SAFE_INT20_RESULT)) {
+                status = STATUS_BUFFER_TOO_SMALL; break;
+            }
+            outputBuffer = Irp->AssociatedIrp.SystemBuffer;
+            apxvCopy49g = (PUCHAR)ExAllocatePoolWithTag(NonPagedPool, inputLength, '49Gn');
+            if (apxvCopy49g == NULL) { status = STATUS_INSUFFICIENT_RESOURCES; break; }
+            RtlCopyMemory(apxvCopy49g, outputBuffer, inputLength);
+            RtlZeroMemory(outputBuffer, sizeof(APPEX_49F_SAFE_INT20_RESULT));
+            status = Appex49gStiSafeInt20Inject(apxvCopy49g, inputLength,
+                (PAPPEX_49F_SAFE_INT20_RESULT)outputBuffer);
+            bytesReturned = sizeof(APPEX_49F_SAFE_INT20_RESULT);
+            ExFreePoolWithTag(apxvCopy49g, '49Gn');
+            break;
+        }
+
         default:
             status = STATUS_INVALID_DEVICE_REQUEST;
             break;

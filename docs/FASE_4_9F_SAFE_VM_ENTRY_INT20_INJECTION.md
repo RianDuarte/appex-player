@@ -146,3 +146,21 @@ SHA256: `030516DC867D515C8549A31443AB1D71CD82F0EBE72C19A4CA14013129F2533A`
 4. Rodar teste uma única vez
 5. Se IF=0 (bloqueado): próxima fase ajusta STI no payload
 6. Se injection OK (ATR): prosseguir com testes multi-injection
+
+## Resultado da Execução (2026-06-25)
+
+**Controlled fail seguro — IF=0 bloqueou injeção:**
+- GuestRflagsAtCpuid: `0x46` (IF=0)
+- InjectSkipReason: 1 (IF=0)
+- SafetyChecksPassed: 0
+- SerialBuffer: `AR`
+- FinalExitReason: HLT
+- Sem BSOD
+
+## Atualização 4.9G (2026-06-25)
+
+Criada Fase 4.9G (`STI-Enabled Safe INT20 Injection`) para resolver IF=0:
+- **IOCTLs:** `0x883` (audit), `0x884` (runtime)
+- **Payload:** `STI` + `NOP` antes de `CPUID` para ativar IF
+- **Docs:** [FASE_4_9G_STI_SAFE_VM_ENTRY_INT20_INJECTION.md](./FASE_4_9G_STI_SAFE_VM_ENTRY_INT20_INJECTION.md)
+- SHA256 payload: `0A8C0C1F239E01EE1A898DCECADE6E2B2CD9485DAD67A43B87CD39F021C6D0C1`

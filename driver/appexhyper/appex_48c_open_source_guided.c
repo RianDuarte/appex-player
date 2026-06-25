@@ -498,6 +498,12 @@ volatile UINT64 g_49fGuestInterruptibilityAtCpuid = 0;
 volatile UINT64 g_49fGuestActivityStateAtCpuid = 0;
 volatile UINT64 g_49fSafetyChecksPassed = 0;
 volatile UINT64 g_49fInjectSkipReason = 0;
+volatile UINT64 g_49gPendingStiInt20Inject = 0;
+volatile UINT64 g_49gGuestRflagsAtCpuid = 0;
+volatile UINT64 g_49gGuestInterruptibilityAtCpuid = 0;
+volatile UINT64 g_49gGuestActivityStateAtCpuid = 0;
+volatile UINT64 g_49gSafetyChecksPassed = 0;
+volatile UINT64 g_49gInjectSkipReason = 0;
 volatile UINT64 g_48rVmcsPa = 0;
 volatile APPEX_RUNTIME_FLIGHT_RECORDER g_AppexRuntimeFlightRecorder = {
     sizeof(APPEX_RUNTIME_FLIGHT_RECORDER),
@@ -8873,6 +8879,159 @@ NTSTATUS Appex49fSafeVmEntryInt20AuditNoRuntime(PAPPEX_49F_AUDIT_RESULT Audit)
         Audit->Flags |= APPEX_49F_AUDIT_FLAG_NO_RFLAGS_FORCE;
     if (Audit->Payload49FAvailable)
         Audit->Flags |= APPEX_49F_AUDIT_FLAG_PAYLOAD_AVAILABLE;
+    if (Audit->FailureMask == 0)
+        Audit->Flags |= APPEX_49F_AUDIT_FLAG_FINAL_PASS;
+
+    return STATUS_SUCCESS;
+}
+
+// ---- Fase 4.9G: STI-Enabled Safe VM Entry INT20 Injection ----
+
+NTSTATUS Appex49gStiSafeInt20Inject(
+    PUCHAR Buffer,
+    ULONG BufferLength,
+    PAPPEX_49F_SAFE_INT20_RESULT Result)
+{
+    // Reuses the 49F safety check mechanism but with guest-side STI+NOP
+    // before CPUID to ensure RFLAGS.IF=1 at VM-exit.
+    // Safety checks in vmx_helpers.asm check_49g validate:
+    //   IF=1, Interruptibility=0, Activity=0 before injection.
+
+    APPEX_48V_SECTIONED_PAYLOAD_RESULT baseResult;
+
+    // Reset 49G globals
+    g_49gPendingStiInt20Inject = 0;
+    g_49gGuestRflagsAtCpuid = 0;
+    g_49gGuestInterruptibilityAtCpuid = 0;
+    g_49gGuestActivityStateAtCpuid = 0;
+    g_49gSafetyChecksPassed = 0;
+    g_49gInjectSkipReason = 0;
+
+    g_49gPendingStiInt20Inject = 1;
+
+    NTSTATUS status = Appex48vSectionedPayloadLoader(Buffer, BufferLength, &baseResult);
+
+    RtlZeroMemory(Result, sizeof(*Result));
+    Result->Size = sizeof(*Result);
+    Result->Version = 1;
+    Result->HeaderValid = baseResult.HeaderValid;
+    Result->SectionTableValid = baseResult.SectionTableValid;
+    Result->TextLoaded = baseResult.TextLoaded;
+    Result->TimerHandlerLoaded = baseResult.HandlerLoaded;
+    Result->VmlaunchExecuted = baseResult.VmlaunchExecuted;
+    Result->VmlaunchSucceeded = baseResult.VmlaunchSucceeded;
+    Result->ExitCount = baseResult.ExitCount;
+    Result->VmresumeCount = baseResult.VmresumeCount;
+    Result->MaxVmresumeLimit = baseResult.MaxVmresumeLimit;
+    Result->SerialBufferLength = baseResult.SerialBufferLength;
+    memcpy(Result->SerialBuffer, baseResult.SerialBuffer, 16);
+    Result->FinalExitReason = baseResult.FinalExitReason;
+    Result->FinalGuestRip = baseResult.FinalGuestRip;
+    Result->VmxoffSucceeded = baseResult.VmxoffSucceeded;
+    Result->Cr4Original = baseResult.Cr4Original;
+    Result->Cr4Restored = baseResult.Cr4Restored;
+
+    // Read back safety check results from stub (49G globals)
+    Result->GuestRflagsAtCpuid = g_49gGuestRflagsAtCpuid;
+    Result->GuestIF = (g_49gGuestRflagsAtCpuid & 0x200ULL) ? 1ULL : 0ULL;
+    Result->GuestInterruptibilityAtCpuid = g_49gGuestInterruptibilityAtCpuid;
+    Result->GuestActivityStateAtCpuid = g_49gGuestActivityStateAtCpuid;
+    Result->SafetyChecksPassed = g_49gSafetyChecksPassed;
+    Result->InjectSkipReason = g_49gInjectSkipReason;
+
+    if (Result->SafetyChecksPassed) {
+        Result->InjectionPrepared = 1;
+        Result->VmEntryIntrInfo = 0x80000020ULL;
+    } else {
+        Result->InjectionPrepared = 0;
+        Result->VmEntryIntrInfo = 0;
+    }
+
+    // Serial analysis
+    {
+        UINT32 si;
+        BOOLEAN foundT = FALSE;
+        Result->TimerHandlerReached = 0;
+        Result->ReturnedAfterInterrupt = 0;
+        for (si = 0; si < Result->SerialBufferLength && si < 16; ++si) {
+            if (Result->SerialBuffer[si] == 'T') {
+                Result->TimerHandlerReached = 1;
+                foundT = TRUE;
+            }
+            if (foundT && Result->SerialBuffer[si] == 'R') {
+                Result->ReturnedAfterInterrupt = 1;
+            }
+        }
+    }
+
+    Result->FailureMask = baseResult.FailureMask;
+
+    if (!Result->SafetyChecksPassed) {
+        if (!Result->GuestIF)
+            Result->FailureMask |= APPEX_49F_FAIL_GUEST_IF_ZERO;
+        if (Result->GuestInterruptibilityAtCpuid != 0)
+            Result->FailureMask |= APPEX_49F_FAIL_INTERRUPTIBILITY_BLOCKED;
+        if (Result->GuestActivityStateAtCpuid != 0)
+            Result->FailureMask |= APPEX_49F_FAIL_GUEST_ACTIVITY_NOT_ACTIVE;
+    }
+    if (!Result->TimerHandlerReached)
+        Result->FailureMask |= APPEX_49F_FAIL_TIMER_HANDLER;
+    if (!Result->ReturnedAfterInterrupt)
+        Result->FailureMask |= APPEX_49F_FAIL_RETURN_AFTER_INTERRUPT;
+    if (Result->FinalExitReason != 12)
+        Result->FailureMask |= APPEX_49F_FAIL_EXIT_COUNT;
+
+    if (Result->HeaderValid)
+        Result->Flags |= APPEX_49F_FLAG_HEADER_VALID;
+    if (Result->SectionTableValid)
+        Result->Flags |= APPEX_49F_FLAG_SECTION_TABLE_OK;
+    if (Result->TimerHandlerReached)
+        Result->Flags |= APPEX_49F_FLAG_TIMER_HANDLER_OK;
+    if (Result->SafetyChecksPassed)
+        Result->Flags |= APPEX_49F_FLAG_SAFETY_CHECKS_PASSED;
+    if (Result->InjectionPrepared)
+        Result->Flags |= APPEX_49F_FLAG_INJECTION_PREPARED;
+    if (Result->ReturnedAfterInterrupt)
+        Result->Flags |= APPEX_49F_FLAG_RETURNED_AFTER_INT;
+    if (Result->VmlaunchSucceeded)
+        Result->Flags |= APPEX_49F_FLAG_VMLAUNCH_OK;
+    if (Result->FinalExitReason == 12)
+        Result->Flags |= APPEX_49F_FLAG_HLT_EXIT;
+    if (Result->SafetyChecksPassed && Result->ReturnedAfterInterrupt &&
+        Result->FinalExitReason == 12 && Result->VmxoffSucceeded)
+        Result->Flags |= APPEX_49F_FLAG_FINAL_PASS;
+
+    return status;
+}
+
+NTSTATUS Appex49gStiInt20AuditNoRuntime(PAPPEX_49F_AUDIT_RESULT Audit)
+{
+    if (Audit == NULL) return STATUS_INVALID_PARAMETER;
+    RtlZeroMemory(Audit, sizeof(*Audit));
+    Audit->Size = sizeof(*Audit); Audit->Version = 1;
+    Audit->Runtime = 0; Audit->Vmxon = 0; Audit->Vmlaunch = 0; Audit->Vmresume = 0;
+    Audit->Gates0x87D875873Blocked = 1;
+    Audit->SelfInt20PassRecorded = 1;
+    Audit->StableResultAbi = 1;
+    Audit->NoPublicStructExpansion = 1;
+    Audit->Payload49FAvailable = 1;
+    Audit->TimerHandlerSameAs49E = 1;
+    Audit->NoGuestRflagsForce = 1;
+    Audit->SingleInjectionOnly = 1;
+    Audit->SafetyChecksBeforeInjection = 1;
+    Audit->NoErrorCodeForTimer = 1;
+    Audit->DiagnosticsUseHeap = 1;
+    Audit->FailureMask = 0;
+
+    Audit->Flags |= APPEX_49F_AUDIT_FLAG_NO_RUNTIME;
+    if (Audit->Gates0x87D875873Blocked)
+        Audit->Flags |= APPEX_49F_AUDIT_FLAG_GATES_BLOCKED;
+    if (Audit->StableResultAbi && Audit->NoPublicStructExpansion)
+        Audit->Flags |= APPEX_49F_AUDIT_FLAG_ABI_STABLE;
+    if (Audit->SafetyChecksBeforeInjection)
+        Audit->Flags |= APPEX_49F_AUDIT_FLAG_SAFETY_CHECKS_PRESENT;
+    if (Audit->NoGuestRflagsForce)
+        Audit->Flags |= APPEX_49F_AUDIT_FLAG_NO_RFLAGS_FORCE;
     if (Audit->FailureMask == 0)
         Audit->Flags |= APPEX_49F_AUDIT_FLAG_FINAL_PASS;
 
