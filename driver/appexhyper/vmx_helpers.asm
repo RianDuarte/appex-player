@@ -541,6 +541,9 @@ EXTERN g_49vLapicCurrentCount:QWORD
 EXTERN g_49vLapicDivideConfig:QWORD
 EXTERN g_49vLapicMmioReadCount:QWORD
 EXTERN g_49vGuestProgrammedLapic:QWORD
+EXTERN g_49wLapicTimerStarted:QWORD
+EXTERN g_49wLapicTimerGeneratedCount:QWORD
+EXTERN g_49wLapicTimerDeliveredCount:QWORD
 EXTERN g_49qDebugRdmsrRax:QWORD
 EXTERN g_AppexRuntimeFlightRecorder:QWORD
 
@@ -5129,6 +5132,12 @@ lapic_wr_icr:
     cmp rcx, 380h        ; Initial Count
     jne lapic_wr_div
     mov QWORD PTR [g_49vLapicInitialCount], rdx
+    ; 4.9W: Wire to vLAPIC timer
+    mov QWORD PTR [g_49mVlapicCurrentCount], rdx
+    mov QWORD PTR [g_49mVlapicEnabled], 1
+    mov QWORD PTR [g_49wLapicTimerStarted], 1
+    mov rax, QWORD PTR [g_49vLapicLvtTimerVector]
+    mov QWORD PTR [g_49mVlapicTimerVector], rax
     jmp lapic_wr_done
 lapic_wr_div:
     cmp rcx, 3E0h        ; Divide Config
