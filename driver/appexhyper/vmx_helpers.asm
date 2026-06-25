@@ -528,6 +528,19 @@ EXTERN g_49uLapicEoiWriteCount:QWORD
 EXTERN g_49uLapicLastEoiValue:QWORD
 EXTERN g_49uGuestUsedLapicEoi:QWORD
 EXTERN g_49uLapicMmioWriteCount:QWORD
+EXTERN g_49vLapicId:QWORD
+EXTERN g_49vLapicVersion:QWORD
+EXTERN g_49vLapicTpr:QWORD
+EXTERN g_49vLapicSvr:QWORD
+EXTERN g_49vLapicSvrEnabled:QWORD
+EXTERN g_49vLapicLvtTimer:QWORD
+EXTERN g_49vLapicLvtTimerVector:QWORD
+EXTERN g_49vLapicLvtTimerMasked:QWORD
+EXTERN g_49vLapicInitialCount:QWORD
+EXTERN g_49vLapicCurrentCount:QWORD
+EXTERN g_49vLapicDivideConfig:QWORD
+EXTERN g_49vLapicMmioReadCount:QWORD
+EXTERN g_49vGuestProgrammedLapic:QWORD
 EXTERN g_49qDebugRdmsrRax:QWORD
 EXTERN g_AppexRuntimeFlightRecorder:QWORD
 
@@ -5011,15 +5024,130 @@ ept_is_redir_high:
     jmp Appex48rAdvanceRipAndResume
 
 ept_check_lapic_eoi:
-    ; 4.9U: LAPIC MMIO EOI at 0xFEE000B0
-    mov rcx, 0FEE000B0h
+    ; 4.9U/4.9V: LAPIC MMIO range 0xFEE00000-0xFEE00FFF
+    mov rcx, 0FEE00000h
     cmp rax, rcx
-    jne Appex48rCleanup
+    jb Appex48rCleanup
+    mov rcx, 0FEE01000h
+    cmp rax, rcx
+    jae Appex48rCleanup
+
+    ; Determine read vs write from exit qualification
+    lea r13, QWORD PTR [g_48rExitQualification]
+    mov rcx, QWORD PTR [r13 + r12]
+    test rcx, 2          ; bit 1: 0=read, 1=write
+    jnz lapic_mmio_write
+
+    ; === LAPIC MMIO READ ===
+    inc QWORD PTR [g_49vLapicMmioReadCount]
+    ; Determine value based on register offset
+    mov rcx, rax
+    and rcx, 0FFFh       ; offset within 4KB page
+    cmp rcx, 020h        ; LAPIC ID
+    jne lapic_rd_ver
+    mov rdx, QWORD PTR [g_49vLapicId]
+    jmp lapic_rd_done
+lapic_rd_ver:
+    cmp rcx, 030h        ; LAPIC Version
+    jne lapic_rd_tpr
+    mov rdx, QWORD PTR [g_49vLapicVersion]
+    jmp lapic_rd_done
+lapic_rd_tpr:
+    cmp rcx, 080h        ; TPR
+    jne lapic_rd_svr
+    mov rdx, QWORD PTR [g_49vLapicTpr]
+    jmp lapic_rd_done
+lapic_rd_svr:
+    cmp rcx, 0F0h        ; SVR
+    jne lapic_rd_lvt
+    mov rdx, QWORD PTR [g_49vLapicSvr]
+    jmp lapic_rd_done
+lapic_rd_lvt:
+    cmp rcx, 320h        ; LVT Timer
+    jne lapic_rd_icr
+    mov rdx, QWORD PTR [g_49vLapicLvtTimer]
+    jmp lapic_rd_done
+lapic_rd_icr:
+    cmp rcx, 380h        ; Initial Count
+    jne lapic_rd_ccr
+    mov rdx, QWORD PTR [g_49vLapicInitialCount]
+    jmp lapic_rd_done
+lapic_rd_ccr:
+    cmp rcx, 390h        ; Current Count
+    jne lapic_rd_div
+    mov rdx, QWORD PTR [g_49vLapicCurrentCount]
+    jmp lapic_rd_done
+lapic_rd_div:
+    cmp rcx, 3E0h        ; Divide Config
+    jne lapic_rd_eoi
+    mov rdx, QWORD PTR [g_49vLapicDivideConfig]
+    jmp lapic_rd_done
+lapic_rd_eoi:
+    cmp rcx, 0B0h        ; EOI
+    jne lapic_rd_zero
+    mov rdx, 0
+    jmp lapic_rd_done
+lapic_rd_zero:
+    mov rdx, 0
+lapic_rd_done:
+    mov QWORD PTR [g_48fGuestContext + 000h], rdx
+    mov QWORD PTR [g_49vGuestProgrammedLapic], 1
+    jmp Appex48rAdvanceRipAndResume
+
+    ; === LAPIC MMIO WRITE ===
+lapic_mmio_write:
     inc QWORD PTR [g_49uLapicMmioWriteCount]
-    inc QWORD PTR [g_49uLapicEoiWriteCount]
     mov rdx, QWORD PTR [g_48fGuestContext + 000h]
+    and rdx, 0FFFFFFFFh
+    mov rcx, rax
+    and rcx, 0FFFh
+    cmp rcx, 080h        ; TPR
+    jne lapic_wr_svr
+    mov QWORD PTR [g_49vLapicTpr], rdx
+    jmp lapic_wr_done
+lapic_wr_svr:
+    cmp rcx, 0F0h        ; SVR
+    jne lapic_wr_lvt
+    mov QWORD PTR [g_49vLapicSvr], rdx
+    test rdx, 100h
+    setnz al
+    movzx rax, al
+    mov QWORD PTR [g_49vLapicSvrEnabled], rax
+    jmp lapic_wr_done
+lapic_wr_lvt:
+    cmp rcx, 320h        ; LVT Timer
+    jne lapic_wr_icr
+    mov QWORD PTR [g_49vLapicLvtTimer], rdx
+    mov rax, rdx
+    and rax, 0FFh
+    mov QWORD PTR [g_49vLapicLvtTimerVector], rax
+    shr rdx, 16
+    and rdx, 1
+    mov QWORD PTR [g_49vLapicLvtTimerMasked], rdx
+    jmp lapic_wr_done
+lapic_wr_icr:
+    cmp rcx, 380h        ; Initial Count
+    jne lapic_wr_div
+    mov QWORD PTR [g_49vLapicInitialCount], rdx
+    jmp lapic_wr_done
+lapic_wr_div:
+    cmp rcx, 3E0h        ; Divide Config
+    jne lapic_wr_eoi
+    mov QWORD PTR [g_49vLapicDivideConfig], rdx
+    jmp lapic_wr_done
+lapic_wr_eoi:
+    cmp rcx, 0B0h        ; EOI
+    jne lapic_wr_ccr
+    inc QWORD PTR [g_49uLapicEoiWriteCount]
     mov QWORD PTR [g_49uLapicLastEoiValue], rdx
     mov QWORD PTR [g_49uGuestUsedLapicEoi], 1
+    jmp lapic_wr_done
+lapic_wr_ccr:
+    cmp rcx, 390h        ; Current Count
+    jne lapic_wr_done
+    mov QWORD PTR [g_49vLapicCurrentCount], rdx
+lapic_wr_done:
+    mov QWORD PTR [g_49vGuestProgrammedLapic], 1
     jmp Appex48rAdvanceRipAndResume
 
 Appex48rAdvanceRipAndResume:
