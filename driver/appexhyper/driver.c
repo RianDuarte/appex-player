@@ -7138,6 +7138,39 @@ NTSTATUS AppexDeviceControl(PDEVICE_OBJECT DeviceObject, PIRP Irp)
             break;
         }
 
+        // Fase 4.9J: Tick Driven HLT Wake Loop - audit no-runtime
+        case IOCTL_APPEX_49J_HLT_TICK_LOOP_AUDIT_NO_RUNTIME:
+        {
+            status = AppexGetBufferedOutput(Irp, irpSp, sizeof(APPEX_49F_AUDIT_RESULT), &outputBuffer);
+            if (!NT_SUCCESS(status)) break;
+            RtlZeroMemory(outputBuffer, sizeof(APPEX_49F_AUDIT_RESULT));
+            status = Appex49jHltTickLoopAuditNoRuntime((PAPPEX_49F_AUDIT_RESULT)outputBuffer);
+            bytesReturned = sizeof(APPEX_49F_AUDIT_RESULT);
+            break;
+        }
+
+        // Fase 4.9J: Tick Driven HLT Wake Loop - runtime (single exec)
+        // Guest uses HLT as tick-wait. Stub intercepts HLT, checks pending,
+        // injects INT20 and VMRESUME (wake) until pending=0 → final HLT.
+        case IOCTL_APPEX_49J_HLT_TICK_LOOP_RUNTIME:
+        {
+            PUCHAR apxvCopy49j;
+            if (inputLength < sizeof(APPEX_GUEST_PAYLOAD_HEADER_V3) ||
+                outputLength < sizeof(APPEX_49I_TICK_LOOP_RESULT)) {
+                status = STATUS_BUFFER_TOO_SMALL; break;
+            }
+            outputBuffer = Irp->AssociatedIrp.SystemBuffer;
+            apxvCopy49j = (PUCHAR)ExAllocatePoolWithTag(NonPagedPool, inputLength, '49Jn');
+            if (apxvCopy49j == NULL) { status = STATUS_INSUFFICIENT_RESOURCES; break; }
+            RtlCopyMemory(apxvCopy49j, outputBuffer, inputLength);
+            RtlZeroMemory(outputBuffer, sizeof(APPEX_49I_TICK_LOOP_RESULT));
+            status = Appex49jHltTickLoopRuntime(apxvCopy49j, inputLength,
+                (PAPPEX_49I_TICK_LOOP_RESULT)outputBuffer);
+            bytesReturned = sizeof(APPEX_49I_TICK_LOOP_RESULT);
+            ExFreePoolWithTag(apxvCopy49j, '49Jn');
+            break;
+        }
+
         default:
             status = STATUS_INVALID_DEVICE_REQUEST;
             break;

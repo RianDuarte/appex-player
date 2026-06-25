@@ -455,6 +455,11 @@ EXTERN g_49iTickGuestRflags:QWORD
 EXTERN g_49iTickGuestIF:QWORD
 EXTERN g_49iTickInterruptibility:QWORD
 EXTERN g_49iTickSafetyPassed:QWORD
+EXTERN g_49jPendingTicks:QWORD
+EXTERN g_49jDeliveredTicks:QWORD
+EXTERN g_49jLastHltGuestRflags:QWORD
+EXTERN g_49jLastHltInterruptibility:QWORD
+EXTERN g_49jLastHltInjectPrepared:QWORD
 EXTERN g_AppexRuntimeFlightRecorder:QWORD
 
 .CODE
@@ -4550,7 +4555,47 @@ Appex48rHandleHlt:
     mov QWORD PTR [g_48rFinalGuestRip], rax
     mov rax, QWORD PTR [g_48fGuestContext + 000h]
     mov QWORD PTR [g_48rHandlerMagicRax], rax
-    jmp Appex48rCleanup
+
+    ; Fase 4.9J: HLT Tick Wake Loop
+    ; If pending ticks remain, inject INT20 and resume (wake HLT).
+    ; If no pending ticks, treat as final HLT and cleanup.
+    cmp QWORD PTR [g_49jPendingTicks], 0
+    je Appex48rCleanup
+
+    ; Safety checks before HLT-wake injection
+    mov rcx, 06820h
+    vmread rdx, rcx
+    mov QWORD PTR [g_49jLastHltGuestRflags], rdx
+    test rdx, 200h
+    jz Appex48rCleanup                      ; IF=0, skip wake
+
+    mov rcx, 04824h
+    vmread rdx, rcx
+    mov QWORD PTR [g_49jLastHltInterruptibility], rdx
+    test rdx, 3
+    jnz Appex48rCleanup                     ; blocked, skip wake
+
+    ; Inject INT20 and resume (wake from HLT)
+    dec QWORD PTR [g_49jPendingTicks]
+    inc QWORD PTR [g_49jDeliveredTicks]
+    mov QWORD PTR [g_49jLastHltInjectPrepared], 1
+
+    ; Advance RIP past HLT so IRETQ returns to HLT+1 (jmp tick_loop)
+    lea r13, QWORD PTR [g_48rGuestRip]
+    mov rax, QWORD PTR [r13 + r12]
+    lea r13, QWORD PTR [g_48rExitInstructionLength]
+    add rax, QWORD PTR [r13 + r12]
+    mov rcx, 0681Eh
+    vmwrite rcx, rax
+
+    ; Inject external interrupt vector 0x20
+    mov QWORD PTR [g_AppexRuntimeFlightRecorder + 216], 159
+    mov rcx, 04016h
+    mov rax, 080000020h
+    vmwrite rcx, rax
+    mov QWORD PTR [g_AppexRuntimeFlightRecorder + 112], 3
+    mov QWORD PTR [g_AppexRuntimeFlightRecorder + 152], 1
+    jmp Appex48rResumeGuest
 
 Appex48rAdvanceRipAndResume:
     lea r13, QWORD PTR [g_48rGuestRip]
