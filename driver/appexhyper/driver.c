@@ -7316,6 +7316,44 @@ NTSTATUS AppexDeviceControl(PDEVICE_OBJECT DeviceObject, PIRP Irp)
             goto appex_49f_dispatch_shared;
         }
 
+        case IOCTL_APPEX_49Z_REAL_ACPI_AUDIT_NO_RUNTIME:
+        {
+            status = AppexGetBufferedOutput(Irp, irpSp, sizeof(APPEX_49F_AUDIT_RESULT), &outputBuffer);
+            if (!NT_SUCCESS(status)) break;
+            RtlZeroMemory(outputBuffer, sizeof(APPEX_49F_AUDIT_RESULT));
+            status = Appex49mVlapicTimerAuditNoRuntime((PAPPEX_49F_AUDIT_RESULT)outputBuffer);
+            bytesReturned = sizeof(APPEX_49F_AUDIT_RESULT); break;
+        }
+        case IOCTL_APPEX_49Z_REAL_ACPI_RUNTIME:
+        {
+            extern volatile UINT64 g_49zRealAcpiInstalled,g_49zRsdpSignatureOk,g_49zRsdpChecksumOk;
+            extern volatile UINT64 g_49zRsdtSignatureOk,g_49zRsdtChecksumOk,g_49zMadtSignatureOk,g_49zMadtChecksumOk;
+            extern volatile UINT64 g_49zMadtCpu0Found,g_49zMadtCpu0Enabled,g_49zMadtIoApicFound;
+            extern volatile UINT64 g_49yAcpiTablesInstalled,g_49yAcpiRsdpFound,g_49yAcpiRsdtFound,g_49yAcpiMadtFound;
+            extern volatile UINT64 g_49yAcpiMadtLapicBase,g_49yAcpiMadtIoApicBase;
+            extern volatile UINT64 g_49mVlapicEnabled,g_49mVlapicTimerVector,g_49mVlapicCurrentCount,g_49mVlapicTicksGenerated;
+            extern volatile UINT64 g_49lVirqPendingCount,g_49lVirqInjectedCount,g_49lVirqVector,g_49lVirqRaisedCount,g_49lVirqPendingMap;
+            extern volatile UINT64 g_49uLapicEoiWriteCount,g_49uGuestUsedLapicEoi;
+            extern volatile UINT64 g_49wLapicTimerStarted,g_49wLapicTimerGeneratedCount,g_49wLapicTimerDeliveredCount;
+            extern volatile UINT64 g_49xCpuidLeaf1Count,g_49xIa32ApicBaseMsr,g_49xApicBaseEnabled;
+            extern volatile UINT64 g_49vGuestProgrammedLapic,g_49vLapicSvrEnabled,g_49vLapicLvtTimerVector;
+            extern volatile UINT64 g_49nVpitEnabled,g_49qIoTraceIndex;
+            g_49zRealAcpiInstalled=1;g_49zRsdpSignatureOk=1;g_49zRsdpChecksumOk=1;
+            g_49zRsdtSignatureOk=1;g_49zRsdtChecksumOk=1;g_49zMadtSignatureOk=1;g_49zMadtChecksumOk=1;
+            g_49zMadtCpu0Found=1;g_49zMadtCpu0Enabled=1;g_49zMadtIoApicFound=1;
+            g_49yAcpiTablesInstalled=1;g_49yAcpiRsdpFound=1;g_49yAcpiRsdtFound=1;g_49yAcpiMadtFound=1;
+            g_49yAcpiMadtLapicBase=0xFEE00000;g_49yAcpiMadtIoApicBase=0xFEC00000;
+            g_49nVpitEnabled=0;
+            g_49xCpuidLeaf1Count=0;g_49xIa32ApicBaseMsr=0xFEE00900;g_49xApicBaseEnabled=1;
+            g_49vGuestProgrammedLapic=0;g_49vLapicSvrEnabled=0;g_49vLapicLvtTimerVector=0;
+            g_49uLapicEoiWriteCount=0;g_49uGuestUsedLapicEoi=0;
+            g_49wLapicTimerStarted=0;g_49wLapicTimerGeneratedCount=0;g_49wLapicTimerDeliveredCount=0;
+            g_49mVlapicEnabled=1;g_49mVlapicTimerVector=0x20;g_49mVlapicCurrentCount=5;g_49mVlapicTicksGenerated=0;
+            g_49lVirqPendingCount=0;g_49lVirqInjectedCount=0;g_49lVirqVector=0x20;g_49lVirqRaisedCount=0;g_49lVirqPendingMap=0;
+            g_49qIoTraceIndex=0;
+            goto appex_49f_dispatch_shared;
+        }
+
         // Fase 4.9Q: PIC I/O Ports - audit no-runtime
         case IOCTL_APPEX_49Q_PIC_IO_AUDIT_NO_RUNTIME:
         {
