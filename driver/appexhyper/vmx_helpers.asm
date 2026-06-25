@@ -4280,9 +4280,9 @@ Appex48rNoPriorResume:
     mov QWORD PTR [g_50aFirstExitRip], rax
 exit_not_first:
 
-    ; 5.0A-FIX12: Sequential exit trace capture
+    ; 5.0A-FIX12: Sequential exit trace capture (bounds-hardened 5.0B-CRASH2)
     mov rdx, QWORD PTR [g_50aExitTraceIndex]
-    cmp rdx, 16
+    cmp rdx, APPEX_48R_MAX_EXITS
     jae trace_full
     lea r13, QWORD PTR [g_48rExitReason]
     mov rax, QWORD PTR [r13 + r12]

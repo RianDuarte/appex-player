@@ -262,6 +262,8 @@ extern "C" {
 // Fase 5.0B: Restore LAPIC EOI and Exception-Safe Kernel
 #define IOCTL_APPEX_50B_EOI_EXCEPTION_AUDIT_NO_RUNTIME            CTL_CODE(FILE_DEVICE_UNKNOWN, 0x8B0, METHOD_BUFFERED, FILE_ANY_ACCESS)
 #define IOCTL_APPEX_50B_EOI_EXCEPTION_RUNTIME                     CTL_CODE(FILE_DEVICE_UNKNOWN, 0x8B1, METHOD_BUFFERED, FILE_ANY_ACCESS)
+// Fase 5.0B-SAFE-RUNTIME1: Controlled EOI Runtime With Canary Guard
+#define IOCTL_APPEX_50B_SAFE_RUNTIME                              CTL_CODE(FILE_DEVICE_UNKNOWN, 0x8B2, METHOD_BUFFERED, FILE_ANY_ACCESS)
 #define IOCTL_APPEX_FREE_GUEST_REGIONS    CTL_CODE(FILE_DEVICE_UNKNOWN, 0x826, METHOD_BUFFERED, FILE_ANY_ACCESS)
 #define IOCTL_APPEX_GET_GUEST_REGIONS     CTL_CODE(FILE_DEVICE_UNKNOWN, 0x827, METHOD_BUFFERED, FILE_ANY_ACCESS)
 
@@ -4644,6 +4646,119 @@ typedef struct _APPEX_50B_EOI_EXCEPTION_RESULT {
 } APPEX_50B_EOI_EXCEPTION_RESULT;
 typedef APPEX_50B_EOI_EXCEPTION_RESULT *PAPPEX_50B_EOI_EXCEPTION_RESULT;
 
+// ---- 5.0B-CRASH2 Exit Tracking Bounds Hardening Audit ----
+#define APPEX_50B_HARDEN_MAGIC 0x3248524143505059ULL  // 'YPARCH2'
+#define APPEX_50B_HARDEN_VERSION 1
+
+typedef struct _APPEX_50B_HARDEN_AUDIT_RESULT {
+    UINT32 Size;
+    UINT32 Version;
+    UINT64 StructMagic;
+    UINT64 ExitTraceMax;
+    UINT64 ExitTraceUsed;
+    UINT64 ExitTraceOverflowCount;
+    UINT64 ExitTraceTruncated;
+    UINT64 VmresumeLimit;
+    UINT64 ExitLimit;
+    UINT64 CanaryPreOk;
+    UINT64 CanaryPostOk;
+    UINT64 RuntimeBlocked;
+    UINT64 UnsafeRuntimeEnabled;
+    UINT64 VmlaunchExecuted;
+    UINT64 FailureMask;
+    UINT64 Flags;
+} APPEX_50B_HARDEN_AUDIT_RESULT;
+typedef APPEX_50B_HARDEN_AUDIT_RESULT *PAPPEX_50B_HARDEN_AUDIT_RESULT;
+
+#define APPEX_50B_HARDEN_FAIL_CANARY_PRE    0x00000001ULL
+#define APPEX_50B_HARDEN_FAIL_CANARY_POST   0x00000002ULL
+#define APPEX_50B_HARDEN_FAIL_RUNTIME       0x00000004ULL
+#define APPEX_50B_HARDEN_FAIL_EXIT_OVERFLOW 0x00000008ULL
+#define APPEX_50B_HARDEN_FAIL_LIMIT_MISMATCH 0x00000010ULL
+
+#define APPEX_50B_HARDEN_FLAG_NO_RUNTIME    0x00000001ULL
+#define APPEX_50B_HARDEN_FLAG_CANARY_PRE_OK 0x00000002ULL
+#define APPEX_50B_HARDEN_FLAG_CANARY_POST_OK 0x00000004ULL
+#define APPEX_50B_HARDEN_FLAG_RUNTIME_BLOCKED 0x00000008ULL
+#define APPEX_50B_HARDEN_FLAG_FINAL_PASS    0x00000080ULL
+
+// ---- 5.0B-SAFE-RUNTIME1: Controlled EOI Runtime With Canary Guard ----
+#define APPEX_50B_SAFE_RUNTIME_MAGIC  0x3246524553415050ULL  // 'PPASERF2'
+#define APPEX_50B_SAFE_RUNTIME_VERSION 1
+
+typedef struct _APPEX_50B_SAFE_RUNTIME_RESULT {
+    UINT32 Size;
+    UINT32 Version;
+    UINT64 StructMagic;
+    UINT64 StructSize;
+    UINT64 RuntimeKind;
+    UINT64 SafeRuntime;
+    UINT64 SafeAbort;
+    UINT64 RuntimeBlocked;
+    UINT64 UnsafeRuntimeEnabled;
+    UINT64 ExitTraceMax;
+    UINT64 ExitTraceUsed;
+    UINT64 ExitTraceOverflowCount;
+    UINT64 ExitTraceTruncated;
+    UINT64 CanaryPreOkBefore;
+    UINT64 CanaryPostOkBefore;
+    UINT64 CanaryPreOkAfter;
+    UINT64 CanaryPostOkAfter;
+    // 49F header
+    UINT64 HeaderValid;
+    UINT64 SectionTableValid;
+    UINT64 TextLoaded;
+    UINT64 TimerHandlerLoaded;
+    UINT64 VmlaunchExecuted;
+    UINT64 VmlaunchSucceeded;
+    UINT64 ExitCount;
+    UINT64 VmresumeCount;
+    UINT64 SerialBufferLength;
+    UCHAR SerialBuffer[16];
+    // 50B fields
+    UINT64 KernelLoaded;
+    UINT64 KernelEntryReached;
+    UINT64 KernelDoneReached;
+    UINT64 FirstCom1OutputByte;
+    UINT64 GuestRipInitial;
+    UINT64 FirstCom1OutputRip;
+    UINT64 LapicMmioMappedInGuestPt;
+    UINT64 GuestUsedLapicEoi;
+    UINT64 LapicEoiWriteCount;
+    UINT64 LastLapicEoiRip;
+    UINT64 LastLapicEoiValue;
+    UINT64 CountSet;
+    UINT64 CountDec;
+    UINT64 LapicTimerGeneratedCount;
+    UINT64 VirtualIrqInjectedCount;
+    UINT64 TickCounterFinal;
+    UINT64 HitM;
+    UINT64 ExceptionExitCount;
+    UINT64 LastExceptionVector;
+    UINT64 LastExceptionRip;
+    UINT64 LastExceptionErrorCode;
+    UINT64 CleanSerialLength;
+    UCHAR CleanSerial[128];
+    UINT64 CleanSerialHexLength;
+    UCHAR CleanSerialHex[128];
+    UINT64 FinalExitReason;
+    UINT64 FinalExitReasonRaw;
+    UINT64 FinalExitBasicReason;
+    UINT64 VmlaunchSucceededFinal;
+    UINT64 VmxoffSucceededFinal;
+    UINT64 FailureMask;
+    UINT64 Flags;
+} APPEX_50B_SAFE_RUNTIME_RESULT;
+typedef APPEX_50B_SAFE_RUNTIME_RESULT *PAPPEX_50B_SAFE_RUNTIME_RESULT;
+
+#define APPEX_50B_SAFE_FAIL_CANARY_PRE    0x00000001ULL
+#define APPEX_50B_SAFE_FAIL_CANARY_POST   0x00000002ULL
+#define APPEX_50B_SAFE_FAIL_SAFE_ABORT    0x00000004ULL
+#define APPEX_50B_SAFE_FAIL_TRUNCATED     0x00000008ULL
+#define APPEX_50B_SAFE_FAIL_OVERFLOW      0x00000010ULL
+#define APPEX_50B_SAFE_FAIL_VMLAUNCH      0x00000020ULL
+#define APPEX_50B_SAFE_FAIL_VMXOFF        0x00000040ULL
+
 typedef struct _APPEX_GUEST_PAYLOAD_HEADER {
     UINT32 Magic;
     UINT16 Version;
@@ -5289,6 +5404,16 @@ extern volatile UINT64 g_48rVmcsPa;
 extern volatile APPEX_RUNTIME_FLIGHT_RECORDER g_AppexRuntimeFlightRecorder;
 extern volatile LONG g_Appex48rAutoforensicsGateBlocked;
 extern volatile LONG g_Appex48rFullRebuildReady;
+extern volatile UINT64 g_50bPreExitTraceCanary;
+extern volatile UINT64 g_50bPostExitTraceCanary;
+extern volatile UINT64 g_50bExitTraceOverflowCount;
+extern volatile UINT64 g_50bExitTraceTruncated;
+extern volatile UINT64 g_50aExitTraceIndex;
+extern volatile UINT64 g_50aExitTraceReason[];
+extern volatile UINT64 g_50aExitTraceRip[];
+extern volatile UINT64 g_50aExitTracePort[];
+extern volatile UINT64 g_50aExitTraceValue8[];
+extern volatile UINT64 g_50aExitTracePath[];
 
 #ifdef __cplusplus
 }

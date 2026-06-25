@@ -3,6 +3,10 @@
 #include "inc/appex_48c_open_source_guided.h"
 #include "inc/appexhyper.h"
 
+// 5.0B-CRASH2: Static bounds assertions
+typedef char APPEX_STATIC_ASSERT_MAX_EXITS_32[(APPEX_48R_MAX_EXITS == 32) ? 1 : -1];
+typedef char APPEX_STATIC_ASSERT_EXIT_TRACE_32[(sizeof(g_50aExitTraceReason) / sizeof(UINT64) == APPEX_48R_MAX_EXITS) ? 1 : -1];
+
 #define IA32_VMX_BASIC               0x480
 #define IA32_VMX_TRUE_PINBASED_CTLS  0x48D
 #define IA32_VMX_TRUE_PROCBASED_CTLS 0x48E
@@ -665,12 +669,17 @@ volatile UINT64 g_50bKernelEntryReached = 0;
 volatile UINT64 g_50bKernelDoneReached = 0;
 volatile UINT64 g_50bIdtGateCheckDone = 0;
 volatile UINT64 g_50bEnableUnsafeRuntime = 0;  // Kill switch: 5.0B runtime blocked by default
+// ---- 5.0B-CRASH2 Hardening: canaries around exit trace buffers ----
+volatile UINT64 g_50bPreExitTraceCanary = 0xAAAAAAAA55555555ULL;
+volatile UINT64 g_50bExitTraceOverflowCount = 0;
+volatile UINT64 g_50bExitTraceTruncated = 0;
 volatile UINT64 g_50aExitTraceIndex = 0;
-volatile UINT64 g_50aExitTraceReason[16] = {0};
-volatile UINT64 g_50aExitTraceRip[16] = {0};
-volatile UINT64 g_50aExitTracePort[16] = {0};
-volatile UINT64 g_50aExitTraceValue8[16] = {0};
-volatile UINT64 g_50aExitTracePath[16] = {0};
+volatile UINT64 g_50aExitTraceReason[APPEX_48R_MAX_EXITS] = {0};
+volatile UINT64 g_50aExitTraceRip[APPEX_48R_MAX_EXITS] = {0};
+volatile UINT64 g_50aExitTracePort[APPEX_48R_MAX_EXITS] = {0};
+volatile UINT64 g_50aExitTraceValue8[APPEX_48R_MAX_EXITS] = {0};
+volatile UINT64 g_50aExitTracePath[APPEX_48R_MAX_EXITS] = {0};
+volatile UINT64 g_50bPostExitTraceCanary = 0x55555555AAAAAAAAULL;
 volatile UINT64 g_49qDebugRdmsrRax = 0;
 volatile UINT64 g_48rVmcsPa = 0;
 volatile APPEX_RUNTIME_FLIGHT_RECORDER g_AppexRuntimeFlightRecorder = {
