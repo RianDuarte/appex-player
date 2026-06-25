@@ -544,6 +544,32 @@ EXTERN g_49vGuestProgrammedLapic:QWORD
 EXTERN g_49wLapicTimerStarted:QWORD
 EXTERN g_49wLapicTimerGeneratedCount:QWORD
 EXTERN g_49wLapicTimerDeliveredCount:QWORD
+EXTERN g_50aLapicMaxDeliveryCount:QWORD
+EXTERN g_50aLapicDeliveryLimitReached:QWORD
+EXTERN g_50aGlobalTickCount:QWORD
+EXTERN g_50aGlobalTickLimit:QWORD
+EXTERN g_50aLapicCountSetCount:QWORD
+EXTERN g_50aLapicCountDecCount:QWORD
+EXTERN g_50aLapicTimerRearmBlockedCount:QWORD
+EXTERN g_50aLapicTimerExpired:QWORD
+EXTERN g_50aPhaseActive:QWORD
+EXTERN g_50aHitCheck49j:QWORD
+EXTERN g_50aHitCheck49k:QWORD
+EXTERN g_50aHitCheck49n:QWORD
+EXTERN g_50aHitCheck49m:QWORD
+EXTERN g_50aHitCheck49l:QWORD
+EXTERN g_50aNoInjectionMode:QWORD
+EXTERN g_50aInjectionWriteCount:QWORD
+EXTERN g_50aFirstExitRip:QWORD
+EXTERN g_50aFirstCom1Byte:QWORD
+EXTERN g_50aFirstCom1Rip:QWORD
+EXTERN g_50aFirstCom1Set:QWORD
+EXTERN g_50aExitTraceIndex:QWORD
+EXTERN g_50aExitTraceReason:QWORD
+EXTERN g_50aExitTraceRip:QWORD
+EXTERN g_50aExitTracePort:QWORD
+EXTERN g_50aExitTraceValue8:QWORD
+EXTERN g_50aExitTracePath:QWORD
 EXTERN g_49xCpuidLeaf1Count:QWORD
 EXTERN g_49xIa32ApicBaseMsr:QWORD
 EXTERN g_49xApicBaseRdmsrCount:QWORD
@@ -4238,6 +4264,38 @@ Appex48rNoPriorResume:
     lea r13, QWORD PTR [g_48rGuestRip]
     mov QWORD PTR [r13 + r12], rax
     mov QWORD PTR [g_AppexRuntimeFlightRecorder + 136], rax
+    ; 5.0A-FIX9: Capture first exit RIP
+    cmp QWORD PTR [g_48rExitCount], 1
+    jne exit_not_first
+    mov QWORD PTR [g_50aFirstExitRip], rax
+exit_not_first:
+
+    ; 5.0A-FIX12: Sequential exit trace capture
+    mov rdx, QWORD PTR [g_50aExitTraceIndex]
+    cmp rdx, 16
+    jae trace_full
+    lea r13, QWORD PTR [g_48rExitReason]
+    mov rax, QWORD PTR [r13 + r12]
+    lea r13, QWORD PTR [g_50aExitTraceReason]
+    mov QWORD PTR [r13 + rdx*8], rax
+    lea r13, QWORD PTR [g_48rGuestRip]
+    mov rax, QWORD PTR [r13 + r12]
+    lea r13, QWORD PTR [g_50aExitTraceRip]
+    mov QWORD PTR [r13 + rdx*8], rax
+    ; Extract port/value from exit qualification for I/O
+    lea r13, QWORD PTR [g_48rExitQualification]
+    mov rax, QWORD PTR [r13 + r12]
+    mov rcx, rax
+    shr rcx, 16
+    and rcx, 0FFFFh
+    lea r13, QWORD PTR [g_50aExitTracePort]
+    mov QWORD PTR [r13 + rdx*8], rcx
+    lea r13, QWORD PTR [g_50aExitTraceValue8]
+    mov rcx, QWORD PTR [g_48fGuestContext + 000h]
+    and rcx, 0FFh
+    mov QWORD PTR [r13 + rdx*8], rcx
+    inc QWORD PTR [g_50aExitTraceIndex]
+trace_full:
 
     lea r13, QWORD PTR [g_48rExitReason]
     mov rax, QWORD PTR [r13 + r12]
@@ -4322,6 +4380,15 @@ io_trace_full:
     mov QWORD PTR [r13 + rax * 8], rcx
     inc rax
     mov QWORD PTR [g_48rSerialBufferLength], rax
+    ; 5.0A-FIX9: Capture first COM1 output
+    cmp QWORD PTR [g_50aFirstCom1Set], 0
+    jne serial_not_first
+    mov QWORD PTR [g_50aFirstCom1Byte], rcx
+    lea r13, QWORD PTR [g_48rGuestRip]
+    mov rcx, QWORD PTR [r13 + r12]
+    mov QWORD PTR [g_50aFirstCom1Rip], rcx
+    mov QWORD PTR [g_50aFirstCom1Set], 1
+serial_not_first:
     ; FIX5: Also write to clean byte-array serial
     lea r13, QWORD PTR [g_49qCleanSerial]
     mov rax, QWORD PTR [g_49qCleanSerialLen]
@@ -4453,6 +4520,9 @@ Appex48rCpuidOutputs:
     mov QWORD PTR [g_48fGuestContext + 008h], 020202020h
     mov QWORD PTR [g_AppexRuntimeFlightRecorder + 216], 13
     ; Fase 4.9D: Inject timer interrupt after CPUID (single injection)
+    ; 5.0A-FIX6: Block ALL legacy CPUID injection when 50A active
+    cmp QWORD PTR [g_50aPhaseActive], 0
+    jne Appex48rAdvanceRipAndResume
     cmp QWORD PTR [g_49dPendingSingleInject], 0
     je check_49b
     mov QWORD PTR [g_49dPendingSingleInject], 0
@@ -4845,6 +4915,7 @@ Appex48rHandleHlt:
     jnz Appex48rCleanup                     ; blocked, skip wake
 
     ; Inject INT20 and resume (wake from HLT)
+    inc QWORD PTR [g_50aHitCheck49j]
     dec QWORD PTR [g_49jPendingTicks]
     inc QWORD PTR [g_49jDeliveredTicks]
     mov QWORD PTR [g_49jLastHltInjectPrepared], 1
@@ -4884,6 +4955,7 @@ check_49k:
     jnz Appex48rCleanup
 
     dec QWORD PTR [g_49kPendingTicks]
+    inc QWORD PTR [g_50aHitCheck49k]
     inc QWORD PTR [g_49kDeliveredTicks]
 
     ; Advance RIP past HLT
@@ -4911,6 +4983,7 @@ check_49n:
     je check_49m
 
     dec QWORD PTR [g_49nVpitCh0CurrentCount]
+    inc QWORD PTR [g_50aHitCheck49n]
     inc QWORD PTR [g_49nVpitCh0TicksGenerated]
     inc QWORD PTR [g_49nVpitIrq0RaisedCount]
     ; Route to vIOAPIC pin0 (4.9S modern path)
@@ -4969,17 +5042,27 @@ route_irq0:
     ; Fall through to check_49m
 
 check_49m:
-    ; Fase 4.9M: Minimal Local APIC Timer Skeleton
-    ; vLAPIC timer tick → sets up VIRQ globals → falls through to check_49l for injection
+    ; 5.0A-FIX5: vLAPIC timer only
     cmp QWORD PTR [g_49mVlapicEnabled], 0
     je check_49l
     cmp QWORD PTR [g_49mVlapicCurrentCount], 0
-    je check_49l
+    je vlapic_expired
 
-    ; Process vLAPIC timer tick
     dec QWORD PTR [g_49mVlapicCurrentCount]
+    inc QWORD PTR [g_50aHitCheck49m]
+    inc QWORD PTR [g_50aLapicCountDecCount]
     inc QWORD PTR [g_49mVlapicTicksGenerated]
+    cmp QWORD PTR [g_49mVlapicCurrentCount], 0
+    jne vlapic_virq
+    mov QWORD PTR [g_49mVlapicEnabled], 0
+    mov QWORD PTR [g_50aLapicTimerExpired], 1
+    jmp vlapic_virq
+vlapic_expired:
+    mov QWORD PTR [g_49mVlapicEnabled], 0
+    mov QWORD PTR [g_50aLapicTimerExpired], 1
+    jmp check_49l
 
+vlapic_virq:
     ; Route to VIRQ layer: set pending count and vector from vLAPIC
     inc QWORD PTR [g_49lVirqPendingCount]
     mov rax, QWORD PTR [g_49mVlapicTimerVector]
@@ -4989,6 +5072,10 @@ check_49m:
     ; Fall through to check_49l for injection
 
 check_49l:
+    ; 5.0A-FIX15: No-injection mode - advance RIP and resume (do NOT cleanup)
+    cmp QWORD PTR [g_50aNoInjectionMode], 0
+    jne Appex48rAdvanceRipAndResume
+
     ; Fase 4.9L: Virtual IRQ Controller Abstraction
     ; Uses g_49lVirqPendingCount + g_49lVirqVector instead of hardcoded values.
     cmp QWORD PTR [g_49lVirqPendingCount], 0
@@ -5183,12 +5270,25 @@ lapic_wr_lvt:
 lapic_wr_icr:
     cmp rcx, 380h        ; Initial Count
     jne lapic_wr_div
+    ; 5.0A-FIX3: Block rearm if timer already started
+    cmp QWORD PTR [g_49wLapicTimerStarted], 0
+    je lapic_icr_first
+    cmp QWORD PTR [g_49mVlapicCurrentCount], 0
+    jne lapic_icr_block
+lapic_icr_first:
     mov QWORD PTR [g_49vLapicInitialCount], rdx
-    ; 4.9W: Wire to vLAPIC timer
     mov QWORD PTR [g_49mVlapicCurrentCount], rdx
+    inc QWORD PTR [g_50aLapicCountSetCount]
     mov QWORD PTR [g_49mVlapicEnabled], 1
+    mov QWORD PTR [g_50aLapicMaxDeliveryCount], rdx
+    mov QWORD PTR [g_50aLapicDeliveryLimitReached], 0
     mov QWORD PTR [g_49wLapicTimerStarted], 1
     mov rax, QWORD PTR [g_49vLapicLvtTimerVector]
+    mov QWORD PTR [g_49mVlapicTimerVector], rax
+    jmp lapic_wr_done
+lapic_icr_block:
+    inc QWORD PTR [g_50aLapicTimerRearmBlockedCount]
+    jmp lapic_wr_done
     mov QWORD PTR [g_49mVlapicTimerVector], rax
     jmp lapic_wr_done
 lapic_wr_div:

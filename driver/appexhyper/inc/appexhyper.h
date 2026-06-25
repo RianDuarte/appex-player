@@ -252,6 +252,13 @@ extern "C" {
 // Fase 4.9Z: Real ACPI tables in guest memory
 #define IOCTL_APPEX_49Z_REAL_ACPI_AUDIT_NO_RUNTIME                CTL_CODE(FILE_DEVICE_UNKNOWN, 0x8AA, METHOD_BUFFERED, FILE_ANY_ACCESS)
 #define IOCTL_APPEX_49Z_REAL_ACPI_RUNTIME                         CTL_CODE(FILE_DEVICE_UNKNOWN, 0x8AB, METHOD_BUFFERED, FILE_ANY_ACCESS)
+// Fase 5.0A: First Real x86_64 Kernel Boot
+#define IOCTL_APPEX_50A_KERNEL_BOOT_AUDIT_NO_RUNTIME              CTL_CODE(FILE_DEVICE_UNKNOWN, 0x8AC, METHOD_BUFFERED, FILE_ANY_ACCESS)
+#define IOCTL_APPEX_50A_KERNEL_BOOT_RUNTIME                       CTL_CODE(FILE_DEVICE_UNKNOWN, 0x8AD, METHOD_BUFFERED, FILE_ANY_ACCESS)
+// 5.0A diagnostics read
+#define IOCTL_APPEX_50A_DIAG_READ                                 CTL_CODE(FILE_DEVICE_UNKNOWN, 0x8AE, METHOD_BUFFERED, FILE_ANY_ACCESS)
+// 5.0A no-injection trace mode
+#define IOCTL_APPEX_50A_NO_INJECTION_TRACE                        CTL_CODE(FILE_DEVICE_UNKNOWN, 0x8AF, METHOD_BUFFERED, FILE_ANY_ACCESS)
 #define IOCTL_APPEX_FREE_GUEST_REGIONS    CTL_CODE(FILE_DEVICE_UNKNOWN, 0x826, METHOD_BUFFERED, FILE_ANY_ACCESS)
 #define IOCTL_APPEX_GET_GUEST_REGIONS     CTL_CODE(FILE_DEVICE_UNKNOWN, 0x827, METHOD_BUFFERED, FILE_ANY_ACCESS)
 
@@ -4490,6 +4497,81 @@ typedef struct _APPEX_49Q_IO_TRACE_RESULT {
     UINT64 CleanSerial[32];
 } APPEX_49Q_IO_TRACE_RESULT;
 typedef APPEX_49Q_IO_TRACE_RESULT *PAPPEX_49Q_IO_TRACE_RESULT;
+
+// ---- 5.0A Diagnostics ----
+typedef struct _APPEX_50A_DIAG_RESULT {
+    UINT32 Size; UINT32 Version;
+    UINT64 LapicCountSetCount; UINT64 LapicCountDecCount;
+    UINT64 LapicCurrentCountFinal; UINT64 LapicInitialCountWriteCount;
+    UINT64 LapicTimerGeneratedCount; UINT64 LapicTimerDeliveredCount;
+    UINT64 LapicTimerRearmBlockedCount; UINT64 LapicTimerExpired;
+    UINT64 LapicTimerOverDeliveryCount;
+    UINT64 FinalExitReasonRaw; UINT64 FinalExitBasicReason;
+    UINT64 FinalGuestRip; UINT64 FinalVmInstructionError;
+    UINT64 HitCheck49j; UINT64 HitCheck49k; UINT64 HitCheck49n;
+    UINT64 HitCheck49m; UINT64 HitCheck49l;
+    UINT64 FirstExitRip; UINT64 FirstCom1Byte; UINT64 FirstCom1Rip;
+} APPEX_50A_DIAG_RESULT;
+typedef APPEX_50A_DIAG_RESULT *PAPPEX_50A_DIAG_RESULT;
+
+// ---- 5.0A Kernel Boot Result (extends 49F layout) ----
+#define APPEX_50A_RESULT_MAGIC 0x4130355845505041ULL
+#define APPEX_50A_RESULT_VERSION 1
+
+typedef struct _APPEX_50A_KERNEL_BOOT_RESULT {
+    // 49F-compatible header (same layout as APPEX_49F_SAFE_INT20_RESULT)
+    UINT32 Size; UINT32 Version;
+    UINT64 HeaderValid; UINT64 SectionTableValid;
+    UINT64 TextLoaded; UINT64 TimerHandlerLoaded;
+    UINT64 VmlaunchExecuted; UINT64 VmlaunchSucceeded;
+    UINT64 ExitCount; UINT64 VmresumeCount; UINT64 MaxVmresumeLimit;
+    UINT64 SerialBufferLength; UCHAR SerialBuffer[16];
+    UINT64 FinalExitReason; UINT64 FinalGuestRip;
+    UINT64 VmEntryIntrInfo; UINT64 VmInstructionErrorAfterLaunch;
+    UINT64 VmInstructionErrorAfterResume;
+    UINT64 FirstExitReason; UINT64 VmxoffSucceeded;
+    UINT64 Cr4Original; UINT64 Cr4Restored;
+    UINT64 FailureMask; UINT64 Flags;
+    UINT64 GuestRflagsAtCpuid; UINT64 GuestIF;
+    UINT64 GuestInterruptibilityAtCpuid; UINT64 GuestActivityStateAtCpuid;
+    UINT64 SafetyChecksPassed; UINT64 InjectionPrepared;
+    UINT64 TimerHandlerReached; UINT64 ReturnedAfterInterrupt;
+    UINT64 InjectSkipReason; UINT64 VmInstructionError;
+    // --- 50A-specific fields below ---
+    UINT64 StructMagic;
+    UINT64 StructSize50A;
+    UINT64 StructVersion50A;
+    UINT64 KernelLoaded;
+    UINT64 KernelImageSize;
+    UINT64 KernelEntryReached;
+    UINT64 KernelDoneReached;
+    UINT64 GuestRipInitial;
+    UINT64 FirstExitGuestRip;
+    UINT64 FirstCom1OutputByte;
+    UINT64 FirstCom1OutputRip;
+    UINT64 CountSet;
+    UINT64 CountDec;
+    UINT64 CurrentFinal;
+    UINT64 LapicTimerGeneratedCount;
+    UINT64 LapicTimerDeliveredCount;
+    UINT64 VirtualIrqInjectedCount;
+    UINT64 LapicEoiWriteCount;
+    UINT64 TickCounterFinal;
+    UINT64 HitJ; UINT64 HitK; UINT64 HitN; UINT64 HitM; UINT64 HitL;
+    UINT64 AnyInt20InjectionWriteCount;
+    UINT64 UnexpectedInjectionWriteCount;
+    UINT64 LastInjectionSource;
+    UINT64 CleanSerialLength;
+    UCHAR CleanSerial[128];
+    // FIX12: Exit trace
+    UINT64 ExitTraceCount;
+    UINT64 ExitTraceReason[16];
+    UINT64 ExitTraceRip[16];
+    UINT64 ExitTracePort[16];
+    UINT64 ExitTraceValue8[16];
+    UINT64 ExitTracePath[16];
+} APPEX_50A_KERNEL_BOOT_RESULT;
+typedef APPEX_50A_KERNEL_BOOT_RESULT *PAPPEX_50A_KERNEL_BOOT_RESULT;
 
 typedef struct _APPEX_GUEST_PAYLOAD_HEADER {
     UINT32 Magic;
