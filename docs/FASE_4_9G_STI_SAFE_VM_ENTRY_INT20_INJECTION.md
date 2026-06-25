@@ -95,3 +95,22 @@ Reutiliza `APPEX_49F_SAFE_INT20_RESULT` e `APPEX_49F_AUDIT_RESULT` da 4.9F.
 | `driver/appexhyper/inc/appex_48c_open_source_guided.h` | +declarations |
 | `driver/appexhyper/driver.c` | +dispatch cases |
 | `tests/native-backend/test_49g_sti_safe_int20_inject.cpp` | Novo |
+
+## Resultado da Execução (2026-06-25)
+
+**PASS — Injection real com IF=1:**
+- GuestRflagsAtCpuid: `0x246` (IF=1)
+- SafetyChecksPassed: 1
+- InjectionPrepared: 1
+- VmEntryIntrInfo: `0x80000020`
+- SerialBuffer: `ATR`
+- FinalExitReason: HLT
+- Sem BSOD
+
+## Atualização 4.9H (2026-06-25)
+
+Criada Fase 4.9H (`Periodic INT20 Timer Ticks`) com 3 ticks:
+- **IOCTLs:** `0x885` (audit), `0x886` (runtime)
+- **3 CPUID calls** no payload, 3 injeções com safety checks por tick
+- **Contador:** pending=3, delivered por tick
+- **Docs:** [FASE_4_9H_PERIODIC_INT20_TIMER_TICKS.md](./FASE_4_9H_PERIODIC_INT20_TIMER_TICKS.md)

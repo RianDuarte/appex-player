@@ -443,6 +443,12 @@ EXTERN g_49gGuestInterruptibilityAtCpuid:QWORD
 EXTERN g_49gGuestActivityStateAtCpuid:QWORD
 EXTERN g_49gSafetyChecksPassed:QWORD
 EXTERN g_49gInjectSkipReason:QWORD
+EXTERN g_49hPendingTicks:QWORD
+EXTERN g_49hDeliveredTicks:QWORD
+EXTERN g_49hTickGuestRflags:QWORD
+EXTERN g_49hTickGuestIF:QWORD
+EXTERN g_49hTickInterruptibility:QWORD
+EXTERN g_49hTickSafetyPassed:QWORD
 EXTERN g_AppexRuntimeFlightRecorder:QWORD
 
 .CODE
@@ -4272,7 +4278,7 @@ check_49g:
     ; Fase 4.9G: STI-enabled Safe VM Entry INT20 Injection
     ; Guest executes STI+NOP before CPUID to ensure IF=1 at exit.
     cmp QWORD PTR [g_49gPendingStiInt20Inject], 0
-    je Appex48rAdvanceRipAndResume
+    je check_49h
 
     ; Safety Check 1: GUEST_RFLAGS.IF
     mov rcx, 06820h
@@ -4316,6 +4322,64 @@ inject_49g_skip:
     mov QWORD PTR [g_49gPendingStiInt20Inject], 0
     mov QWORD PTR [g_49gSafetyChecksPassed], 0
     mov QWORD PTR [g_AppexRuntimeFlightRecorder + 216], 89
+    jmp Appex48rAdvanceRipAndResume
+
+check_49h:
+    ; Fase 4.9H: Controlled Periodic INT20 Timer Ticks
+    ; Delivers up to 3 ticks, one per CPUID exit, with safety checks each time.
+    cmp QWORD PTR [g_49hPendingTicks], 0
+    je Appex48rAdvanceRipAndResume
+
+    ; Load delivered count as array index
+    mov rax, QWORD PTR [g_49hDeliveredTicks]
+    cmp rax, 3
+    jae Appex48rAdvanceRipAndResume
+
+    ; Safety Check 1: GUEST_RFLAGS.IF
+    mov rcx, 06820h
+    vmread rdx, rcx
+    lea r8, QWORD PTR [g_49hTickGuestRflags]
+    mov QWORD PTR [r8 + rax*8], rdx
+    test rdx, 200h
+    jz inject_49h_skip_if_zero
+    lea r8, QWORD PTR [g_49hTickGuestIF]
+    mov QWORD PTR [r8 + rax*8], 1
+
+    ; Safety Check 2: GUEST_INTERRUPTIBILITY_STATE
+    mov rcx, 04824h
+    vmread rdx, rcx
+    lea r8, QWORD PTR [g_49hTickInterruptibility]
+    mov QWORD PTR [r8 + rax*8], rdx
+    test rdx, 3
+    jnz inject_49h_skip_blocked
+
+    ; All checks passed for this tick
+    lea r8, QWORD PTR [g_49hTickSafetyPassed]
+    mov QWORD PTR [r8 + rax*8], 1
+    lea r8, QWORD PTR [g_49hTickInterruptibility]
+    mov QWORD PTR [r8 + rax*8], rdx
+
+    ; Decrement pending, inject
+    dec QWORD PTR [g_49hPendingTicks]
+    inc QWORD PTR [g_49hDeliveredTicks]
+    mov QWORD PTR [g_AppexRuntimeFlightRecorder + 216], 99
+    mov rcx, 04016h
+    mov rax, 080000020h
+    vmwrite rcx, rax
+    jmp Appex48rAdvanceRipAndResume
+
+inject_49h_skip_if_zero:
+    lea r8, QWORD PTR [g_49hTickGuestIF]
+    mov QWORD PTR [r8 + rax*8], 0
+    mov QWORD PTR [g_49hPendingTicks], 0
+    mov QWORD PTR [g_AppexRuntimeFlightRecorder + 216], 109
+    jmp Appex48rAdvanceRipAndResume
+
+inject_49h_skip_blocked:
+    lea r8, QWORD PTR [g_49hTickSafetyPassed]
+    mov QWORD PTR [r8 + rax*8], 0
+    mov QWORD PTR [g_49hPendingTicks], 0
+    mov QWORD PTR [g_AppexRuntimeFlightRecorder + 216], 119
     jmp Appex48rAdvanceRipAndResume
 
 Appex48rHandleRdmsr:

@@ -7074,6 +7074,38 @@ NTSTATUS AppexDeviceControl(PDEVICE_OBJECT DeviceObject, PIRP Irp)
             break;
         }
 
+        // Fase 4.9H: Controlled Periodic INT20 Timer Ticks - audit no-runtime
+        case IOCTL_APPEX_49H_PERIODIC_INT20_AUDIT_NO_RUNTIME:
+        {
+            status = AppexGetBufferedOutput(Irp, irpSp, sizeof(APPEX_49F_AUDIT_RESULT), &outputBuffer);
+            if (!NT_SUCCESS(status)) break;
+            RtlZeroMemory(outputBuffer, sizeof(APPEX_49F_AUDIT_RESULT));
+            status = Appex49hPeriodicInt20AuditNoRuntime((PAPPEX_49F_AUDIT_RESULT)outputBuffer);
+            bytesReturned = sizeof(APPEX_49F_AUDIT_RESULT);
+            break;
+        }
+
+        // Fase 4.9H: Controlled Periodic INT20 Timer Ticks - runtime (single exec)
+        // Delivers 3 INT20 ticks, one per CPUID exit, with safety checks each time.
+        case IOCTL_APPEX_49H_PERIODIC_INT20_TICKS:
+        {
+            PUCHAR apxvCopy49h;
+            if (inputLength < sizeof(APPEX_GUEST_PAYLOAD_HEADER_V3) ||
+                outputLength < sizeof(APPEX_49H_PERIODIC_INT20_RESULT)) {
+                status = STATUS_BUFFER_TOO_SMALL; break;
+            }
+            outputBuffer = Irp->AssociatedIrp.SystemBuffer;
+            apxvCopy49h = (PUCHAR)ExAllocatePoolWithTag(NonPagedPool, inputLength, '49Hn');
+            if (apxvCopy49h == NULL) { status = STATUS_INSUFFICIENT_RESOURCES; break; }
+            RtlCopyMemory(apxvCopy49h, outputBuffer, inputLength);
+            RtlZeroMemory(outputBuffer, sizeof(APPEX_49H_PERIODIC_INT20_RESULT));
+            status = Appex49hPeriodicInt20Ticks(apxvCopy49h, inputLength,
+                (PAPPEX_49H_PERIODIC_INT20_RESULT)outputBuffer);
+            bytesReturned = sizeof(APPEX_49H_PERIODIC_INT20_RESULT);
+            ExFreePoolWithTag(apxvCopy49h, '49Hn');
+            break;
+        }
+
         default:
             status = STATUS_INVALID_DEVICE_REQUEST;
             break;
