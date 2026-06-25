@@ -49,5 +49,5 @@ Ver documento completo: [FASE_4_9D_BSOD1_TIMER_SINGLE_INJECT_FORENSICS.md](./FAS
 
 1. Executar audit 0x87E para validar estado no-runtime
 2. Executar audit 0x87C para validar integridade do driver
-3. Planejar FIX1 com validação de guest state antes da injection
-4. NÃO repetir 0x87D, 0x875, 0x873 até FIX1 validado
+3. **Fase 4.9E:** Validar guest self-INT20 handler (sem VM-entry injection) — ver [FASE_4_9E_GUEST_SELF_INT20_HANDLER_VALIDATION.md](./FASE_4_9E_GUEST_SELF_INT20_HANDLER_VALIDATION.md)
+4. NÃO repetir 0x87D, 0x875, 0x873 até que 4.9E seja validado com serial `ATR`

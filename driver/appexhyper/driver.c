@@ -6974,6 +6974,39 @@ NTSTATUS AppexDeviceControl(PDEVICE_OBJECT DeviceObject, PIRP Irp)
             break;
         }
 
+        // Fase 4.9E: Guest Self INT20 Handler Validation - audit no-runtime
+        case IOCTL_APPEX_49E_SELF_INT20_AUDIT_NO_RUNTIME:
+        {
+            status = AppexGetBufferedOutput(Irp, irpSp, sizeof(APPEX_49E_AUDIT_RESULT), &outputBuffer);
+            if (!NT_SUCCESS(status)) break;
+            RtlZeroMemory(outputBuffer, sizeof(APPEX_49E_AUDIT_RESULT));
+            status = Appex49eSelfInt20AuditNoRuntime((PAPPEX_49E_AUDIT_RESULT)outputBuffer);
+            bytesReturned = sizeof(APPEX_49E_AUDIT_RESULT);
+            break;
+        }
+
+        // Fase 4.9E: Guest Self INT20 Handler Validation - runtime (single execution)
+        // The guest executes int 0x20 (software interrupt) via its own IDT gate.
+        // NO VM_ENTRY_INTR_INFO. NO GUEST_RFLAGS |= 0x200. NO VM-entry interrupt injection.
+        case IOCTL_APPEX_49E_SELF_INT20_HANDLER_VALIDATION:
+        {
+            PUCHAR apxvCopy49e;
+            if (inputLength < sizeof(APPEX_GUEST_PAYLOAD_HEADER_V3) ||
+                outputLength < sizeof(APPEX_49E_SELF_INT20_RESULT)) {
+                status = STATUS_BUFFER_TOO_SMALL; break;
+            }
+            outputBuffer = Irp->AssociatedIrp.SystemBuffer;
+            apxvCopy49e = (PUCHAR)ExAllocatePoolWithTag(NonPagedPool, inputLength, '49En');
+            if (apxvCopy49e == NULL) { status = STATUS_INSUFFICIENT_RESOURCES; break; }
+            RtlCopyMemory(apxvCopy49e, outputBuffer, inputLength);
+            RtlZeroMemory(outputBuffer, sizeof(APPEX_49E_SELF_INT20_RESULT));
+            status = Appex49eSelfInt20HandlerValidation(apxvCopy49e, inputLength,
+                (PAPPEX_49E_SELF_INT20_RESULT)outputBuffer);
+            bytesReturned = sizeof(APPEX_49E_SELF_INT20_RESULT);
+            ExFreePoolWithTag(apxvCopy49e, '49En');
+            break;
+        }
+
         default:
             status = STATUS_INVALID_DEVICE_REQUEST;
             break;

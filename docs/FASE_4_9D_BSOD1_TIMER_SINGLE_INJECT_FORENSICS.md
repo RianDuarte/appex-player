@@ -299,3 +299,13 @@ SERVICE_NAME: APPEXHyper
 6. **Adicionar watchdog timer:** se guest não responder em X ciclos, forçar VMXOFF seguro
 7. **Validar estado pós-VMRESUME:** se VMRESUME falhar (CF=1), não tentar VMXOFF; fazer reset completo
 8. **Não confiar em crashes atrasados como métrica de sucesso:** qualquer VM-entry com injection deve ter validação completa de guest state independente de crash imediato
+
+## Atualização 4.9E (2026-06-25)
+
+Criada Fase 4.9E (`Guest Self INT20 Handler Validation`) como etapa segura antes de reintroduzir VM-entry injection:
+
+- **IOCTLs:** `0x87F` (audit), `0x880` (runtime)
+- **Abordagem:** Guest executa `int 0x20` (software interrupt) auto-programando seu próprio IDT gate
+- **Sem VM_ENTRY_INTR_INFO**, sem `GUEST_RFLAGS |= 0x200`, sem injeção externa
+- **Objetivo:** Provar que IDT gate, stack, handler ASM e IRETQ funcionam sem interferência do hypervisor
+- **Docs:** [FASE_4_9E_GUEST_SELF_INT20_HANDLER_VALIDATION.md](./FASE_4_9E_GUEST_SELF_INT20_HANDLER_VALIDATION.md)

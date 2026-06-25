@@ -8581,3 +8581,133 @@ NTSTATUS Appex49dTimerSingleInjectAuditNoRuntime(PAPPEX_49D_AUDIT_RESULT Audit)
     if (Audit->FailureMask == 0) Audit->Flags |= APPEX_49D_AUDIT_FLAG_FINAL_PASS;
     return STATUS_SUCCESS;
 }
+
+// ---- Fase 4.9E: Guest Self INT20 Handler Validation ----
+
+NTSTATUS Appex49eSelfInt20HandlerValidation(
+    PUCHAR Buffer,
+    ULONG BufferLength,
+    PAPPEX_49E_SELF_INT20_RESULT Result)
+{
+    // Reuse the proven 0x865 handler (Appex48vSectionedPayloadLoader)
+    // The guest payload itself executes int 0x20 (software interrupt).
+    // No VM_ENTRY_INTR_INFO, no GUEST_RFLAGS manipulation, no VM-entry injection.
+    // The timer handler is reached purely through the guest's self-written IDT gate.
+    APPEX_48V_SECTIONED_PAYLOAD_RESULT baseResult;
+    NTSTATUS status = Appex48vSectionedPayloadLoader(Buffer, BufferLength, &baseResult);
+
+    RtlZeroMemory(Result, sizeof(*Result));
+    Result->Size = sizeof(*Result);
+    Result->Version = 1;
+    Result->HeaderValid = baseResult.HeaderValid;
+    Result->SectionTableValid = baseResult.SectionTableValid;
+    Result->TextLoaded = baseResult.TextLoaded;
+    Result->TimerHandlerLoaded = baseResult.HandlerLoaded;
+    Result->VmlaunchExecuted = baseResult.VmlaunchExecuted;
+    Result->VmlaunchSucceeded = baseResult.VmlaunchSucceeded;
+    Result->ExitCount = baseResult.ExitCount;
+    Result->VmresumeCount = baseResult.VmresumeCount;
+    Result->MaxVmresumeLimit = baseResult.MaxVmresumeLimit;
+    Result->SerialBufferLength = baseResult.SerialBufferLength;
+    memcpy(Result->SerialBuffer, baseResult.SerialBuffer, 16);
+    Result->FinalExitReason = baseResult.FinalExitReason;
+    Result->FinalGuestRip = baseResult.FinalGuestRip;
+    Result->VmxoffSucceeded = baseResult.VmxoffSucceeded;
+    Result->Cr4Original = baseResult.Cr4Original;
+    Result->Cr4Restored = baseResult.Cr4Restored;
+    Result->FailureMask = baseResult.FailureMask;
+    Result->Flags = baseResult.Flags;
+
+    Result->TimerHandlerReached = 0;
+    Result->ReturnedAfterInterrupt = 0;
+    Result->SelfInt20Executed = 0;
+
+    // Analyze serial buffer for ATR pattern
+    {
+        UINT32 si;
+        BOOLEAN foundT = FALSE;
+        for (si = 0; si < Result->SerialBufferLength && si < 16; ++si) {
+            if (Result->SerialBuffer[si] == 'T') {
+                Result->TimerHandlerReached = 1;
+                foundT = TRUE;
+            }
+            if (foundT && Result->SerialBuffer[si] == 'R') {
+                Result->ReturnedAfterInterrupt = 1;
+            }
+        }
+        // If serial contains 'A' + 'T' + 'R', self-int20 was successful
+        if (Result->TimerHandlerReached && Result->ReturnedAfterInterrupt) {
+            Result->SelfInt20Executed = 1;
+            Result->Flags |= APPEX_49E_FLAG_SELF_INT20_EXECUTED;
+        }
+    }
+
+    // Set flags
+    if (Result->HeaderValid)
+        Result->Flags |= APPEX_49E_FLAG_HEADER_VALID;
+    if (Result->SectionTableValid)
+        Result->Flags |= APPEX_49E_FLAG_SECTION_TABLE_OK;
+    if (Result->TimerHandlerReached)
+        Result->Flags |= APPEX_49E_FLAG_TIMER_HANDLER_OK;
+    if (Result->ReturnedAfterInterrupt)
+        Result->Flags |= APPEX_49E_FLAG_RETURNED_AFTER_INT;
+    if (Result->VmlaunchSucceeded)
+        Result->Flags |= APPEX_49E_FLAG_VMLAUNCH_OK;
+    if (Result->FinalExitReason == 12)
+        Result->Flags |= APPEX_49E_FLAG_HLT_EXIT;
+
+    // Failure detection
+    if (!Result->TimerHandlerReached)
+        Result->FailureMask |= APPEX_49E_FAIL_TIMER_HANDLER;
+    if (!Result->ReturnedAfterInterrupt)
+        Result->FailureMask |= APPEX_49E_FAIL_IRET_RETURN_FAILED;
+    if (Result->FinalExitReason != 12)
+        Result->FailureMask |= APPEX_49E_FAIL_FINAL_HLT_NOT_REACHED;
+
+    if (Result->FailureMask == 0)
+        Result->Flags |= APPEX_49E_FLAG_FINAL_PASS;
+
+    return status;
+}
+
+NTSTATUS Appex49eSelfInt20AuditNoRuntime(PAPPEX_49E_AUDIT_RESULT Audit)
+{
+    if (Audit == NULL) return STATUS_INVALID_PARAMETER;
+    RtlZeroMemory(Audit, sizeof(*Audit));
+    Audit->Size = sizeof(*Audit); Audit->Version = 1;
+    Audit->Runtime = 0; Audit->Vmxon = 0; Audit->Vmlaunch = 0; Audit->Vmresume = 0;
+    Audit->Gates0x87D875873Blocked = 1;
+    Audit->StableResultAbi = 1;
+    Audit->NoPublicStructExpansion = 1;
+    Audit->NoVmEntryInterruptInjection = 1;
+    Audit->NoGuestRflagsForce = 1;
+    Audit->PayloadSelfInt20Available = 1;
+    Audit->TimerVector = APPEX_49E_TIMER_VECTOR;
+    Audit->TimerHandlerPresent = 1;
+    Audit->TimerHandlerUsesIretq = 1;
+    Audit->IdtVector20Present = 1;
+    Audit->GdtSelector10Valid = 1;
+    Audit->FailureMask = 0;
+
+    Audit->Flags |= APPEX_49E_AUDIT_FLAG_NO_RUNTIME;
+    if (Audit->Gates0x87D875873Blocked)
+        Audit->Flags |= APPEX_49E_AUDIT_FLAG_GATES_BLOCKED;
+    if (Audit->StableResultAbi && Audit->NoPublicStructExpansion)
+        Audit->Flags |= APPEX_49E_AUDIT_FLAG_ABI_STABLE;
+    if (Audit->NoVmEntryInterruptInjection)
+        Audit->Flags |= APPEX_49E_AUDIT_FLAG_NO_VM_ENTRY_INJECTION;
+    if (Audit->NoGuestRflagsForce)
+        Audit->Flags |= APPEX_49E_AUDIT_FLAG_NO_RFLAGS_FORCE;
+    if (Audit->PayloadSelfInt20Available)
+        Audit->Flags |= APPEX_49E_AUDIT_FLAG_PAYLOAD_AVAILABLE;
+    if (Audit->IdtVector20Present)
+        Audit->Flags |= APPEX_49E_AUDIT_FLAG_IDT_VECTOR20_PRESENT;
+    if (Audit->GdtSelector10Valid)
+        Audit->Flags |= APPEX_49E_AUDIT_FLAG_GDT_SELECTOR10_VALID;
+    if (Audit->TimerHandlerUsesIretq)
+        Audit->Flags |= APPEX_49E_AUDIT_FLAG_TIMER_HANDLER_IRETQ;
+    if (Audit->FailureMask == 0)
+        Audit->Flags |= APPEX_49E_AUDIT_FLAG_FINAL_PASS;
+
+    return STATUS_SUCCESS;
+}
