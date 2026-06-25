@@ -258,6 +258,10 @@ NTSTATUS Appex49mVlapicTimerRuntime(
 NTSTATUS Appex49mVlapicTimerAuditNoRuntime(
     PAPPEX_49F_AUDIT_RESULT Audit);
 
+NTSTATUS Appex49qPicIoRuntime(
+    PUCHAR Buffer, ULONG BufferLength,
+    PAPPEX_49Q_PIC_IO_RESULT Result);
+
 NTSTATUS Appex49cCaptureDiagnosticsFromBuildBase(
     PAPPEX_48C_OPEN_SOURCE_GUIDED_VMCS_RESULT Base,
     UINT64 IdtGpa,

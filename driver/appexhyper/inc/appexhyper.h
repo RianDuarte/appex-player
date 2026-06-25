@@ -220,6 +220,11 @@ extern "C" {
 // Fase 4.9P: vPIC IRQ0 routing skeleton
 #define IOCTL_APPEX_49P_VPIC_IRQ0_AUDIT_NO_RUNTIME                CTL_CODE(FILE_DEVICE_UNKNOWN, 0x895, METHOD_BUFFERED, FILE_ANY_ACCESS)
 #define IOCTL_APPEX_49P_VPIC_IRQ0_RUNTIME                         CTL_CODE(FILE_DEVICE_UNKNOWN, 0x896, METHOD_BUFFERED, FILE_ANY_ACCESS)
+// Fase 4.9Q: PIC I/O ports programming skeleton
+#define IOCTL_APPEX_49Q_PIC_IO_AUDIT_NO_RUNTIME                   CTL_CODE(FILE_DEVICE_UNKNOWN, 0x897, METHOD_BUFFERED, FILE_ANY_ACCESS)
+#define IOCTL_APPEX_49Q_PIC_IO_RUNTIME                            CTL_CODE(FILE_DEVICE_UNKNOWN, 0x898, METHOD_BUFFERED, FILE_ANY_ACCESS)
+// Fase 4.9Q-FIX7: I/O trace diagnostic
+#define IOCTL_APPEX_49Q_IO_TRACE_READ                             CTL_CODE(FILE_DEVICE_UNKNOWN, 0x899, METHOD_BUFFERED, FILE_ANY_ACCESS)
 #define IOCTL_APPEX_FREE_GUEST_REGIONS    CTL_CODE(FILE_DEVICE_UNKNOWN, 0x826, METHOD_BUFFERED, FILE_ANY_ACCESS)
 #define IOCTL_APPEX_GET_GUEST_REGIONS     CTL_CODE(FILE_DEVICE_UNKNOWN, 0x827, METHOD_BUFFERED, FILE_ANY_ACCESS)
 
@@ -4421,6 +4426,43 @@ typedef APPEX_49M_VLAPIC_RESULT *PAPPEX_49M_VLAPIC_RESULT;
 
 // ---- Fase 4.9O: PIT I/O Ports ----
 #define APPEX_49O_FAIL_PIT_NOT_PROGRAMMED     0x00000001ULL
+
+// ---- Fase 4.9Q: PIC I/O Ports ----
+typedef struct _APPEX_49Q_PIC_IO_RESULT {
+    UINT32 Size; UINT32 Version;
+    UINT64 PicInitializedByGuest; UINT64 PicIcw1; UINT64 PicIcw2BaseVector;
+    UINT64 PicIcw3; UINT64 PicIcw4; UINT64 PicMask;
+    UINT64 PicCmdPortCount; UINT64 PicDataPortCount; UINT64 PicEoiCount;
+    UINT64 PitProgrammedByGuest; UINT64 PitCommandValue; UINT64 PitReloadValue;
+    UINT64 PitPort43Count; UINT64 PitPort40Count;
+    UINT64 vPitIrq0RaisedCount; UINT64 vPicIrq0DeliveredCount;
+    UINT64 vLapicTicksGenerated; UINT64 VirtualIrqInjectedCount;
+    UINT64 HandlerReachedCount; UINT64 TickCounterFinal;
+    UINT64 DoneFlagFinal; UINT64 LoopExitReached; UINT64 ReturnedAfterAll;
+    UINT64 SerialLength; CHAR SerialBuffer[32];
+    UINT64 VmlaunchSucceeded; UINT64 VmxoffSucceeded;
+    UINT64 ExitCount; UINT64 VmresumeCount; UINT64 FinalExitReason;
+    UINT64 FailureMask; UINT64 Flags;
+} APPEX_49Q_PIC_IO_RESULT;
+typedef APPEX_49Q_PIC_IO_RESULT *PAPPEX_49Q_PIC_IO_RESULT;
+#define APPEX_49Q_FAIL_PIC_NOT_INIT        0x00000001ULL
+#define APPEX_49Q_FAIL_PIT_NOT_PROGRAMMED  0x00000002ULL
+#define APPEX_49Q_FAIL_TICKS_MISMATCH      0x00000004ULL
+#define APPEX_49Q_FLAG_FINAL_PASS          0x00000001ULL
+
+// ---- Fase 4.9Q-FIX7: I/O Trace Diagnostic ----
+#define APPEX_49Q_IO_TRACE_MAX 64
+typedef struct _APPEX_49Q_IO_TRACE_ENTRY {
+    UINT64 Port; UINT64 Value8; UINT64 RaxAtEntry;
+} APPEX_49Q_IO_TRACE_ENTRY;
+typedef struct _APPEX_49Q_IO_TRACE_RESULT {
+    UINT32 Size; UINT32 Version;
+    UINT64 TraceCount;
+    APPEX_49Q_IO_TRACE_ENTRY Entries[64];
+    UINT64 CleanSerialLen;
+    UINT64 CleanSerial[32];
+} APPEX_49Q_IO_TRACE_RESULT;
+typedef APPEX_49Q_IO_TRACE_RESULT *PAPPEX_49Q_IO_TRACE_RESULT;
 
 typedef struct _APPEX_GUEST_PAYLOAD_HEADER {
     UINT32 Magic;

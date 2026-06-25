@@ -554,6 +554,25 @@ volatile UINT64 g_49pVpicIrq0Vector = 0x20;
 volatile UINT64 g_49pVpicIrq0RaisedCount = 0;
 volatile UINT64 g_49pVpicIrq0PendingCount = 0;
 volatile UINT64 g_49pVpicIrq0DeliveredCount = 0;
+volatile UINT64 g_49qPicCmdPortCount = 0;
+volatile UINT64 g_49qPicDataPortCount = 0;
+volatile UINT64 g_49qPicIcw1 = 0;
+volatile UINT64 g_49qPicIcw2BaseVector = 0;
+volatile UINT64 g_49qPicIcw3 = 0;
+volatile UINT64 g_49qPicIcw4 = 0;
+volatile UINT64 g_49qPicMask = 0;
+volatile UINT64 g_49qPicInitStep = 0;
+volatile UINT64 g_49qPicInitialized = 0;
+volatile UINT64 g_49qPicEoiCount = 0;
+volatile UINT64 g_49qLastIoGuestRax = 0;
+volatile UINT64 g_49qLastIoPort = 0;
+volatile UINT64 g_49qIoTracePort[64] = {0};
+volatile UINT64 g_49qIoTraceValue[64] = {0};
+volatile UINT64 g_49qIoTraceRax[64] = {0};
+volatile UINT64 g_49qIoTraceIndex = 0;
+volatile UINT64 g_49qCleanSerial[32] = {0};
+volatile UINT64 g_49qCleanSerialLen = 0;
+volatile UINT64 g_49qDebugRdmsrRax = 0;
 volatile UINT64 g_48rVmcsPa = 0;
 volatile APPEX_RUNTIME_FLIGHT_RECORDER g_AppexRuntimeFlightRecorder = {
     sizeof(APPEX_RUNTIME_FLIGHT_RECORDER),
@@ -9482,9 +9501,78 @@ NTSTATUS Appex49eSelfInt20AuditNoRuntime(PAPPEX_49E_AUDIT_RESULT Audit)
     if (Audit->TimerHandlerUsesIretq)
         Audit->Flags |= APPEX_49E_AUDIT_FLAG_TIMER_HANDLER_IRETQ;
     if (Audit->FailureMask == 0)
-        Audit->Flags |= APPEX_49E_AUDIT_FLAG_FINAL_PASS;
+        Audit->Flags |= APPEX_49F_AUDIT_FLAG_FINAL_PASS;
 
     return STATUS_SUCCESS;
+}
+
+// ---- Fase 4.9Q: PIC I/O Runtime (proper standalone function) ----
+
+NTSTATUS Appex49qPicIoRuntime(
+    PUCHAR Buffer, ULONG BufferLength,
+    PAPPEX_49Q_PIC_IO_RESULT Result)
+{
+    APPEX_48V_SECTIONED_PAYLOAD_RESULT base;
+    NTSTATUS st; UINT32 si, tC;
+
+    RtlZeroMemory(Result, sizeof(*Result));
+    Result->Size = sizeof(*Result); Result->Version = 1;
+
+    // Init all layers
+    g_49oPitCommandWritten=0;g_49oPitCommandValue=0;g_49oPitCh0LowByte=0;g_49oPitCh0HighByte=0;
+    g_49oPitReloadValue=0;g_49oPitProgrammedByGuest=0;g_49oPitPort43Count=0;g_49oPitPort40Count=0;
+    g_49oPitLobyteReceived=0;
+    g_49qPicCmdPortCount=0;g_49qPicDataPortCount=0;g_49qPicIcw1=0;g_49qPicIcw2BaseVector=0;
+    g_49qPicIcw3=0;g_49qPicIcw4=0;g_49qPicMask=0;g_49qPicInitStep=0;g_49qPicInitialized=0;
+    g_49qPicEoiCount=0;
+    g_49nVpitEnabled=1;g_49nVpitCh0CurrentCount=5;g_49nVpitCh0TicksGenerated=0;g_49nVpitIrq0RaisedCount=0;
+    g_49pVpicEnabled=1;g_49pVpicIrq0Vector=0x20;g_49pVpicIrq0RaisedCount=0;
+    g_49pVpicIrq0PendingCount=0;g_49pVpicIrq0DeliveredCount=0;
+    g_49mVlapicEnabled=1;g_49mVlapicTimerVector=0x20;g_49mVlapicCurrentCount=0;g_49mVlapicTicksGenerated=0;
+    g_49lVirqPendingCount=0;g_49lVirqInjectedCount=0;g_49lVirqVector=0x20;
+    g_49lVirqRaisedCount=0;g_49lVirqPendingMap=0;
+
+    st = Appex48vSectionedPayloadLoader(Buffer, BufferLength, &base);
+
+    // Map diagnostics from globals
+    Result->PicInitializedByGuest = g_49qPicInitialized;
+    Result->PicIcw1 = g_49qPicIcw1; Result->PicIcw2BaseVector = g_49qPicIcw2BaseVector;
+    Result->PicIcw3 = g_49qPicIcw3; Result->PicIcw4 = g_49qPicIcw4;
+    Result->PicMask = g_49qPicMask;
+    Result->PicCmdPortCount = g_49qPicCmdPortCount; Result->PicDataPortCount = g_49qPicDataPortCount;
+    Result->PicEoiCount = g_49qPicEoiCount;
+    Result->PitProgrammedByGuest = g_49oPitProgrammedByGuest;
+    Result->PitCommandValue = g_49oPitCommandValue; Result->PitReloadValue = g_49oPitReloadValue;
+    Result->PitPort43Count = g_49oPitPort43Count; Result->PitPort40Count = g_49oPitPort40Count;
+    Result->vPitIrq0RaisedCount = g_49nVpitIrq0RaisedCount;
+    Result->vPicIrq0DeliveredCount = g_49pVpicIrq0DeliveredCount;
+    Result->vLapicTicksGenerated = g_49mVlapicTicksGenerated;
+    Result->VirtualIrqInjectedCount = g_49lVirqInjectedCount;
+
+    Result->VmlaunchSucceeded = base.VmlaunchSucceeded;
+    Result->VmxoffSucceeded = base.VmxoffSucceeded;
+    Result->ExitCount = base.ExitCount; Result->VmresumeCount = base.VmresumeCount;
+    Result->FinalExitReason = base.FinalExitReason;
+
+    { UINT32 len = base.SerialBufferLength; if (len > 31) len = 31;
+      memcpy(Result->SerialBuffer, base.SerialBuffer, len);
+      Result->SerialBuffer[len] = 0; Result->SerialLength = len; }
+
+    tC = 0; Result->LoopExitReached = 0; Result->ReturnedAfterAll = 0; Result->DoneFlagFinal = 0;
+    for (si = 0; si < Result->SerialLength && si < 32; ++si) {
+        if (Result->SerialBuffer[si] == 'T') tC++;
+        if (Result->SerialBuffer[si] == 'L') { Result->LoopExitReached = 1; Result->DoneFlagFinal = 1; }
+        if (Result->SerialBuffer[si] == 'R') Result->ReturnedAfterAll = 1; }
+    Result->HandlerReachedCount = tC; Result->TickCounterFinal = tC;
+
+    Result->FailureMask = base.FailureMask;
+    if (!Result->PicInitializedByGuest) Result->FailureMask |= APPEX_49Q_FAIL_PIC_NOT_INIT;
+    if (!Result->PitProgrammedByGuest)  Result->FailureMask |= APPEX_49Q_FAIL_PIT_NOT_PROGRAMMED;
+    if (Result->vPitIrq0RaisedCount < 5) Result->FailureMask |= APPEX_49Q_FAIL_TICKS_MISMATCH;
+    if (Result->VmlaunchSucceeded && Result->VmxoffSucceeded &&
+        Result->FinalExitReason == 12 && Result->FailureMask == 0)
+        Result->Flags |= APPEX_49Q_FLAG_FINAL_PASS;
+    return st;
 }
 
 // ---- Fase 4.9F: Safe VM Entry INT20 Injection ----

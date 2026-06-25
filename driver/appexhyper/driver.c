@@ -22,6 +22,10 @@
 #include "inc/appex_48c_open_source_guided.h"
 
 extern volatile UINT64 g_49dPendingSingleInject;
+extern volatile UINT64 g_49qIoTraceIndex;
+extern volatile UINT64 g_49qIoTracePort[64];
+extern volatile UINT64 g_49qIoTraceValue[64];
+extern volatile UINT64 g_49qIoTraceRax[64];
 
 
 DRIVER_INITIALIZE DriverEntry;
@@ -7054,6 +7058,84 @@ NTSTATUS AppexDeviceControl(PDEVICE_OBJECT DeviceObject, PIRP Irp)
             g_49lVirqRaisedCount = 5;
             g_49lVirqPendingMap = 1;
             goto appex_49f_dispatch_shared;
+        }
+
+        // Fase 4.9Q: PIC I/O Ports - audit no-runtime
+        case IOCTL_APPEX_49Q_PIC_IO_AUDIT_NO_RUNTIME:
+        {
+            status = AppexGetBufferedOutput(Irp, irpSp, sizeof(APPEX_49F_AUDIT_RESULT), &outputBuffer);
+            if (!NT_SUCCESS(status)) break;
+            RtlZeroMemory(outputBuffer, sizeof(APPEX_49F_AUDIT_RESULT));
+            status = Appex49mVlapicTimerAuditNoRuntime((PAPPEX_49F_AUDIT_RESULT)outputBuffer);
+            bytesReturned = sizeof(APPEX_49F_AUDIT_RESULT); break;
+        }
+
+        // Fase 4.9Q: PIC I/O Ports - runtime (goto shared 49F path)
+        case IOCTL_APPEX_49Q_PIC_IO_RUNTIME:
+        {
+            extern volatile UINT64 g_49nVpitEnabled, g_49nVpitCh0CurrentCount;
+            extern volatile UINT64 g_49nVpitCh0TicksGenerated, g_49nVpitIrq0RaisedCount;
+            extern volatile UINT64 g_49pVpicEnabled, g_49pVpicIrq0Vector;
+            extern volatile UINT64 g_49pVpicIrq0RaisedCount, g_49pVpicIrq0PendingCount, g_49pVpicIrq0DeliveredCount;
+            extern volatile UINT64 g_49mVlapicEnabled, g_49mVlapicTimerVector;
+            extern volatile UINT64 g_49mVlapicCurrentCount, g_49mVlapicTicksGenerated;
+            extern volatile UINT64 g_49lVirqPendingCount, g_49lVirqInjectedCount;
+            extern volatile UINT64 g_49lVirqVector, g_49lVirqRaisedCount, g_49lVirqPendingMap;
+            extern volatile UINT64 g_49oPitCommandWritten, g_49oPitCommandValue;
+            extern volatile UINT64 g_49oPitCh0LowByte, g_49oPitCh0HighByte, g_49oPitReloadValue;
+            extern volatile UINT64 g_49oPitProgrammedByGuest, g_49oPitPort43Count, g_49oPitPort40Count;
+            extern volatile UINT64 g_49oPitLobyteReceived;
+            extern volatile UINT64 g_49qPicCmdPortCount, g_49qPicDataPortCount;
+            extern volatile UINT64 g_49qPicIcw1, g_49qPicIcw2BaseVector, g_49qPicIcw3, g_49qPicIcw4;
+            extern volatile UINT64 g_49qPicMask, g_49qPicInitStep, g_49qPicInitialized, g_49qPicEoiCount;
+            g_49oPitCommandWritten=0;g_49oPitCommandValue=0;g_49oPitCh0LowByte=0;g_49oPitCh0HighByte=0;
+            g_49oPitReloadValue=0;g_49oPitProgrammedByGuest=0;g_49oPitPort43Count=0;g_49oPitPort40Count=0;
+            g_49oPitLobyteReceived=0;
+            g_49qPicCmdPortCount=0;g_49qPicDataPortCount=0;g_49qPicIcw1=0;g_49qPicIcw2BaseVector=0;
+            g_49qPicIcw3=0;g_49qPicIcw4=0;g_49qPicMask=0;g_49qPicInitStep=0;g_49qPicInitialized=0;
+            g_49qPicEoiCount=0;
+            g_49nVpitEnabled=1;g_49nVpitCh0CurrentCount=5;g_49nVpitCh0TicksGenerated=0;g_49nVpitIrq0RaisedCount=0;
+            g_49pVpicEnabled=1;g_49pVpicIrq0Vector=0x20;g_49pVpicIrq0RaisedCount=0;
+            g_49pVpicIrq0PendingCount=0;g_49pVpicIrq0DeliveredCount=0;
+            g_49mVlapicEnabled=1;g_49mVlapicTimerVector=0x20;g_49mVlapicCurrentCount=0;g_49mVlapicTicksGenerated=0;
+            g_49lVirqPendingCount=0;g_49lVirqInjectedCount=0;g_49lVirqVector=0x20;
+            g_49lVirqRaisedCount=0;g_49lVirqPendingMap=0;
+            {extern volatile UINT64 g_49qIoTraceIndex; g_49qIoTraceIndex = 0;}
+            goto appex_49f_dispatch_shared;
+        }
+
+        // Fase 4.9Q-FIX8: I/O Trace Diagnostic - read trace + serial data
+        case IOCTL_APPEX_49Q_IO_TRACE_READ:
+        {
+            UINT32 i;
+            PAPPEX_49Q_IO_TRACE_RESULT tr;
+            extern volatile UINT64 g_49qCleanSerial[32];
+            extern volatile UINT64 g_49qCleanSerialLen;
+            if (outputLength < sizeof(APPEX_49Q_IO_TRACE_RESULT)) {
+                status = STATUS_BUFFER_TOO_SMALL; break;
+            }
+            outputBuffer = Irp->AssociatedIrp.SystemBuffer;
+            tr = (PAPPEX_49Q_IO_TRACE_RESULT)outputBuffer;
+            RtlZeroMemory(tr, sizeof(*tr));
+            tr->Size = sizeof(*tr); tr->Version = 1;
+            tr->TraceCount = g_49qIoTraceIndex;
+            if (tr->TraceCount > 64) tr->TraceCount = 64;
+            for (i = 0; i < tr->TraceCount; i++) {
+                tr->Entries[i].Port = g_49qIoTracePort[i];
+                tr->Entries[i].Value8 = g_49qIoTraceValue[i] & 0xFF;
+                tr->Entries[i].RaxAtEntry = g_49qIoTraceRax[i];
+            }
+            // Copy clean serial for comparison
+            {
+                extern volatile UINT64 g_49qCleanSerial[32];
+                extern volatile UINT64 g_49qCleanSerialLen;
+                tr->CleanSerialLen = g_49qCleanSerialLen;
+                for (i = 0; i < (UINT32)g_49qCleanSerialLen && i < 32; i++)
+                    tr->CleanSerial[i] = g_49qCleanSerial[i];
+            }
+            status = STATUS_SUCCESS;
+            bytesReturned = sizeof(APPEX_49Q_IO_TRACE_RESULT);
+            break;
         }
 
         // Fase 4.9P: vPIC IRQ0 Routing - audit no-runtime

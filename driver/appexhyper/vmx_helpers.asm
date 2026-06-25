@@ -488,6 +488,25 @@ EXTERN g_49pVpicIrq0Vector:QWORD
 EXTERN g_49pVpicIrq0RaisedCount:QWORD
 EXTERN g_49pVpicIrq0PendingCount:QWORD
 EXTERN g_49pVpicIrq0DeliveredCount:QWORD
+EXTERN g_49qPicCmdPortCount:QWORD
+EXTERN g_49qPicDataPortCount:QWORD
+EXTERN g_49qPicIcw1:QWORD
+EXTERN g_49qPicIcw2BaseVector:QWORD
+EXTERN g_49qPicIcw3:QWORD
+EXTERN g_49qPicIcw4:QWORD
+EXTERN g_49qPicMask:QWORD
+EXTERN g_49qPicInitStep:QWORD
+EXTERN g_49qPicInitialized:QWORD
+EXTERN g_49qPicEoiCount:QWORD
+EXTERN g_49qLastIoGuestRax:QWORD
+EXTERN g_49qLastIoPort:QWORD
+EXTERN g_49qIoTracePort:QWORD
+EXTERN g_49qIoTraceValue:QWORD
+EXTERN g_49qIoTraceIndex:QWORD
+EXTERN g_49qIoTraceRax:QWORD
+EXTERN g_49qCleanSerial:QWORD
+EXTERN g_49qCleanSerialLen:QWORD
+EXTERN g_49qDebugRdmsrRax:QWORD
 EXTERN g_AppexRuntimeFlightRecorder:QWORD
 
 .CODE
@@ -4144,7 +4163,7 @@ Appex48rNoPriorResume:
     inc rax
     mov QWORD PTR [g_48rExitCount], rax
     mov QWORD PTR [g_AppexRuntimeFlightRecorder + 120], rax
-    cmp rax, 16
+    cmp rax, 64
     ja Appex48rCleanup
     dec rax
     shl rax, 3
@@ -4198,7 +4217,38 @@ Appex48rHandleIo:
     lea r13, QWORD PTR [g_48rExitQualification]
     mov rax, QWORD PTR [r13 + r12]
 
-    ; Only 1-byte OUT to COM1 0x3F8 is expected in this phase.
+    ; Save guest RAX immediately for all sub-handlers (FIX3: isolation)
+    push rax
+    mov rax, QWORD PTR [g_48fGuestContext + 000h]
+    mov QWORD PTR [g_49qLastIoGuestRax], rax
+    pop rax
+
+    ; Extract port and save
+    mov rcx, rax
+    shr rcx, 16
+    and rcx, 0FFFFh
+    mov QWORD PTR [g_49qLastIoPort], rcx
+
+    ; FIX7: Full I/O trace (port, full RAX, RAX-low)
+    push rax
+    push rcx
+    mov rdx, QWORD PTR [g_49qIoTraceIndex]
+    cmp rdx, 64
+    jae io_trace_full
+    lea r8, QWORD PTR [g_49qIoTracePort]
+    mov QWORD PTR [r8 + rdx * 8], rcx
+    lea r8, QWORD PTR [g_49qIoTraceValue]
+    mov rax, QWORD PTR [g_49qLastIoGuestRax]
+    mov QWORD PTR [r8 + rdx * 8], rax
+    lea r8, QWORD PTR [g_49qIoTraceRax]
+    mov QWORD PTR [r8 + rdx * 8], rax
+    inc QWORD PTR [g_49qIoTraceIndex]
+    inc QWORD PTR [g_49qIoTraceIndex]
+io_trace_full:
+    pop rcx
+    pop rax
+
+    ; Only 1-byte OUT is expected in this phase.
     mov rcx, rax
     and rcx, 7
     cmp rcx, 0
@@ -4215,16 +4265,25 @@ Appex48rHandleIo:
     cmp rcx, 03F8h
     jne check_49o_pit_io
 
-    ; Store serial byte BEFORE any injection check
+    ; Store serial byte from saved guest RAX (FIX3) AND clean serial (FIX5)
     lea r13, QWORD PTR [g_48rSerialByte]
-    mov rcx, QWORD PTR [g_48fGuestContext + 000h]
+    mov rcx, QWORD PTR [g_49qLastIoGuestRax]
     and rcx, 0FFh
+    ; Original QWORD store
     mov rax, QWORD PTR [g_48rSerialBufferLength]
     cmp rax, 16
     jae Appex48rAdvanceRipAndResume
     mov QWORD PTR [r13 + rax * 8], rcx
     inc rax
     mov QWORD PTR [g_48rSerialBufferLength], rax
+    ; FIX5: Also write to clean byte-array serial
+    lea r13, QWORD PTR [g_49qCleanSerial]
+    mov rax, QWORD PTR [g_49qCleanSerialLen]
+    cmp rax, 32
+    jae serial_clean_full
+    mov QWORD PTR [r13 + rax * 8], rcx
+    inc QWORD PTR [g_49qCleanSerialLen]
+serial_clean_full:
     mov QWORD PTR [g_AppexRuntimeFlightRecorder + 216], 19
     jmp Appex48rAdvanceRipAndResume
 
@@ -4235,17 +4294,17 @@ check_49o_pit_io:
     ; PIT command register (0x43) write
     inc QWORD PTR [g_49oPitPort43Count]
     mov QWORD PTR [g_49oPitCommandWritten], 1
-    mov rdx, QWORD PTR [g_48fGuestContext + 000h]
+    mov rdx, QWORD PTR [g_49qLastIoGuestRax]
     and rdx, 0FFh
     mov QWORD PTR [g_49oPitCommandValue], rdx
     jmp Appex48rAdvanceRipAndResume
 
 check_49o_pit_data:
     cmp rcx, 040h
-    jne Appex48rCleanup
+    jne check_49q_pic_io
     ; PIT channel 0 data (0x40) write
     inc QWORD PTR [g_49oPitPort40Count]
-    mov rdx, QWORD PTR [g_48fGuestContext + 000h]
+    mov rdx, QWORD PTR [g_49qLastIoGuestRax]
     and rdx, 0FFh
     cmp QWORD PTR [g_49oPitLobyteReceived], 0
     jne save_pit_high
@@ -4262,6 +4321,58 @@ save_pit_high:
     or  rax, rdx
     mov QWORD PTR [g_49oPitReloadValue], rax
     mov QWORD PTR [g_49oPitProgrammedByGuest], 1
+    jmp Appex48rAdvanceRipAndResume
+
+check_49q_pic_io:
+    ; Fase 4.9Q: PIC I/O Port Intercept (0x20, 0x21)
+    cmp rcx, 020h
+    jne check_49q_pic_data_port
+    ; PIC command port (0x20)
+    inc QWORD PTR [g_49qPicCmdPortCount]
+    mov rdx, QWORD PTR [g_49qLastIoGuestRax]
+    and rdx, 0FFh
+    cmp rdx, 011h
+    jne pic_check_eoi
+    mov QWORD PTR [g_49qPicIcw1], rdx
+    mov QWORD PTR [g_49qPicInitStep], 1
+    jmp Appex48rAdvanceRipAndResume
+pic_check_eoi:
+    cmp rdx, 020h
+    jne pic_cmd_other
+    inc QWORD PTR [g_49qPicEoiCount]
+    jmp Appex48rAdvanceRipAndResume
+pic_cmd_other:
+    jmp Appex48rAdvanceRipAndResume
+
+check_49q_pic_data_port:
+    cmp rcx, 021h
+    jne Appex48rCleanup
+    ; PIC data port (0x21)
+    inc QWORD PTR [g_49qPicDataPortCount]
+    mov rdx, QWORD PTR [g_49qLastIoGuestRax]
+    and rdx, 0FFh
+    cmp QWORD PTR [g_49qPicInitStep], 1
+    jne pic_data_step2
+    mov QWORD PTR [g_49qPicIcw2BaseVector], rdx
+    mov QWORD PTR [g_49qPicInitStep], 2
+    and rdx, 0F8h
+    mov QWORD PTR [g_49pVpicIrq0Vector], rdx
+    jmp Appex48rAdvanceRipAndResume
+pic_data_step2:
+    cmp QWORD PTR [g_49qPicInitStep], 2
+    jne pic_data_step3
+    mov QWORD PTR [g_49qPicIcw3], rdx
+    mov QWORD PTR [g_49qPicInitStep], 3
+    jmp Appex48rAdvanceRipAndResume
+pic_data_step3:
+    cmp QWORD PTR [g_49qPicInitStep], 3
+    jne pic_data_mask
+    mov QWORD PTR [g_49qPicIcw4], rdx
+    mov QWORD PTR [g_49qPicInitStep], 4
+    mov QWORD PTR [g_49qPicInitialized], 1
+    jmp Appex48rAdvanceRipAndResume
+pic_data_mask:
+    mov QWORD PTR [g_49qPicMask], rdx
     jmp Appex48rAdvanceRipAndResume
 
 Appex48rHandleCpuid:
@@ -4524,7 +4635,9 @@ Appex48rHandleRdmsr:
     jne Appex48rCleanup
 
     mov QWORD PTR [g_48rRdmsrValue], 0D01h
-    mov QWORD PTR [g_48fGuestContext + 000h], 0D01h
+    mov QWORD PTR [g_49qDebugRdmsrRax], 0D01h
+    ; FIX6: Don't corrupt guest RAX — RDMSR not used in 49Q payload
+    ; mov QWORD PTR [g_48fGuestContext + 000h], 0D01h
     mov QWORD PTR [g_48fGuestContext + 010h], 0
     mov QWORD PTR [g_AppexRuntimeFlightRecorder + 216], 15
     jmp Appex48rAdvanceRipAndResume
@@ -4808,7 +4921,7 @@ Appex48rResumeGuest:
     mov QWORD PTR [g_AppexRuntimeFlightRecorder + 112], 3
     mov QWORD PTR [g_AppexRuntimeFlightRecorder + 152], 1
     mov rax, QWORD PTR [g_48rVmresumeCount]
-    cmp rax, 16
+    cmp rax, 64
     jae Appex48rCleanup
     inc rax
     mov QWORD PTR [g_48rVmresumeCount], rax
