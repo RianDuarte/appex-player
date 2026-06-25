@@ -6871,6 +6871,26 @@ NTSTATUS AppexDeviceControl(PDEVICE_OBJECT DeviceObject, PIRP Irp)
             break;
         }
 
+        case IOCTL_APPEX_49C_FIX1_PRE_VMXOFF_DIAG_AUDIT_NO_RUNTIME:
+        {
+            status = AppexGetBufferedOutput(Irp, irpSp, sizeof(APPEX_49C_FIX1_AUDIT_RESULT), &outputBuffer);
+            if (!NT_SUCCESS(status)) break;
+            RtlZeroMemory(outputBuffer, sizeof(APPEX_49C_FIX1_AUDIT_RESULT));
+            status = Appex49cFix1PreVmxoffDiagAuditNoRuntime((PAPPEX_49C_FIX1_AUDIT_RESULT)outputBuffer);
+            bytesReturned = sizeof(APPEX_49C_FIX1_AUDIT_RESULT);
+            break;
+        }
+
+        case IOCTL_APPEX_49C_FIX2_BASELINE_AUDIT_NO_RUNTIME:
+        {
+            status = AppexGetBufferedOutput(Irp, irpSp, sizeof(APPEX_49C_FIX2_AUDIT_RESULT), &outputBuffer);
+            if (!NT_SUCCESS(status)) break;
+            RtlZeroMemory(outputBuffer, sizeof(APPEX_49C_FIX2_AUDIT_RESULT));
+            status = Appex49cFix2BaselineAuditNoRuntime((PAPPEX_49C_FIX2_AUDIT_RESULT)outputBuffer);
+            bytesReturned = sizeof(APPEX_49C_FIX2_AUDIT_RESULT);
+            break;
+        }
+
         default:
             status = STATUS_INVALID_DEVICE_REQUEST;
             break;

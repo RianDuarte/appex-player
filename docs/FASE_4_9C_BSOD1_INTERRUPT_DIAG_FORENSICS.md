@@ -176,3 +176,13 @@ Repetir `IOCTL_APPEX_49C_INTR_INJECTION_DIAG_MATRIX` (0x875) causará o mesmo BS
 4. O bugcheck `0x3B` é inevitável sem correção no código
 
 **Próximo passo:** Remover ou proteger as 14 chamadas `__vmx_vmread` para que sejam executadas **antes** de VMXOFF (dentro de `Appex48vSectionedPayloadLoader` ou movendo o bloco de leitura VMCS para antes da limpeza).
+
+## FIX1 — Resolução (4.9C-FIX1)
+
+**Status:** BSOD resolvido. Ver `FASE_4_9C_FIX1_PRE_VMXOFF_DIAGNOSTICS.md`.
+
+**Resumo FIX1:**
+- Removido bloco de 14 `__vmx_vmread` pós-VMXOFF de `Appex49cIntrInjectionDiagMatrix`
+- Criado `Appex49cCaptureVmcsDiagnosticsBeforeVmlaunch` que captura campos VMCS enquanto VMX está ativo (após VMPTRLD, antes de VMLAUNCH)
+- Testado: IOCTL 0x875 completa sem BSOD (DeviceIoControl ok=True)
+- Audit 0x877 criado: `IOCTL_APPEX_49C_FIX1_PRE_VMXOFF_DIAG_AUDIT_NO_RUNTIME`

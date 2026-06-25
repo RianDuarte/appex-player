@@ -163,3 +163,15 @@ NTSTATUS Appex49cIntrInjectionDiagAudit(
 
 NTSTATUS Appex49cBsod1AuditNoRuntime(
     PAPPEX_49C_BSOD1_AUDIT_RESULT Audit);
+
+NTSTATUS Appex49cFix1PreVmxoffDiagAuditNoRuntime(
+    PAPPEX_49C_FIX1_AUDIT_RESULT Audit);
+
+NTSTATUS Appex49cFix2BaselineAuditNoRuntime(
+    PAPPEX_49C_FIX2_AUDIT_RESULT Audit);
+
+NTSTATUS Appex49cCaptureDiagnosticsFromBuildBase(
+    PAPPEX_48C_OPEN_SOURCE_GUIDED_VMCS_RESULT Base,
+    UINT64 IdtGpa,
+    UINT64 GdtGpa,
+    PAPPEX_48V_SECTIONED_PAYLOAD_RESULT Result);
