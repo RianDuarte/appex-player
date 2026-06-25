@@ -544,6 +544,12 @@ EXTERN g_49vGuestProgrammedLapic:QWORD
 EXTERN g_49wLapicTimerStarted:QWORD
 EXTERN g_49wLapicTimerGeneratedCount:QWORD
 EXTERN g_49wLapicTimerDeliveredCount:QWORD
+EXTERN g_49xCpuidLeaf1Count:QWORD
+EXTERN g_49xIa32ApicBaseMsr:QWORD
+EXTERN g_49xApicBaseRdmsrCount:QWORD
+EXTERN g_49xApicBaseWrmsrCount:QWORD
+EXTERN g_49xApicBaseLastWrite:QWORD
+EXTERN g_49xApicBaseEnabled:QWORD
 EXTERN g_49qDebugRdmsrRax:QWORD
 EXTERN g_AppexRuntimeFlightRecorder:QWORD
 
@@ -4422,8 +4428,22 @@ Appex48rHandleCpuid:
     mov rdx, 0FFFFFFFFh
     and rax, rdx
     cmp rax, 0
-    jne Appex48rCpuidOutputs
+    jne Appex48rCpuidLeaf1
     mov QWORD PTR [g_48rCpuidLeaf0Seen], 1
+
+Appex48rCpuidLeaf1:
+    cmp rax, 1
+    jne Appex48rCpuidOutputs
+    ; 4.9X: Set APIC bit for leaf 1
+    inc QWORD PTR [g_49xCpuidLeaf1Count]
+    ; EDX[9] = 1 (APIC)
+    mov QWORD PTR [g_48fGuestContext + 010h], 00000200h  ; EDX: APIC bit set
+    ; ECX[21] = 0 (x2APIC clear) - default
+    ; EAX = 0 (no additional features for leaf 1)
+    mov QWORD PTR [g_48fGuestContext + 000h], 0          ; EAX: version info
+    mov QWORD PTR [g_48fGuestContext + 018h], 0          ; EBX: clear
+    mov QWORD PTR [g_48fGuestContext + 008h], 0          ; ECX: clear (no x2APIC)
+    jmp Appex48rAdvanceRipAndResume
 
 Appex48rCpuidOutputs:
     ; Leaf 0 output: max basic leaf 1 and a deterministic APPEX-ish vendor.
@@ -4672,14 +4692,25 @@ Appex48rHandleRdmsr:
     mov QWORD PTR [g_48rRdmsrIndex], rax
     mov rcx, 0C0000080h
     cmp rax, rcx
-    jne Appex48rCleanup
-
+    jne rdmsr_apic_base
     mov QWORD PTR [g_48rRdmsrValue], 0D01h
     mov QWORD PTR [g_49qDebugRdmsrRax], 0D01h
     ; FIX6: Don't corrupt guest RAX — RDMSR not used in 49Q payload
     ; mov QWORD PTR [g_48fGuestContext + 000h], 0D01h
     mov QWORD PTR [g_48fGuestContext + 010h], 0
     mov QWORD PTR [g_AppexRuntimeFlightRecorder + 216], 15
+    jmp Appex48rAdvanceRipAndResume
+
+rdmsr_apic_base:
+    ; 4.9X: Handle IA32_APIC_BASE (0x1B)
+    cmp rax, 01Bh
+    jne Appex48rCleanup
+    inc QWORD PTR [g_49xApicBaseRdmsrCount]
+    mov rax, QWORD PTR [g_49xIa32ApicBaseMsr]
+    mov QWORD PTR [g_48fGuestContext + 000h], rax    ; RAX = low 32 bits
+    mov rdx, rax
+    shr rdx, 32
+    mov QWORD PTR [g_48fGuestContext + 010h], rdx    ; RDX = high 32 bits
     jmp Appex48rAdvanceRipAndResume
 
 Appex48rHandleWrmsr:
@@ -4691,7 +4722,7 @@ Appex48rHandleWrmsr:
     mov QWORD PTR [g_48rWrmsrIndex], rax
     mov rcx, 0C0000080h
     cmp rax, rcx
-    jne Appex48rCleanup
+    jne wrmsr_apic_base
 
     mov rax, QWORD PTR [g_48fGuestContext + 010h]
     mov rdx, 0FFFFFFFFh
@@ -4702,6 +4733,27 @@ Appex48rHandleWrmsr:
     or rax, rcx
     mov QWORD PTR [g_48rWrmsrValue], rax
     mov QWORD PTR [g_AppexRuntimeFlightRecorder + 216], 17
+    jmp Appex48rAdvanceRipAndResume
+
+wrmsr_apic_base:
+    ; 4.9X: Handle WRMSR IA32_APIC_BASE (0x1B)
+    cmp rax, 01Bh
+    jne Appex48rCleanup
+    inc QWORD PTR [g_49xApicBaseWrmsrCount]
+    ; Build 64-bit value from EDX:EAX
+    mov rax, QWORD PTR [g_48fGuestContext + 010h]
+    and rax, 0FFFFFFFFh
+    shl rax, 32
+    mov rcx, QWORD PTR [g_48fGuestContext + 000h]
+    and rcx, 0FFFFFFFFh
+    or  rax, rcx
+    mov QWORD PTR [g_49xApicBaseLastWrite], rax
+    mov QWORD PTR [g_49xIa32ApicBaseMsr], rax
+    ; Extract enabled (bit 11)
+    test rax, 800h
+    setnz cl
+    movzx rcx, cl
+    mov QWORD PTR [g_49xApicBaseEnabled], rcx
     jmp Appex48rAdvanceRipAndResume
 
 Appex48rHandleException:
