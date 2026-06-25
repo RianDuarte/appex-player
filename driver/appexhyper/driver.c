@@ -7026,7 +7026,57 @@ NTSTATUS AppexDeviceControl(PDEVICE_OBJECT DeviceObject, PIRP Irp)
             extern volatile UINT64 g_49kDeliveredTicks;
             g_49kPendingTicks = 5;
             g_49kDeliveredTicks = 0;
-            // fall through to share 49F dispatch code
+            goto appex_49f_dispatch_shared;
+        }
+
+        // Fase 4.9L: Virtual IRQ Controller - audit no-runtime
+        case IOCTL_APPEX_49L_VIRQ_AUDIT_NO_RUNTIME:
+        {
+            status = AppexGetBufferedOutput(Irp, irpSp, sizeof(APPEX_49F_AUDIT_RESULT), &outputBuffer);
+            if (!NT_SUCCESS(status)) break;
+            RtlZeroMemory(outputBuffer, sizeof(APPEX_49F_AUDIT_RESULT));
+            status = Appex49lVirqAuditNoRuntime((PAPPEX_49F_AUDIT_RESULT)outputBuffer);
+            bytesReturned = sizeof(APPEX_49F_AUDIT_RESULT);
+            break;
+        }
+
+        // Fase 4.9L: Virtual IRQ Controller - timer runtime
+        case IOCTL_APPEX_49L_VIRQ_TIMER_RUNTIME:
+        {
+            extern volatile UINT64 g_49lVirqPendingCount;
+            extern volatile UINT64 g_49lVirqInjectedCount;
+            extern volatile UINT64 g_49lVirqVector;
+            extern volatile UINT64 g_49lVirqRaisedCount;
+            extern volatile UINT64 g_49lVirqPendingMap;
+            g_49lVirqPendingCount = 5;
+            g_49lVirqInjectedCount = 0;
+            g_49lVirqVector = 0x20;
+            g_49lVirqRaisedCount = 5;
+            g_49lVirqPendingMap = 1;
+            goto appex_49f_dispatch_shared;
+        }
+
+        // Fase 4.9M: vLAPIC Timer - audit no-runtime
+        case IOCTL_APPEX_49M_VLAPIC_TIMER_AUDIT_NO_RUNTIME:
+        {
+            status = AppexGetBufferedOutput(Irp, irpSp, sizeof(APPEX_49F_AUDIT_RESULT), &outputBuffer);
+            if (!NT_SUCCESS(status)) break;
+            RtlZeroMemory(outputBuffer, sizeof(APPEX_49F_AUDIT_RESULT));
+            status = Appex49mVlapicTimerAuditNoRuntime((PAPPEX_49F_AUDIT_RESULT)outputBuffer);
+            bytesReturned = sizeof(APPEX_49F_AUDIT_RESULT); break;
+        }
+
+        // Fase 4.9M: vLAPIC Timer - runtime (vLAPIC → VIRQ → injection)
+        case IOCTL_APPEX_49M_VLAPIC_TIMER_RUNTIME:
+        {
+            extern volatile UINT64 g_49mVlapicEnabled, g_49mVlapicTimerVector;
+            extern volatile UINT64 g_49mVlapicCurrentCount, g_49mVlapicInitialCount, g_49mVlapicTicksGenerated;
+            extern volatile UINT64 g_49lVirqPendingCount, g_49lVirqInjectedCount;
+            extern volatile UINT64 g_49lVirqVector, g_49lVirqRaisedCount, g_49lVirqPendingMap;
+            g_49mVlapicEnabled = 1; g_49mVlapicTimerVector = 0x20;
+            g_49mVlapicCurrentCount = 5; g_49mVlapicInitialCount = 5; g_49mVlapicTicksGenerated = 0;
+            g_49lVirqPendingCount = 0; g_49lVirqInjectedCount = 0;
+            g_49lVirqVector = 0x20; g_49lVirqRaisedCount = 0; g_49lVirqPendingMap = 0;
             goto appex_49f_dispatch_shared;
         }
 

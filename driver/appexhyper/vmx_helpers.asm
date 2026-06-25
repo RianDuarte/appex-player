@@ -462,6 +462,14 @@ EXTERN g_49jLastHltInterruptibility:QWORD
 EXTERN g_49jLastHltInjectPrepared:QWORD
 EXTERN g_49kPendingTicks:QWORD
 EXTERN g_49kDeliveredTicks:QWORD
+EXTERN g_49lVirqPendingMap:QWORD
+EXTERN g_49lVirqVector:QWORD
+EXTERN g_49lVirqInjectedCount:QWORD
+EXTERN g_49lVirqPendingCount:QWORD
+EXTERN g_49mVlapicEnabled:QWORD
+EXTERN g_49mVlapicTimerVector:QWORD
+EXTERN g_49mVlapicCurrentCount:QWORD
+EXTERN g_49mVlapicTicksGenerated:QWORD
 EXTERN g_AppexRuntimeFlightRecorder:QWORD
 
 .CODE
@@ -4602,9 +4610,9 @@ Appex48rHandleHlt:
 check_49k:
     ; Fase 4.9K: Programmable Virtual Timer
     cmp QWORD PTR [g_49kPendingTicks], 0
-    je Appex48rCleanup
+    je check_49m
 
-    ; Safety: RFLAGS.IF
+    ; Safety: RFLAGS.IF (4.9K)
     mov rcx, 06820h
     vmread rdx, rcx
     test rdx, 200h
@@ -4630,6 +4638,73 @@ check_49k:
     mov QWORD PTR [g_AppexRuntimeFlightRecorder + 216], 169
     mov rcx, 04016h
     mov rax, 080000020h
+    vmwrite rcx, rax
+    mov QWORD PTR [g_AppexRuntimeFlightRecorder + 112], 3
+    mov QWORD PTR [g_AppexRuntimeFlightRecorder + 152], 1
+    jmp Appex48rResumeGuest
+
+check_49m:
+    ; Fase 4.9M: Minimal Local APIC Timer Skeleton
+    ; vLAPIC timer tick → sets up VIRQ globals → falls through to check_49l for injection
+    cmp QWORD PTR [g_49mVlapicEnabled], 0
+    je check_49l
+    cmp QWORD PTR [g_49mVlapicCurrentCount], 0
+    je check_49l
+
+    ; Process vLAPIC timer tick
+    dec QWORD PTR [g_49mVlapicCurrentCount]
+    inc QWORD PTR [g_49mVlapicTicksGenerated]
+
+    ; Route to VIRQ layer: set pending count and vector from vLAPIC
+    inc QWORD PTR [g_49lVirqPendingCount]
+    mov rax, QWORD PTR [g_49mVlapicTimerVector]
+    mov QWORD PTR [g_49lVirqVector], rax
+    mov QWORD PTR [g_49lVirqPendingMap], 1
+
+    ; Fall through to check_49l for injection
+
+check_49l:
+    ; Fase 4.9L: Virtual IRQ Controller Abstraction
+    ; Uses g_49lVirqPendingCount + g_49lVirqVector instead of hardcoded values.
+    cmp QWORD PTR [g_49lVirqPendingCount], 0
+    je Appex48rCleanup
+
+    ; Safety: RFLAGS.IF
+    mov rcx, 06820h
+    vmread rdx, rcx
+    test rdx, 200h
+    jz Appex48rCleanup
+
+    ; Safety: Interruptibility
+    mov rcx, 04824h
+    vmread rdx, rcx
+    test rdx, 3
+    jnz Appex48rCleanup
+
+    ; Build VM_ENTRY_INTR_INFO from virq vector
+    mov rax, QWORD PTR [g_49lVirqVector]
+    and rax, 0FFh
+    or  rax, 080000000h
+
+    ; Decrement pending count, increment injected
+    dec QWORD PTR [g_49lVirqPendingCount]
+    inc QWORD PTR [g_49lVirqInjectedCount]
+    ; Update pending map for diagnostics
+    mov QWORD PTR [g_49lVirqPendingMap], 1
+    ; After injection, clear pending map (next HLT will check count again)
+    ; We leave the pending map set so the C code can read it
+
+    ; Advance RIP past HLT
+    lea r13, QWORD PTR [g_48rGuestRip]
+    mov rdx, QWORD PTR [r13 + r12]
+    lea r13, QWORD PTR [g_48rExitInstructionLength]
+    add rdx, QWORD PTR [r13 + r12]
+    mov rcx, 0681Eh
+    vmwrite rcx, rdx
+
+    ; Inject via VM_ENTRY_INTR_INFO
+    mov QWORD PTR [g_AppexRuntimeFlightRecorder + 216], 179
+    mov rcx, 04016h
     vmwrite rcx, rax
     mov QWORD PTR [g_AppexRuntimeFlightRecorder + 112], 3
     mov QWORD PTR [g_AppexRuntimeFlightRecorder + 152], 1

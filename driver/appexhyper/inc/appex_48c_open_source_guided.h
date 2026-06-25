@@ -244,6 +244,20 @@ NTSTATUS Appex49kProgrammableTimer(
 NTSTATUS Appex49kProgrammableTimerAuditNoRuntime(
     PAPPEX_49F_AUDIT_RESULT Audit);
 
+NTSTATUS Appex49lVirqTimerRuntime(
+    PUCHAR Buffer, ULONG BufferLength,
+    PAPPEX_49L_VIRQ_RESULT Result, UINT64 TargetTicks);
+
+NTSTATUS Appex49lVirqAuditNoRuntime(
+    PAPPEX_49F_AUDIT_RESULT Audit);
+
+NTSTATUS Appex49mVlapicTimerRuntime(
+    PUCHAR Buffer, ULONG BufferLength,
+    PAPPEX_49M_VLAPIC_RESULT Result, UINT64 TargetTicks);
+
+NTSTATUS Appex49mVlapicTimerAuditNoRuntime(
+    PAPPEX_49F_AUDIT_RESULT Audit);
+
 NTSTATUS Appex49cCaptureDiagnosticsFromBuildBase(
     PAPPEX_48C_OPEN_SOURCE_GUIDED_VMCS_RESULT Base,
     UINT64 IdtGpa,
