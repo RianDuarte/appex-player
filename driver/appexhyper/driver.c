@@ -7007,6 +7007,40 @@ NTSTATUS AppexDeviceControl(PDEVICE_OBJECT DeviceObject, PIRP Irp)
             break;
         }
 
+        // Fase 4.9F: Safe VM Entry INT20 Injection - audit no-runtime
+        case IOCTL_APPEX_49F_SAFE_VM_ENTRY_INT20_AUDIT_NO_RUNTIME:
+        {
+            status = AppexGetBufferedOutput(Irp, irpSp, sizeof(APPEX_49F_AUDIT_RESULT), &outputBuffer);
+            if (!NT_SUCCESS(status)) break;
+            RtlZeroMemory(outputBuffer, sizeof(APPEX_49F_AUDIT_RESULT));
+            status = Appex49fSafeVmEntryInt20AuditNoRuntime((PAPPEX_49F_AUDIT_RESULT)outputBuffer);
+            bytesReturned = sizeof(APPEX_49F_AUDIT_RESULT);
+            break;
+        }
+
+        // Fase 4.9F: Safe VM Entry INT20 Injection - runtime (single execution)
+        // Injects external interrupt vector 0x20 via VM-entry AFTER safety checks.
+        // Safety checks in vmx_helpers.asm: RFLAGS.IF=1, interruptibility=0, activity=0.
+        // NO GUEST_RFLAGS force, NO unconditional injection.
+        case IOCTL_APPEX_49F_SAFE_VM_ENTRY_INT20_INJECT:
+        {
+            PUCHAR apxvCopy49f;
+            if (inputLength < sizeof(APPEX_GUEST_PAYLOAD_HEADER_V3) ||
+                outputLength < sizeof(APPEX_49F_SAFE_INT20_RESULT)) {
+                status = STATUS_BUFFER_TOO_SMALL; break;
+            }
+            outputBuffer = Irp->AssociatedIrp.SystemBuffer;
+            apxvCopy49f = (PUCHAR)ExAllocatePoolWithTag(NonPagedPool, inputLength, '49Fn');
+            if (apxvCopy49f == NULL) { status = STATUS_INSUFFICIENT_RESOURCES; break; }
+            RtlCopyMemory(apxvCopy49f, outputBuffer, inputLength);
+            RtlZeroMemory(outputBuffer, sizeof(APPEX_49F_SAFE_INT20_RESULT));
+            status = Appex49fSafeVmEntryInt20Inject(apxvCopy49f, inputLength,
+                (PAPPEX_49F_SAFE_INT20_RESULT)outputBuffer);
+            bytesReturned = sizeof(APPEX_49F_SAFE_INT20_RESULT);
+            ExFreePoolWithTag(apxvCopy49f, '49Fn');
+            break;
+        }
+
         default:
             status = STATUS_INVALID_DEVICE_REQUEST;
             break;

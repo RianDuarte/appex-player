@@ -160,4 +160,23 @@ Se 4.9E passar (serial ATR, FailureMask=0):
 1. Confirmar que o guest consegue executar `int 0x20` e retornar via `IRETQ`
 2. Confirmar que IDT gate 0x20 está corretamente programado
 3. Confirmar que stack do guest é suficiente para interrupt frame
-4. Prosseguir para 4.9F com IDT gate validation antes de reintroduzir injeção externa
+4. Prosseguir para 4.9F: Safe VM Entry INT20 Injection com handler validado
+
+## Resultado da Execução (2026-06-25)
+
+**PASS** — Executado com sucesso:
+- Serial: `ATR`
+- TimerHandlerReached: 1
+- ReturnedAfterInterrupt: 1
+- SelfInt20Executed: 1
+- FinalExitReason: HLT (12)
+- VmxoffSucceeded: 1
+- Sem BSOD, sem minidump novo
+
+## Atualização 4.9F (2026-06-25)
+
+Criada Fase 4.9F (`Safe VM Entry INT20 Injection`) estendendo o handler validado:
+- **IOCTLs:** `0x881` (audit), `0x882` (runtime)
+- **Safety checks:** IF, Interruptibility, Activity State ANTES da injection
+- **Sem forçar RFLAGS.IF** — se IF=0, retorna controlled fail
+- **Docs:** [FASE_4_9F_SAFE_VM_ENTRY_INT20_INJECTION.md](./FASE_4_9F_SAFE_VM_ENTRY_INT20_INJECTION.md)

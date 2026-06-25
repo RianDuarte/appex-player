@@ -431,6 +431,12 @@ EXTERN g_48rVmxoffStatus:QWORD
 EXTERN g_48rVmcsPa:QWORD
 EXTERN g_49bPendingTimerInject:QWORD
 EXTERN g_49dPendingSingleInject:QWORD
+EXTERN g_49fPendingSafeInt20Inject:QWORD
+EXTERN g_49fGuestRflagsAtCpuid:QWORD
+EXTERN g_49fGuestInterruptibilityAtCpuid:QWORD
+EXTERN g_49fGuestActivityStateAtCpuid:QWORD
+EXTERN g_49fSafetyChecksPassed:QWORD
+EXTERN g_49fInjectSkipReason:QWORD
 EXTERN g_AppexRuntimeFlightRecorder:QWORD
 
 .CODE
@@ -4200,12 +4206,60 @@ Appex48rCpuidOutputs:
 check_49b:
     ; Fase 4.9B: Inject timer interrupt after CPUID
     cmp QWORD PTR [g_49bPendingTimerInject], 0
-    je Appex48rAdvanceRipAndResume
+    je check_49f
     mov QWORD PTR [g_49bPendingTimerInject], 0
     mov QWORD PTR [g_AppexRuntimeFlightRecorder + 216], 29
     mov rcx, 04016h
     mov rax, 080000020h
     vmwrite rcx, rax
+    jmp Appex48rAdvanceRipAndResume
+check_49f:
+    ; Fase 4.9F: Safe VM Entry INT20 Injection with safety checks
+    cmp QWORD PTR [g_49fPendingSafeInt20Inject], 0
+    je Appex48rAdvanceRipAndResume
+
+    ; --- Safety Check 1: Read GUEST_RFLAGS and check IF (bit 9) ---
+    mov rcx, 06820h
+    vmread rax, rcx
+    mov QWORD PTR [g_49fGuestRflagsAtCpuid], rax
+    test rax, 200h                  ; test IF bit (bit 9 = 0x200)
+    jz inject_49f_skip_if_zero
+
+    ; --- Safety Check 2: Read GUEST_INTERRUPTIBILITY_STATE ---
+    mov rcx, 04824h
+    vmread rax, rcx
+    mov QWORD PTR [g_49fGuestInterruptibilityAtCpuid], rax
+    test rax, 3                     ; test MOV-SS (bit 0) or STI blocking (bit 1)
+    jnz inject_49f_skip_blocked
+
+    ; --- Safety Check 3: Read GUEST_ACTIVITY_STATE ---
+    mov rcx, 04826h
+    vmread rax, rcx
+    mov QWORD PTR [g_49fGuestActivityStateAtCpuid], rax
+    test rax, rax
+    jnz inject_49f_skip_not_active
+
+    ; --- All safety checks PASSED ---
+    mov QWORD PTR [g_49fSafetyChecksPassed], 1
+    mov QWORD PTR [g_49fPendingSafeInt20Inject], 0
+    mov QWORD PTR [g_AppexRuntimeFlightRecorder + 216], 59
+    mov rcx, 04016h
+    mov rax, 080000020h
+    vmwrite rcx, rax
+    jmp Appex48rAdvanceRipAndResume
+
+inject_49f_skip_if_zero:
+    mov QWORD PTR [g_49fInjectSkipReason], 1
+    jmp inject_49f_skip
+inject_49f_skip_blocked:
+    mov QWORD PTR [g_49fInjectSkipReason], 2
+    jmp inject_49f_skip
+inject_49f_skip_not_active:
+    mov QWORD PTR [g_49fInjectSkipReason], 3
+inject_49f_skip:
+    mov QWORD PTR [g_49fPendingSafeInt20Inject], 0
+    mov QWORD PTR [g_49fSafetyChecksPassed], 0
+    mov QWORD PTR [g_AppexRuntimeFlightRecorder + 216], 69
     jmp Appex48rAdvanceRipAndResume
 
 Appex48rHandleRdmsr:
