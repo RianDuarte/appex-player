@@ -523,6 +523,11 @@ EXTERN g_49tIoApicVector:QWORD
 EXTERN g_49tIoApicMasked:QWORD
 EXTERN g_49tGuestProgrammedIoApic:QWORD
 EXTERN g_49tEptViolationCount:QWORD
+EXTERN g_49uLapicMmioEnabled:QWORD
+EXTERN g_49uLapicEoiWriteCount:QWORD
+EXTERN g_49uLapicLastEoiValue:QWORD
+EXTERN g_49uGuestUsedLapicEoi:QWORD
+EXTERN g_49uLapicMmioWriteCount:QWORD
 EXTERN g_49qDebugRdmsrRax:QWORD
 EXTERN g_AppexRuntimeFlightRecorder:QWORD
 
@@ -4980,7 +4985,7 @@ Appex48rHandleEptViolation:
 ept_check_iowin:
     mov rcx, 0FEC00010h
     cmp rax, rcx
-    jne Appex48rCleanup
+    jne ept_check_lapic_eoi
     inc QWORD PTR [g_49tIoWinWrites]
     mov rdx, QWORD PTR [g_48fGuestContext + 000h]
     and rdx, 0FFFFFFFFh
@@ -5003,6 +5008,18 @@ ept_is_redir_high:
     jne Appex48rCleanup
     mov QWORD PTR [g_49tIoApicRedirHigh], rdx
     mov QWORD PTR [g_49tGuestProgrammedIoApic], 1
+    jmp Appex48rAdvanceRipAndResume
+
+ept_check_lapic_eoi:
+    ; 4.9U: LAPIC MMIO EOI at 0xFEE000B0
+    mov rcx, 0FEE000B0h
+    cmp rax, rcx
+    jne Appex48rCleanup
+    inc QWORD PTR [g_49uLapicMmioWriteCount]
+    inc QWORD PTR [g_49uLapicEoiWriteCount]
+    mov rdx, QWORD PTR [g_48fGuestContext + 000h]
+    mov QWORD PTR [g_49uLapicLastEoiValue], rdx
+    mov QWORD PTR [g_49uGuestUsedLapicEoi], 1
     jmp Appex48rAdvanceRipAndResume
 
 Appex48rAdvanceRipAndResume:
