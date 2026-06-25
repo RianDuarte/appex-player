@@ -7056,6 +7056,42 @@ NTSTATUS AppexDeviceControl(PDEVICE_OBJECT DeviceObject, PIRP Irp)
             goto appex_49f_dispatch_shared;
         }
 
+        // Fase 4.9O: PIT I/O Ports - audit no-runtime
+        case IOCTL_APPEX_49O_PIT_IO_AUDIT_NO_RUNTIME:
+        {
+            status = AppexGetBufferedOutput(Irp, irpSp, sizeof(APPEX_49F_AUDIT_RESULT), &outputBuffer);
+            if (!NT_SUCCESS(status)) break;
+            RtlZeroMemory(outputBuffer, sizeof(APPEX_49F_AUDIT_RESULT));
+            status = Appex49mVlapicTimerAuditNoRuntime((PAPPEX_49F_AUDIT_RESULT)outputBuffer);
+            bytesReturned = sizeof(APPEX_49F_AUDIT_RESULT); break;
+        }
+
+        // Fase 4.9O: PIT I/O Ports - runtime
+        case IOCTL_APPEX_49O_PIT_IO_RUNTIME:
+        {
+            extern volatile UINT64 g_49nVpitEnabled, g_49nVpitCh0CurrentCount;
+            extern volatile UINT64 g_49nVpitCh0TicksGenerated, g_49nVpitIrq0RaisedCount;
+            extern volatile UINT64 g_49mVlapicEnabled, g_49mVlapicTimerVector;
+            extern volatile UINT64 g_49mVlapicCurrentCount, g_49mVlapicTicksGenerated;
+            extern volatile UINT64 g_49lVirqPendingCount, g_49lVirqInjectedCount;
+            extern volatile UINT64 g_49lVirqVector, g_49lVirqRaisedCount, g_49lVirqPendingMap;
+            extern volatile UINT64 g_49oPitCommandWritten, g_49oPitCommandValue;
+            extern volatile UINT64 g_49oPitCh0LowByte, g_49oPitCh0HighByte, g_49oPitReloadValue;
+            extern volatile UINT64 g_49oPitProgrammedByGuest, g_49oPitPort43Count, g_49oPitPort40Count;
+            extern volatile UINT64 g_49oPitLobyteReceived;
+            g_49oPitCommandWritten = 0; g_49oPitCommandValue = 0;
+            g_49oPitCh0LowByte = 0; g_49oPitCh0HighByte = 0; g_49oPitReloadValue = 0;
+            g_49oPitProgrammedByGuest = 0; g_49oPitPort43Count = 0; g_49oPitPort40Count = 0;
+            g_49oPitLobyteReceived = 0;
+            g_49nVpitEnabled = 1; g_49nVpitCh0CurrentCount = 5;
+            g_49nVpitCh0TicksGenerated = 0; g_49nVpitIrq0RaisedCount = 0;
+            g_49mVlapicEnabled = 1; g_49mVlapicTimerVector = 0x20;
+            g_49mVlapicCurrentCount = 0; g_49mVlapicTicksGenerated = 0;
+            g_49lVirqPendingCount = 0; g_49lVirqInjectedCount = 0;
+            g_49lVirqVector = 0x20; g_49lVirqRaisedCount = 0; g_49lVirqPendingMap = 0;
+            goto appex_49f_dispatch_shared;
+        }
+
         // Fase 4.9M: vLAPIC Timer - audit no-runtime
         case IOCTL_APPEX_49M_VLAPIC_TIMER_AUDIT_NO_RUNTIME:
         {
@@ -7075,6 +7111,34 @@ NTSTATUS AppexDeviceControl(PDEVICE_OBJECT DeviceObject, PIRP Irp)
             extern volatile UINT64 g_49lVirqVector, g_49lVirqRaisedCount, g_49lVirqPendingMap;
             g_49mVlapicEnabled = 1; g_49mVlapicTimerVector = 0x20;
             g_49mVlapicCurrentCount = 5; g_49mVlapicInitialCount = 5; g_49mVlapicTicksGenerated = 0;
+            g_49lVirqPendingCount = 0; g_49lVirqInjectedCount = 0;
+            g_49lVirqVector = 0x20; g_49lVirqRaisedCount = 0; g_49lVirqPendingMap = 0;
+            goto appex_49f_dispatch_shared;
+        }
+
+        // Fase 4.9N: vPIT IRQ0 Bridge - audit no-runtime
+        case IOCTL_APPEX_49N_VPIT_IRQ0_AUDIT_NO_RUNTIME:
+        {
+            status = AppexGetBufferedOutput(Irp, irpSp, sizeof(APPEX_49F_AUDIT_RESULT), &outputBuffer);
+            if (!NT_SUCCESS(status)) break;
+            RtlZeroMemory(outputBuffer, sizeof(APPEX_49F_AUDIT_RESULT));
+            status = Appex49mVlapicTimerAuditNoRuntime((PAPPEX_49F_AUDIT_RESULT)outputBuffer);
+            bytesReturned = sizeof(APPEX_49F_AUDIT_RESULT); break;
+        }
+
+        // Fase 4.9N: PIT IRQ0 → vLAPIC → VIRQ → Injection
+        case IOCTL_APPEX_49N_VPIT_IRQ0_RUNTIME:
+        {
+            extern volatile UINT64 g_49nVpitEnabled, g_49nVpitCh0CurrentCount, g_49nVpitCh0InitialCount;
+            extern volatile UINT64 g_49nVpitCh0TicksGenerated, g_49nVpitIrq0RaisedCount;
+            extern volatile UINT64 g_49mVlapicEnabled, g_49mVlapicTimerVector;
+            extern volatile UINT64 g_49mVlapicCurrentCount, g_49mVlapicTicksGenerated;
+            extern volatile UINT64 g_49lVirqPendingCount, g_49lVirqInjectedCount;
+            extern volatile UINT64 g_49lVirqVector, g_49lVirqRaisedCount, g_49lVirqPendingMap;
+            g_49nVpitEnabled = 1; g_49nVpitCh0CurrentCount = 5; g_49nVpitCh0InitialCount = 5;
+            g_49nVpitCh0TicksGenerated = 0; g_49nVpitIrq0RaisedCount = 0;
+            g_49mVlapicEnabled = 1; g_49mVlapicTimerVector = 0x20;
+            g_49mVlapicCurrentCount = 0; g_49mVlapicTicksGenerated = 0;
             g_49lVirqPendingCount = 0; g_49lVirqInjectedCount = 0;
             g_49lVirqVector = 0x20; g_49lVirqRaisedCount = 0; g_49lVirqPendingMap = 0;
             goto appex_49f_dispatch_shared;

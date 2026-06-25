@@ -470,6 +470,19 @@ EXTERN g_49mVlapicEnabled:QWORD
 EXTERN g_49mVlapicTimerVector:QWORD
 EXTERN g_49mVlapicCurrentCount:QWORD
 EXTERN g_49mVlapicTicksGenerated:QWORD
+EXTERN g_49nVpitEnabled:QWORD
+EXTERN g_49nVpitCh0CurrentCount:QWORD
+EXTERN g_49nVpitCh0TicksGenerated:QWORD
+EXTERN g_49nVpitIrq0RaisedCount:QWORD
+EXTERN g_49oPitCommandWritten:QWORD
+EXTERN g_49oPitCommandValue:QWORD
+EXTERN g_49oPitCh0LowByte:QWORD
+EXTERN g_49oPitCh0HighByte:QWORD
+EXTERN g_49oPitReloadValue:QWORD
+EXTERN g_49oPitProgrammedByGuest:QWORD
+EXTERN g_49oPitPort43Count:QWORD
+EXTERN g_49oPitPort40Count:QWORD
+EXTERN g_49oPitLobyteReceived:QWORD
 EXTERN g_AppexRuntimeFlightRecorder:QWORD
 
 .CODE
@@ -4195,7 +4208,7 @@ Appex48rHandleIo:
     shr rcx, 16
     and rcx, 0FFFFh
     cmp rcx, 03F8h
-    jne Appex48rCleanup
+    jne check_49o_pit_io
 
     ; Store serial byte BEFORE any injection check
     lea r13, QWORD PTR [g_48rSerialByte]
@@ -4208,6 +4221,42 @@ Appex48rHandleIo:
     inc rax
     mov QWORD PTR [g_48rSerialBufferLength], rax
     mov QWORD PTR [g_AppexRuntimeFlightRecorder + 216], 19
+    jmp Appex48rAdvanceRipAndResume
+
+check_49o_pit_io:
+    ; Fase 4.9O: PIT I/O Port Intercept
+    cmp rcx, 043h
+    jne check_49o_pit_data
+    ; PIT command register (0x43) write
+    inc QWORD PTR [g_49oPitPort43Count]
+    mov QWORD PTR [g_49oPitCommandWritten], 1
+    mov rdx, QWORD PTR [g_48fGuestContext + 000h]
+    and rdx, 0FFh
+    mov QWORD PTR [g_49oPitCommandValue], rdx
+    jmp Appex48rAdvanceRipAndResume
+
+check_49o_pit_data:
+    cmp rcx, 040h
+    jne Appex48rCleanup
+    ; PIT channel 0 data (0x40) write
+    inc QWORD PTR [g_49oPitPort40Count]
+    mov rdx, QWORD PTR [g_48fGuestContext + 000h]
+    and rdx, 0FFh
+    cmp QWORD PTR [g_49oPitLobyteReceived], 0
+    jne save_pit_high
+    mov QWORD PTR [g_49oPitCh0LowByte], rdx
+    mov QWORD PTR [g_49oPitLobyteReceived], 1
+    jmp Appex48rAdvanceRipAndResume
+save_pit_high:
+    mov QWORD PTR [g_49oPitCh0HighByte], rdx
+    mov QWORD PTR [g_49oPitLobyteReceived], 0
+    ; Compute reload value
+    mov rax, QWORD PTR [g_49oPitCh0LowByte]
+    mov rdx, QWORD PTR [g_49oPitCh0HighByte]
+    shl rdx, 8
+    or  rax, rdx
+    mov QWORD PTR [g_49oPitReloadValue], rax
+    mov QWORD PTR [g_49oPitProgrammedByGuest], 1
     jmp Appex48rAdvanceRipAndResume
 
 Appex48rHandleCpuid:
@@ -4610,7 +4659,7 @@ Appex48rHandleHlt:
 check_49k:
     ; Fase 4.9K: Programmable Virtual Timer
     cmp QWORD PTR [g_49kPendingTicks], 0
-    je check_49m
+    je check_49n
 
     ; Safety: RFLAGS.IF (4.9K)
     mov rcx, 06820h
@@ -4642,6 +4691,21 @@ check_49k:
     mov QWORD PTR [g_AppexRuntimeFlightRecorder + 112], 3
     mov QWORD PTR [g_AppexRuntimeFlightRecorder + 152], 1
     jmp Appex48rResumeGuest
+
+check_49n:
+    ; Fase 4.9N: PIT IRQ0 → vLAPIC Bridge
+    ; vPIT generates IRQ0, routes to vLAPIC current count.
+    cmp QWORD PTR [g_49nVpitEnabled], 0
+    je check_49m
+    cmp QWORD PTR [g_49nVpitCh0CurrentCount], 0
+    je check_49m
+
+    dec QWORD PTR [g_49nVpitCh0CurrentCount]
+    inc QWORD PTR [g_49nVpitCh0TicksGenerated]
+    inc QWORD PTR [g_49nVpitIrq0RaisedCount]
+    ; Route IRQ0 to vLAPIC: increment vLAPIC current count
+    inc QWORD PTR [g_49mVlapicCurrentCount]
+    ; Fall through to check_49m
 
 check_49m:
     ; Fase 4.9M: Minimal Local APIC Timer Skeleton
