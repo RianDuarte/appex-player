@@ -514,6 +514,15 @@ EXTERN g_49sIoApicPin0RaisedCount:QWORD
 EXTERN g_49sIoApicPin0PendingCount:QWORD
 EXTERN g_49sIoApicPin0DeliveredCount:QWORD
 EXTERN g_49sIoApicPin0MaskedDropCount:QWORD
+EXTERN g_49tIoApicMmioEnabled:QWORD
+EXTERN g_49tIoRegSel:QWORD
+EXTERN g_49tIoWinWrites:QWORD
+EXTERN g_49tIoApicRedirLow:QWORD
+EXTERN g_49tIoApicRedirHigh:QWORD
+EXTERN g_49tIoApicVector:QWORD
+EXTERN g_49tIoApicMasked:QWORD
+EXTERN g_49tGuestProgrammedIoApic:QWORD
+EXTERN g_49tEptViolationCount:QWORD
 EXTERN g_49qDebugRdmsrRax:QWORD
 EXTERN g_AppexRuntimeFlightRecorder:QWORD
 
@@ -4218,6 +4227,8 @@ Appex48rNoPriorResume:
     je Appex48rHandleException
     cmp rax, 00Ch
     je Appex48rHandleHlt
+    cmp rax, 030h
+    je Appex48rHandleEptViolation
     jmp Appex48rCleanup
 
 Appex48rHandleIo:
@@ -4950,6 +4961,49 @@ check_49l:
     mov QWORD PTR [g_AppexRuntimeFlightRecorder + 112], 3
     mov QWORD PTR [g_AppexRuntimeFlightRecorder + 152], 1
     jmp Appex48rResumeGuest
+
+Appex48rHandleEptViolation:
+    ; 4.9T: IOAPIC MMIO EPT violation handler
+    inc QWORD PTR [g_49tEptViolationCount]
+    mov QWORD PTR [g_AppexRuntimeFlightRecorder + 216], 189
+    ; Read guest physical address
+    mov rcx, 02400h
+    vmread rax, rcx
+    ; Check IOREGSEL (0xFEC00000)
+    mov rcx, 0FEC00000h
+    cmp rax, rcx
+    jne ept_check_iowin
+    mov rdx, QWORD PTR [g_48fGuestContext + 000h]
+    and rdx, 0FFFFFFFFh
+    mov QWORD PTR [g_49tIoRegSel], rdx
+    jmp Appex48rAdvanceRipAndResume
+ept_check_iowin:
+    mov rcx, 0FEC00010h
+    cmp rax, rcx
+    jne Appex48rCleanup
+    inc QWORD PTR [g_49tIoWinWrites]
+    mov rdx, QWORD PTR [g_48fGuestContext + 000h]
+    and rdx, 0FFFFFFFFh
+    mov rcx, QWORD PTR [g_49tIoRegSel]
+    cmp rcx, 010h
+    jne ept_is_redir_high
+    mov QWORD PTR [g_49tIoApicRedirLow], rdx
+    mov rax, rdx
+    and rax, 0FFh
+    mov QWORD PTR [g_49tIoApicVector], rax
+    shr rdx, 16
+    and rdx, 1
+    mov QWORD PTR [g_49tIoApicMasked], rdx
+    mov QWORD PTR [g_49sIoApicRedirVector], rax
+    mov QWORD PTR [g_49sIoApicRedirMasked], rdx
+    mov QWORD PTR [g_49tGuestProgrammedIoApic], 1
+    jmp Appex48rAdvanceRipAndResume
+ept_is_redir_high:
+    cmp rcx, 011h
+    jne Appex48rCleanup
+    mov QWORD PTR [g_49tIoApicRedirHigh], rdx
+    mov QWORD PTR [g_49tGuestProgrammedIoApic], 1
+    jmp Appex48rAdvanceRipAndResume
 
 Appex48rAdvanceRipAndResume:
     lea r13, QWORD PTR [g_48rGuestRip]
