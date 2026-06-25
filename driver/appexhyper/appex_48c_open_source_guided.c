@@ -572,6 +572,7 @@ volatile UINT64 g_49qIoTraceRax[64] = {0};
 volatile UINT64 g_49qIoTraceIndex = 0;
 volatile UINT64 g_49qCleanSerial[32] = {0};
 volatile UINT64 g_49qCleanSerialLen = 0;
+volatile UINT64 g_49rIrq0MaskedDropCount = 0;
 volatile UINT64 g_49qDebugRdmsrRax = 0;
 volatile UINT64 g_48rVmcsPa = 0;
 volatile APPEX_RUNTIME_FLIGHT_RECORDER g_AppexRuntimeFlightRecorder = {

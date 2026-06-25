@@ -506,6 +506,7 @@ EXTERN g_49qIoTraceIndex:QWORD
 EXTERN g_49qIoTraceRax:QWORD
 EXTERN g_49qCleanSerial:QWORD
 EXTERN g_49qCleanSerialLen:QWORD
+EXTERN g_49rIrq0MaskedDropCount:QWORD
 EXTERN g_49qDebugRdmsrRax:QWORD
 EXTERN g_AppexRuntimeFlightRecorder:QWORD
 
@@ -4827,12 +4828,22 @@ check_49n:
     ; Fall through to check_49p
 
 check_49p:
-    ; Fase 4.9P: vPIC IRQ0 Routing
+    ; Fase 4.9P: vPIC IRQ0 Routing (+4.9R mask check)
     cmp QWORD PTR [g_49pVpicEnabled], 0
     je check_49m
     cmp QWORD PTR [g_49pVpicIrq0PendingCount], 0
     je check_49m
 
+    ; 4.9R: Check PIC mask - skip if IRQ0 is masked
+    mov rax, QWORD PTR [g_49qPicMask]
+    test rax, 1
+    jz route_irq0
+    ; IRQ0 masked - drop and skip routing
+    dec QWORD PTR [g_49pVpicIrq0PendingCount]
+    inc QWORD PTR [g_49rIrq0MaskedDropCount]
+    jmp check_49m
+
+route_irq0:
     dec QWORD PTR [g_49pVpicIrq0PendingCount]
     inc QWORD PTR [g_49pVpicIrq0DeliveredCount]
     ; Route IRQ0 to vLAPIC: set vector and increment current count
