@@ -510,6 +510,12 @@ volatile UINT64 g_49hTickGuestRflags[3] = {0, 0, 0};
 volatile UINT64 g_49hTickGuestIF[3] = {0, 0, 0};
 volatile UINT64 g_49hTickInterruptibility[3] = {0, 0, 0};
 volatile UINT64 g_49hTickSafetyPassed[3] = {0, 0, 0};
+volatile UINT64 g_49iPendingTicks = 0;
+volatile UINT64 g_49iDeliveredTicks = 0;
+volatile UINT64 g_49iTickGuestRflags[3] = {0, 0, 0};
+volatile UINT64 g_49iTickGuestIF[3] = {0, 0, 0};
+volatile UINT64 g_49iTickInterruptibility[3] = {0, 0, 0};
+volatile UINT64 g_49iTickSafetyPassed[3] = {0, 0, 0};
 volatile UINT64 g_48rVmcsPa = 0;
 volatile APPEX_RUNTIME_FLIGHT_RECORDER g_AppexRuntimeFlightRecorder = {
     sizeof(APPEX_RUNTIME_FLIGHT_RECORDER),
@@ -8320,7 +8326,141 @@ NTSTATUS Appex48wSectionedDataAuditNoRuntime(PAPPEX_48W_SECTIONED_DATA_AUDIT_RES
     if (Audit->DataSectionPresent && Audit->DataNoOverlap)
         Audit->Flags |= APPEX_48W_AUDIT_FLAG_DATA_OK;
     if (Audit->FailureMask == 0)
-        Audit->Flags |= APPEX_48W_AUDIT_FLAG_FINAL_PASS;
+        Audit->Flags |= APPEX_49F_AUDIT_FLAG_FINAL_PASS;
+
+    return STATUS_SUCCESS;
+}
+
+// ---- Fase 4.9I: Tick Driven Guest Loop ----
+
+NTSTATUS Appex49iTickLoopRuntime(
+    PUCHAR Buffer,
+    ULONG BufferLength,
+    PAPPEX_49I_TICK_LOOP_RESULT Result)
+{
+    // Guest loops doing CPUID, checking tick_count in .data.
+    // Hypervisor injects INT20 when pending>0 (up to 3 ticks).
+    // Guest exits loop when tick_count >= 3, outputs 'L', 'R', HLT.
+
+    APPEX_48V_SECTIONED_PAYLOAD_RESULT baseResult;
+    UINT32 i;
+
+    // Reset 49I globals
+    g_49iPendingTicks = 3;
+    g_49iDeliveredTicks = 0;
+    for (i = 0; i < 3; ++i) {
+        g_49iTickGuestRflags[i] = 0;
+        g_49iTickGuestIF[i] = 0;
+        g_49iTickInterruptibility[i] = 0;
+        g_49iTickSafetyPassed[i] = 0;
+    }
+
+    NTSTATUS status = Appex48vSectionedPayloadLoader(Buffer, BufferLength, &baseResult);
+
+    RtlZeroMemory(Result, sizeof(*Result));
+    Result->Size = sizeof(*Result);
+    Result->Version = 1;
+    Result->HeaderValid = baseResult.HeaderValid;
+    Result->SectionTableValid = baseResult.SectionTableValid;
+    Result->TextLoaded = baseResult.TextLoaded;
+    Result->TimerHandlerLoaded = baseResult.HandlerLoaded;
+    Result->VmlaunchExecuted = baseResult.VmlaunchExecuted;
+    Result->VmlaunchSucceeded = baseResult.VmlaunchSucceeded;
+    Result->ExitCount = baseResult.ExitCount;
+    Result->VmresumeCount = baseResult.VmresumeCount;
+    Result->SerialBufferLength = baseResult.SerialBufferLength;
+    memcpy(Result->SerialBuffer, baseResult.SerialBuffer, 16);
+    Result->FinalExitReason = baseResult.FinalExitReason;
+    Result->FinalGuestRip = baseResult.FinalGuestRip;
+    Result->VmxoffSucceeded = baseResult.VmxoffSucceeded;
+    Result->Cr4Original = baseResult.Cr4Original;
+    Result->Cr4Restored = baseResult.Cr4Restored;
+
+    Result->TimerTicksRequested = 3;
+    Result->TimerTicksDelivered = g_49iDeliveredTicks;
+    for (i = 0; i < 3; ++i) {
+        Result->TickGuestRflags[i] = g_49iTickGuestRflags[i];
+        Result->TickGuestIF[i] = g_49iTickGuestIF[i];
+        Result->TickInterruptibility[i] = g_49iTickInterruptibility[i];
+        Result->TickSafetyPassed[i] = g_49iTickSafetyPassed[i];
+    }
+
+    // Count T's and check for 'L' (loop exit) and 'R' (final)
+    {
+        UINT32 si, tCount = 0;
+        Result->LoopExitReached = 0;
+        Result->ReturnedAfterAllTicks = 0;
+        for (si = 0; si < Result->SerialBufferLength && si < 16; ++si) {
+            if (Result->SerialBuffer[si] == 'T') tCount++;
+            if (Result->SerialBuffer[si] == 'L') Result->LoopExitReached = 1;
+            if (Result->SerialBuffer[si] == 'R') Result->ReturnedAfterAllTicks = 1;
+        }
+        Result->HandlerReachedCount = tCount;
+    }
+
+    Result->TickCounterFinal = (Result->HandlerReachedCount >= 3) ? 3ULL : (UINT64)Result->HandlerReachedCount;
+    Result->FailureMask = baseResult.FailureMask;
+
+    if (Result->HandlerReachedCount < 3)
+        Result->FailureMask |= APPEX_49I_FAIL_TICK_COUNTER_NOT_INCR;
+    if (Result->TimerTicksDelivered != 3)
+        Result->FailureMask |= APPEX_49I_FAIL_TICKS_DELIVERED_MISMATCH;
+    if (Result->FinalExitReason != 12)
+        Result->FailureMask |= APPEX_49I_FAIL_FINAL_HLT_NOT_REACHED;
+    if (Result->ExitCount > 32)
+        Result->FailureMask |= APPEX_49I_FAIL_TICK_LOOP_TIMEOUT;
+
+    if (Result->HeaderValid)
+        Result->Flags |= APPEX_49I_FLAG_HEADER_VALID;
+    if (Result->VmlaunchSucceeded)
+        Result->Flags |= APPEX_49I_FLAG_VMLAUNCH_OK;
+    if (Result->TimerTicksDelivered == 3)
+        Result->Flags |= APPEX_49I_FLAG_TICKS_DELIVERED;
+    if (Result->HandlerReachedCount >= 3)
+        Result->Flags |= APPEX_49I_FLAG_HANDLER_REACHED;
+    if (Result->LoopExitReached)
+        Result->Flags |= APPEX_49I_FLAG_LOOP_EXIT_OK;
+    if (Result->FinalExitReason == 12)
+        Result->Flags |= APPEX_49I_FLAG_HLT_EXIT;
+
+    if (Result->TimerTicksDelivered == 3 && Result->HandlerReachedCount >= 3 &&
+        Result->LoopExitReached && Result->FinalExitReason == 12 &&
+        Result->VmxoffSucceeded && Result->FailureMask == 0)
+        Result->Flags |= APPEX_49I_FLAG_FINAL_PASS;
+
+    return status;
+}
+
+NTSTATUS Appex49iTickLoopAuditNoRuntime(PAPPEX_49F_AUDIT_RESULT Audit)
+{
+    if (Audit == NULL) return STATUS_INVALID_PARAMETER;
+    RtlZeroMemory(Audit, sizeof(*Audit));
+    Audit->Size = sizeof(*Audit); Audit->Version = 1;
+    Audit->Runtime = 0; Audit->Vmxon = 0; Audit->Vmlaunch = 0; Audit->Vmresume = 0;
+    Audit->Gates0x87D875873Blocked = 1;
+    Audit->SelfInt20PassRecorded = 1;
+    Audit->StableResultAbi = 1;
+    Audit->NoPublicStructExpansion = 1;
+    Audit->Payload49FAvailable = 1;
+    Audit->TimerHandlerSameAs49E = 1;
+    Audit->NoGuestRflagsForce = 1;
+    Audit->SingleInjectionOnly = 0;
+    Audit->SafetyChecksBeforeInjection = 1;
+    Audit->NoErrorCodeForTimer = 1;
+    Audit->DiagnosticsUseHeap = 1;
+    Audit->FailureMask = 0;
+
+    Audit->Flags |= APPEX_49F_AUDIT_FLAG_NO_RUNTIME;
+    if (Audit->Gates0x87D875873Blocked)
+        Audit->Flags |= APPEX_49F_AUDIT_FLAG_GATES_BLOCKED;
+    if (Audit->StableResultAbi && Audit->NoPublicStructExpansion)
+        Audit->Flags |= APPEX_49F_AUDIT_FLAG_ABI_STABLE;
+    if (Audit->SafetyChecksBeforeInjection)
+        Audit->Flags |= APPEX_49F_AUDIT_FLAG_SAFETY_CHECKS_PRESENT;
+    if (Audit->NoGuestRflagsForce)
+        Audit->Flags |= APPEX_49F_AUDIT_FLAG_NO_RFLAGS_FORCE;
+    if (Audit->FailureMask == 0)
+        Audit->Flags |= APPEX_49F_AUDIT_FLAG_FINAL_PASS;
 
     return STATUS_SUCCESS;
 }

@@ -7106,6 +7106,38 @@ NTSTATUS AppexDeviceControl(PDEVICE_OBJECT DeviceObject, PIRP Irp)
             break;
         }
 
+        // Fase 4.9I: Tick Driven Guest Loop - audit no-runtime
+        case IOCTL_APPEX_49I_TICK_LOOP_AUDIT_NO_RUNTIME:
+        {
+            status = AppexGetBufferedOutput(Irp, irpSp, sizeof(APPEX_49F_AUDIT_RESULT), &outputBuffer);
+            if (!NT_SUCCESS(status)) break;
+            RtlZeroMemory(outputBuffer, sizeof(APPEX_49F_AUDIT_RESULT));
+            status = Appex49iTickLoopAuditNoRuntime((PAPPEX_49F_AUDIT_RESULT)outputBuffer);
+            bytesReturned = sizeof(APPEX_49F_AUDIT_RESULT);
+            break;
+        }
+
+        // Fase 4.9I: Tick Driven Guest Loop - runtime (single exec)
+        // Guest loops CPUID until tick_count>=3. Hypervisor injects INT20 each CPUID.
+        case IOCTL_APPEX_49I_TICK_LOOP_RUNTIME:
+        {
+            PUCHAR apxvCopy49i;
+            if (inputLength < sizeof(APPEX_GUEST_PAYLOAD_HEADER_V3) ||
+                outputLength < sizeof(APPEX_49I_TICK_LOOP_RESULT)) {
+                status = STATUS_BUFFER_TOO_SMALL; break;
+            }
+            outputBuffer = Irp->AssociatedIrp.SystemBuffer;
+            apxvCopy49i = (PUCHAR)ExAllocatePoolWithTag(NonPagedPool, inputLength, '49In');
+            if (apxvCopy49i == NULL) { status = STATUS_INSUFFICIENT_RESOURCES; break; }
+            RtlCopyMemory(apxvCopy49i, outputBuffer, inputLength);
+            RtlZeroMemory(outputBuffer, sizeof(APPEX_49I_TICK_LOOP_RESULT));
+            status = Appex49iTickLoopRuntime(apxvCopy49i, inputLength,
+                (PAPPEX_49I_TICK_LOOP_RESULT)outputBuffer);
+            bytesReturned = sizeof(APPEX_49I_TICK_LOOP_RESULT);
+            ExFreePoolWithTag(apxvCopy49i, '49In');
+            break;
+        }
+
         default:
             status = STATUS_INVALID_DEVICE_REQUEST;
             break;

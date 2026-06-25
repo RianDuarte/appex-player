@@ -219,6 +219,14 @@ NTSTATUS Appex49hPeriodicInt20Ticks(
 NTSTATUS Appex49hPeriodicInt20AuditNoRuntime(
     PAPPEX_49F_AUDIT_RESULT Audit);
 
+NTSTATUS Appex49iTickLoopRuntime(
+    PUCHAR Buffer,
+    ULONG BufferLength,
+    PAPPEX_49I_TICK_LOOP_RESULT Result);
+
+NTSTATUS Appex49iTickLoopAuditNoRuntime(
+    PAPPEX_49F_AUDIT_RESULT Audit);
+
 NTSTATUS Appex49cCaptureDiagnosticsFromBuildBase(
     PAPPEX_48C_OPEN_SOURCE_GUIDED_VMCS_RESULT Base,
     UINT64 IdtGpa,
