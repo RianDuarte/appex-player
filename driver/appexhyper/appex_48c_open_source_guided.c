@@ -652,6 +652,19 @@ volatile UINT64 g_50aFirstExitRip = 0;
 volatile UINT64 g_50aFirstCom1Byte = 0;
 volatile UINT64 g_50aFirstCom1Rip = 0;
 volatile UINT64 g_50aFirstCom1Set = 0;
+volatile UINT64 g_50bPhaseActive = 0;
+volatile UINT64 g_50bExceptionExitCount = 0;
+volatile UINT64 g_50bLastExceptionVector = 0;
+volatile UINT64 g_50bLastExceptionRip = 0;
+volatile UINT64 g_50bLastExceptionErrorCode = 0;
+volatile UINT64 g_50bLapicMmioMappedInGuestPt = 0;
+volatile UINT64 g_50bLastLapicEoiRip = 0;
+volatile UINT64 g_50bLastLapicEoiValue = 0;
+volatile UINT64 g_50bKernelLoaded = 0;
+volatile UINT64 g_50bKernelEntryReached = 0;
+volatile UINT64 g_50bKernelDoneReached = 0;
+volatile UINT64 g_50bIdtGateCheckDone = 0;
+volatile UINT64 g_50bEnableUnsafeRuntime = 0;  // Kill switch: 5.0B runtime blocked by default
 volatile UINT64 g_50aExitTraceIndex = 0;
 volatile UINT64 g_50aExitTraceReason[16] = {0};
 volatile UINT64 g_50aExitTraceRip[16] = {0};
@@ -8062,6 +8075,15 @@ NTSTATUS Appex48vSectionedPayloadLoader(
         }
 
         ((PULONG64)Appex48cAligned(pages.GuestPt))[7] = 0ULL;
+
+        // 5.0B: Map LAPIC MMIO range in guest page tables for EOI
+        if (g_50bPhaseActive) {
+            // PDPT[3] -> same PD page (covers 3GB-4GB)
+            ((PULONG64)Appex48cAligned(pages.GuestPdpt))[3] = GUEST_PD_GPA | 0x003;
+            // PD[503] = 2MB page for 0xFEE00000 (PS=1, Present, R/W, User)
+            ((PULONG64)Appex48cAligned(pages.GuestPd))[503] = 0xFEE00000ULL | 0x087;
+            g_50bLapicMmioMappedInGuestPt = 1;
+        }
 
         // EPT + exception bitmap setup (same as 0x862)
         {

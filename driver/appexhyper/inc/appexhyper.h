@@ -259,6 +259,9 @@ extern "C" {
 #define IOCTL_APPEX_50A_DIAG_READ                                 CTL_CODE(FILE_DEVICE_UNKNOWN, 0x8AE, METHOD_BUFFERED, FILE_ANY_ACCESS)
 // 5.0A no-injection trace mode
 #define IOCTL_APPEX_50A_NO_INJECTION_TRACE                        CTL_CODE(FILE_DEVICE_UNKNOWN, 0x8AF, METHOD_BUFFERED, FILE_ANY_ACCESS)
+// Fase 5.0B: Restore LAPIC EOI and Exception-Safe Kernel
+#define IOCTL_APPEX_50B_EOI_EXCEPTION_AUDIT_NO_RUNTIME            CTL_CODE(FILE_DEVICE_UNKNOWN, 0x8B0, METHOD_BUFFERED, FILE_ANY_ACCESS)
+#define IOCTL_APPEX_50B_EOI_EXCEPTION_RUNTIME                     CTL_CODE(FILE_DEVICE_UNKNOWN, 0x8B1, METHOD_BUFFERED, FILE_ANY_ACCESS)
 #define IOCTL_APPEX_FREE_GUEST_REGIONS    CTL_CODE(FILE_DEVICE_UNKNOWN, 0x826, METHOD_BUFFERED, FILE_ANY_ACCESS)
 #define IOCTL_APPEX_GET_GUEST_REGIONS     CTL_CODE(FILE_DEVICE_UNKNOWN, 0x827, METHOD_BUFFERED, FILE_ANY_ACCESS)
 
@@ -2960,7 +2963,7 @@ typedef APPEX_48Q_BASIC_PF_INJECTION_RESULT *PAPPEX_48Q_BASIC_PF_INJECTION_RESUL
 #define APPEX_48Q_FLAG_MAGIC_MATCH          0x00000040ULL
 #define APPEX_48Q_FLAG_FINAL_PASS           0x00000080ULL
 
-#define APPEX_48R_MAX_EXITS                 16
+#define APPEX_48R_MAX_EXITS                 32
 
 // Fase 4.8R: Minimal guest kernel harness result
 typedef struct _APPEX_48R_MINIMAL_GUEST_KERNEL_RESULT {
@@ -4572,6 +4575,74 @@ typedef struct _APPEX_50A_KERNEL_BOOT_RESULT {
     UINT64 ExitTracePath[16];
 } APPEX_50A_KERNEL_BOOT_RESULT;
 typedef APPEX_50A_KERNEL_BOOT_RESULT *PAPPEX_50A_KERNEL_BOOT_RESULT;
+
+// ---- 5.0B EOI Exception Audit Result ----
+#define APPEX_50B_EOI_EXCEPTION_MAGIC 0x4230355845505041ULL
+#define APPEX_50B_EOI_EXCEPTION_VERSION 1
+
+typedef struct _APPEX_50B_EOI_EXCEPTION_RESULT {
+    // 49F-compatible header
+    UINT32 Size; UINT32 Version;
+    UINT64 HeaderValid; UINT64 SectionTableValid;
+    UINT64 TextLoaded; UINT64 TimerHandlerLoaded;
+    UINT64 VmlaunchExecuted; UINT64 VmlaunchSucceeded;
+    UINT64 ExitCount; UINT64 VmresumeCount; UINT64 MaxVmresumeLimit;
+    UINT64 SerialBufferLength; UCHAR SerialBuffer[16];
+    UINT64 FinalExitReason; UINT64 FinalGuestRip;
+    UINT64 VmEntryIntrInfo; UINT64 VmInstructionErrorAfterLaunch;
+    UINT64 VmInstructionErrorAfterResume;
+    UINT64 FirstExitReason; UINT64 VmxoffSucceeded;
+    UINT64 Cr4Original; UINT64 Cr4Restored;
+    UINT64 FailureMask; UINT64 Flags;
+    UINT64 GuestRflagsAtCpuid; UINT64 GuestIF;
+    UINT64 GuestInterruptibilityAtCpuid; UINT64 GuestActivityStateAtCpuid;
+    UINT64 SafetyChecksPassed; UINT64 InjectionPrepared;
+    UINT64 TimerHandlerReached; UINT64 ReturnedAfterInterrupt;
+    UINT64 InjectSkipReason; UINT64 VmInstructionError;
+    // --- 50B-specific fields ---
+    UINT64 StructMagic;
+    UINT64 StructSize50B;
+    UINT64 StructVersion50B;
+    UINT64 KernelLoaded;
+    UINT64 KernelEntryReached;
+    UINT64 KernelDoneReached;
+    UINT64 GuestRipInitial;
+    UINT64 FirstCom1OutputByte;
+    UINT64 FirstCom1OutputRip;
+    UINT64 IdtVector20Present;
+    UINT64 IdtVector20Handler;
+    UINT64 IdtVector14Present;
+    UINT64 IdtVector14Handler;
+    UINT64 IdtVector13Present;
+    UINT64 IdtVector13Handler;
+    UINT64 IdtVector06Present;
+    UINT64 IdtVector06Handler;
+    UINT64 IdtVector08Present;
+    UINT64 IdtVector08Handler;
+    UINT64 LapicMmioMappedInGuestPt;
+    UINT64 LapicEoiWriteCount;
+    UINT64 GuestUsedLapicEoi;
+    UINT64 LastLapicEoiRip;
+    UINT64 LastLapicEoiValue;
+    UINT64 ExceptionExitCount;
+    UINT64 LastExceptionVector;
+    UINT64 LastExceptionRip;
+    UINT64 LastExceptionErrorCode;
+    UINT64 CountSet;
+    UINT64 CountDec;
+    UINT64 LapicTimerGeneratedCount;
+    UINT64 VirtualIrqInjectedCount;
+    UINT64 TickCounterFinal;
+    UINT64 HitM;
+    UINT64 CleanSerialLength;
+    UCHAR CleanSerial[128];
+    UINT64 CleanSerialHexLength;
+    UCHAR CleanSerialHex[128];
+    UINT64 FinalExitReasonBasic;
+    UINT64 VmlaunchSucceededFinal;
+    UINT64 VmxoffSucceededFinal;
+} APPEX_50B_EOI_EXCEPTION_RESULT;
+typedef APPEX_50B_EOI_EXCEPTION_RESULT *PAPPEX_50B_EOI_EXCEPTION_RESULT;
 
 typedef struct _APPEX_GUEST_PAYLOAD_HEADER {
     UINT32 Magic;

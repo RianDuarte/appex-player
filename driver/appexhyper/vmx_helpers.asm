@@ -1,3 +1,5 @@
+APPEX_48R_MAX_EXITS EQU 32
+
 EXTERN g_VmlaunchResultPtr:QWORD
 EXTERN g_VmlaunchOrigRsp:QWORD
 EXTERN g_VmlaunchContRip:QWORD
@@ -570,6 +572,14 @@ EXTERN g_50aExitTraceRip:QWORD
 EXTERN g_50aExitTracePort:QWORD
 EXTERN g_50aExitTraceValue8:QWORD
 EXTERN g_50aExitTracePath:QWORD
+; 5.0B - EOI Exception
+EXTERN g_50bPhaseActive:QWORD
+EXTERN g_50bExceptionExitCount:QWORD
+EXTERN g_50bLastExceptionVector:QWORD
+EXTERN g_50bLastExceptionRip:QWORD
+EXTERN g_50bLastExceptionErrorCode:QWORD
+EXTERN g_50bLastLapicEoiRip:QWORD
+EXTERN g_50bLastLapicEoiValue:QWORD
 EXTERN g_49xCpuidLeaf1Count:QWORD
 EXTERN g_49xIa32ApicBaseMsr:QWORD
 EXTERN g_49xApicBaseRdmsrCount:QWORD
@@ -4233,7 +4243,7 @@ Appex48rNoPriorResume:
     inc rax
     mov QWORD PTR [g_48rExitCount], rax
     mov QWORD PTR [g_AppexRuntimeFlightRecorder + 120], rax
-    cmp rax, 64
+    cmp rax, APPEX_48R_MAX_EXITS
     ja Appex48rCleanup
     dec rax
     shl rax, 3
@@ -4373,6 +4383,7 @@ io_trace_full:
     lea r13, QWORD PTR [g_48rSerialByte]
     mov rcx, QWORD PTR [g_49qLastIoGuestRax]
     and rcx, 0FFh
+    mov r9, rcx                         ; preserve byte for clean serial (5.0B-FIX2)
     ; Original QWORD store
     mov rax, QWORD PTR [g_48rSerialBufferLength]
     cmp rax, 16
@@ -4394,7 +4405,7 @@ serial_not_first:
     mov rax, QWORD PTR [g_49qCleanSerialLen]
     cmp rax, 32
     jae serial_clean_full
-    mov QWORD PTR [r13 + rax * 8], rcx
+    mov QWORD PTR [r13 + rax * 8], r9   ; use preserved byte (5.0B-FIX2)
     inc QWORD PTR [g_49qCleanSerialLen]
 serial_clean_full:
     mov QWORD PTR [g_AppexRuntimeFlightRecorder + 216], 19
@@ -4837,6 +4848,20 @@ Appex48rHandleException:
     mov rcx, 04406h
     vmread rax, rcx
     mov QWORD PTR [g_48rVmExitIntrErrorCode], rax
+
+    ; 5.0B: Track exception info for all exceptions
+    cmp QWORD PTR [g_50bPhaseActive], 0
+    je exception_50b_skip
+    inc QWORD PTR [g_50bExceptionExitCount]
+    mov rax, QWORD PTR [g_48rVmExitIntrInfo]
+    and rax, 0FFh
+    mov QWORD PTR [g_50bLastExceptionVector], rax
+    lea r13, QWORD PTR [g_48rGuestRip]
+    mov rax, QWORD PTR [r13 + r12]
+    mov QWORD PTR [g_50bLastExceptionRip], rax
+    mov rax, QWORD PTR [g_48rVmExitIntrErrorCode]
+    mov QWORD PTR [g_50bLastExceptionErrorCode], rax
+exception_50b_skip:
 
     mov rax, QWORD PTR [g_48rVmExitIntrInfo]
     bt rax, 31
@@ -5302,6 +5327,14 @@ lapic_wr_eoi:
     inc QWORD PTR [g_49uLapicEoiWriteCount]
     mov QWORD PTR [g_49uLapicLastEoiValue], rdx
     mov QWORD PTR [g_49uGuestUsedLapicEoi], 1
+    ; 5.0B: Track EOI RIP and value
+    cmp QWORD PTR [g_50bPhaseActive], 0
+    je eoi_50b_skip
+    lea r13, QWORD PTR [g_48rGuestRip]
+    mov rax, QWORD PTR [r13 + r12]
+    mov QWORD PTR [g_50bLastLapicEoiRip], rax
+    mov QWORD PTR [g_50bLastLapicEoiValue], rdx
+eoi_50b_skip:
     jmp lapic_wr_done
 lapic_wr_ccr:
     cmp rcx, 390h        ; Current Count
