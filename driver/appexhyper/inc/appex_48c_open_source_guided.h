@@ -179,6 +179,14 @@ NTSTATUS Appex49cFix4EarlyReturnAuditNoRuntime(
 NTSTATUS Appex49cFix5ResultAbiAuditNoRuntime(
     PAPPEX_49C_FIX5_AUDIT_RESULT Audit);
 
+NTSTATUS Appex49dTimerSingleInject(
+    PUCHAR Buffer,
+    ULONG BufferLength,
+    PAPPEX_49A_TIMER_INTERRUPT_RESULT Result);
+
+NTSTATUS Appex49dTimerSingleInjectAuditNoRuntime(
+    PAPPEX_49D_AUDIT_RESULT Audit);
+
 NTSTATUS Appex49cCaptureDiagnosticsFromBuildBase(
     PAPPEX_48C_OPEN_SOURCE_GUIDED_VMCS_RESULT Base,
     UINT64 IdtGpa,

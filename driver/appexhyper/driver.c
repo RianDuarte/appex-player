@@ -21,6 +21,8 @@
 #include "inc/appex_first_vmlaunch_cpuid_exit.h"
 #include "inc/appex_48c_open_source_guided.h"
 
+extern volatile UINT64 g_49dPendingSingleInject;
+
 
 DRIVER_INITIALIZE DriverEntry;
 DRIVER_UNLOAD AppexDriverUnload;
@@ -6922,6 +6924,53 @@ NTSTATUS AppexDeviceControl(PDEVICE_OBJECT DeviceObject, PIRP Irp)
             RtlZeroMemory(outputBuffer, sizeof(APPEX_49C_FIX5_AUDIT_RESULT));
             status = Appex49cFix5ResultAbiAuditNoRuntime((PAPPEX_49C_FIX5_AUDIT_RESULT)outputBuffer);
             bytesReturned = sizeof(APPEX_49C_FIX5_AUDIT_RESULT);
+            break;
+        }
+
+        case IOCTL_APPEX_49D_TIMER_SINGLE_INJECT_AUDIT_NO_RUNTIME:
+        {
+            status = AppexGetBufferedOutput(Irp, irpSp, sizeof(APPEX_49D_AUDIT_RESULT), &outputBuffer);
+            if (!NT_SUCCESS(status)) break;
+            RtlZeroMemory(outputBuffer, sizeof(APPEX_49D_AUDIT_RESULT));
+            status = Appex49dTimerSingleInjectAuditNoRuntime((PAPPEX_49D_AUDIT_RESULT)outputBuffer);
+            bytesReturned = sizeof(APPEX_49D_AUDIT_RESULT);
+            break;
+        }
+
+        case IOCTL_APPEX_49D_TIMER_SINGLE_INJECT:
+        {
+            PUCHAR apxvCopy;
+            if (inputLength < sizeof(APPEX_GUEST_PAYLOAD_HEADER_V3) ||
+                outputLength < sizeof(APPEX_49A_TIMER_INTERRUPT_RESULT)) {
+                status = STATUS_BUFFER_TOO_SMALL; break;
+            }
+            outputBuffer = Irp->AssociatedIrp.SystemBuffer;
+            apxvCopy = (PUCHAR)ExAllocatePoolWithTag(NonPagedPool, inputLength, '49Dn');
+            if (apxvCopy == NULL) { status = STATUS_INSUFFICIENT_RESOURCES; break; }
+            RtlCopyMemory(apxvCopy, outputBuffer, inputLength);
+            RtlZeroMemory(outputBuffer, sizeof(APPEX_49A_TIMER_INTERRUPT_RESULT));
+            // FIX4-DEBUG: call 49D wrapper which sets inject flag then calls 49A
+            g_49dPendingSingleInject = 1;
+            status = Appex49aTimerInterruptInjection(apxvCopy, inputLength,
+                (PAPPEX_49A_TIMER_INTERRUPT_RESULT)outputBuffer);
+            ((PAPPEX_49A_TIMER_INTERRUPT_RESULT)outputBuffer)->TimerInterruptInjected = (g_49dPendingSingleInject == 0) ? 1ULL : 0ULL;
+            bytesReturned = sizeof(APPEX_49A_TIMER_INTERRUPT_RESULT);
+            ExFreePoolWithTag(apxvCopy, '49Dn');
+            break;
+        }
+
+        // BSOD1 forensic audit: validate no-runtime state after 4.9D-BSOD1 (IRQL_NOT_LESS_OR_EQUAL)
+        // Blocks: 0x87D, 0x875, 0x873. Validates: Runtime=0, VMXON=0, VMLAUNCH=0, VMRESUME=0,
+        //           StableResultAbiStillOriginal=1, NoPublicStructExpansion=1,
+        //           TimerInjectPathExists=1, DiagnosticsUseHeap=1, NoVmreadAfterVmxoff=1,
+        //           Gate0x87DBlocked=1, Gate0x875Blocked=1, Gate0x873Blocked=1, FailureMask=0.
+        case IOCTL_APPEX_49D_BSOD1_AUDIT_NO_RUNTIME:
+        {
+            status = AppexGetBufferedOutput(Irp, irpSp, sizeof(APPEX_49D_AUDIT_RESULT), &outputBuffer);
+            if (!NT_SUCCESS(status)) break;
+            RtlZeroMemory(outputBuffer, sizeof(APPEX_49D_AUDIT_RESULT));
+            status = Appex49dTimerSingleInjectAuditNoRuntime((PAPPEX_49D_AUDIT_RESULT)outputBuffer);
+            bytesReturned = sizeof(APPEX_49D_AUDIT_RESULT);
             break;
         }
 

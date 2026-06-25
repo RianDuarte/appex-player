@@ -430,6 +430,7 @@ EXTERN g_48rFinalVmclearStatus:QWORD
 EXTERN g_48rVmxoffStatus:QWORD
 EXTERN g_48rVmcsPa:QWORD
 EXTERN g_49bPendingTimerInject:QWORD
+EXTERN g_49dPendingSingleInject:QWORD
 EXTERN g_AppexRuntimeFlightRecorder:QWORD
 
 .CODE
@@ -4187,6 +4188,16 @@ Appex48rCpuidOutputs:
     mov QWORD PTR [g_48fGuestContext + 010h], 058485850h
     mov QWORD PTR [g_48fGuestContext + 008h], 020202020h
     mov QWORD PTR [g_AppexRuntimeFlightRecorder + 216], 13
+    ; Fase 4.9D: Inject timer interrupt after CPUID (single injection)
+    cmp QWORD PTR [g_49dPendingSingleInject], 0
+    je check_49b
+    mov QWORD PTR [g_49dPendingSingleInject], 0
+    mov QWORD PTR [g_AppexRuntimeFlightRecorder + 216], 49
+    mov rcx, 04016h
+    mov rax, 080000020h
+    vmwrite rcx, rax
+    jmp Appex48rAdvanceRipAndResume
+check_49b:
     ; Fase 4.9B: Inject timer interrupt after CPUID
     cmp QWORD PTR [g_49bPendingTimerInject], 0
     je Appex48rAdvanceRipAndResume

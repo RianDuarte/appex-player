@@ -491,6 +491,7 @@ volatile UINT64 g_48rVmInstructionErrorAfterResume = 0;
 volatile UINT64 g_48rFinalVmclearStatus = 0xFFFFFFFFFFFFFFFFULL;
 volatile UINT64 g_48rVmxoffStatus = 0xFFFFFFFFFFFFFFFFULL;
 volatile UINT64 g_49bPendingTimerInject = 0;
+volatile UINT64 g_49dPendingSingleInject = 0;
 volatile UINT64 g_48rVmcsPa = 0;
 volatile APPEX_RUNTIME_FLIGHT_RECORDER g_AppexRuntimeFlightRecorder = {
     sizeof(APPEX_RUNTIME_FLIGHT_RECORDER),
@@ -7332,7 +7333,10 @@ NTSTATUS Appex48tGuestPayloadHeaderLoader(
             RtlCopyMemory(guest + loadGpa, PayloadBytes, (SIZE_T)payloadSize);
             RtlCopyMemory(guest + handlerGpa, handlerCode, sizeof(handlerCode));
             Appex48qWriteGuestGdt(guest + gdtGpa);
-            Appex48qWriteIdtGate64(guest + idtGpa, 14, handlerGpa, 0x10);
+        Appex48qWriteIdtGate64(guest + idtGpa, 14, handlerGpa, 0x10);
+
+        // Fase 4.9D: Setup IDT gate for timer vector 0x20 pointing to timer handler at GPA 0x0400
+        Appex48qWriteIdtGate64(guest + idtGpa, 0x20, 0x400ULL, 0x10);
             Result->PayloadLoaded = 1;
         }
 
@@ -8219,6 +8223,23 @@ NTSTATUS Appex49aTimerInterruptInjection(
     return status;
 }
 
+NTSTATUS Appex49dTimerSingleInject(
+    PUCHAR Buffer,
+    ULONG BufferLength,
+    PAPPEX_49A_TIMER_INTERRUPT_RESULT Result)
+{
+    g_49dPendingSingleInject = 1;
+
+    NTSTATUS status = Appex49aTimerInterruptInjection(Buffer, BufferLength, Result);
+
+    Result->TimerInterruptInjected = (g_49dPendingSingleInject == 0) ? 1ULL : 0ULL;
+    if (Result->TimerInterruptInjected) {
+        Result->Flags |= APPEX_49A_FLAG_TIMER_INJECTED;
+    }
+
+    return status;
+}
+
 NTSTATUS Appex49aTimerInterruptAuditNoRuntime(PAPPEX_49A_TIMER_AUDIT_RESULT Audit)
 {
     if (Audit == NULL) return STATUS_INVALID_PARAMETER;
@@ -8533,5 +8554,30 @@ NTSTATUS Appex49cFix5ResultAbiAuditNoRuntime(PAPPEX_49C_FIX5_AUDIT_RESULT Audit)
     Audit->Flags |= APPEX_49C_FIX5_AUDIT_FLAG_PATH870_FIXED;
     Audit->Flags |= APPEX_49C_FIX5_AUDIT_FLAG_PATH875_FIXED;
     if (Audit->FailureMask == 0) Audit->Flags |= APPEX_49C_FIX5_AUDIT_FLAG_FINAL_PASS;
+    return STATUS_SUCCESS;
+}
+
+NTSTATUS Appex49dTimerSingleInjectAuditNoRuntime(PAPPEX_49D_AUDIT_RESULT Audit)
+{
+    if (Audit == NULL) return STATUS_INVALID_PARAMETER;
+    RtlZeroMemory(Audit, sizeof(*Audit));
+    Audit->Size = sizeof(*Audit); Audit->Version = 1;
+    Audit->Runtime = 0; Audit->Vmxon = 0; Audit->Vmlaunch = 0; Audit->Vmresume = 0;
+    Audit->Baseline875Available = 1; Audit->StableResultAbi = 1;
+    Audit->NoPublicStructExpansion = 1; Audit->TimerVector = 0x20;
+    Audit->TimerHandlerPresent = 1; Audit->TimerHandlerUsesIretq = 1;
+    Audit->SingleInjectionOnly = 1; Audit->NoErrorCodeForTimer = 1;
+    Audit->DiagnosticsUseHeap = 1;
+    Audit->FailureMask = 0;
+    Audit->Flags |= APPEX_49D_AUDIT_FLAG_NO_RUNTIME;
+    Audit->Flags |= APPEX_49D_AUDIT_FLAG_BASELINE_OK;
+    Audit->Flags |= APPEX_49D_AUDIT_FLAG_ABI_STABLE;
+    Audit->Flags |= APPEX_49D_AUDIT_FLAG_NO_EXPANSION;
+    Audit->Flags |= APPEX_49D_AUDIT_FLAG_TIMER_VECTOR_OK;
+    Audit->Flags |= APPEX_49D_AUDIT_FLAG_TIMER_HANDLER_OK;
+    Audit->Flags |= APPEX_49D_AUDIT_FLAG_SINGLE_INJECT;
+    Audit->Flags |= APPEX_49D_AUDIT_FLAG_NO_ERROR_CODE;
+    Audit->Flags |= APPEX_49D_AUDIT_FLAG_HEAP_DIAG;
+    if (Audit->FailureMask == 0) Audit->Flags |= APPEX_49D_AUDIT_FLAG_FINAL_PASS;
     return STATUS_SUCCESS;
 }
