@@ -507,6 +507,13 @@ EXTERN g_49qIoTraceRax:QWORD
 EXTERN g_49qCleanSerial:QWORD
 EXTERN g_49qCleanSerialLen:QWORD
 EXTERN g_49rIrq0MaskedDropCount:QWORD
+EXTERN g_49sIoApicEnabled:QWORD
+EXTERN g_49sIoApicRedirVector:QWORD
+EXTERN g_49sIoApicRedirMasked:QWORD
+EXTERN g_49sIoApicPin0RaisedCount:QWORD
+EXTERN g_49sIoApicPin0PendingCount:QWORD
+EXTERN g_49sIoApicPin0DeliveredCount:QWORD
+EXTERN g_49sIoApicPin0MaskedDropCount:QWORD
 EXTERN g_49qDebugRdmsrRax:QWORD
 EXTERN g_AppexRuntimeFlightRecorder:QWORD
 
@@ -4822,9 +4829,34 @@ check_49n:
     dec QWORD PTR [g_49nVpitCh0CurrentCount]
     inc QWORD PTR [g_49nVpitCh0TicksGenerated]
     inc QWORD PTR [g_49nVpitIrq0RaisedCount]
-    ; Route to vPIC instead of vLAPIC (4.9P)
+    ; Route to vIOAPIC pin0 (4.9S modern path)
+    inc QWORD PTR [g_49sIoApicPin0RaisedCount]
+    inc QWORD PTR [g_49sIoApicPin0PendingCount]
+    ; Also route to vPIC (legacy path)
     inc QWORD PTR [g_49pVpicIrq0RaisedCount]
     inc QWORD PTR [g_49pVpicIrq0PendingCount]
+    ; Fall through to check_49s
+
+check_49s:
+    ; Fase 4.9S: vIOAPIC IRQ0 Redirection
+    cmp QWORD PTR [g_49sIoApicEnabled], 0
+    je check_49p
+    cmp QWORD PTR [g_49sIoApicPin0PendingCount], 0
+    je check_49p
+
+    ; Mask check
+    cmp QWORD PTR [g_49sIoApicRedirMasked], 0
+    jne ioapic_drop
+    ; Unmasked: route to vLAPIC
+    dec QWORD PTR [g_49sIoApicPin0PendingCount]
+    inc QWORD PTR [g_49sIoApicPin0DeliveredCount]
+    mov rax, QWORD PTR [g_49sIoApicRedirVector]
+    mov QWORD PTR [g_49mVlapicTimerVector], rax
+    inc QWORD PTR [g_49mVlapicCurrentCount]
+    jmp check_49m
+ioapic_drop:
+    dec QWORD PTR [g_49sIoApicPin0PendingCount]
+    inc QWORD PTR [g_49sIoApicPin0MaskedDropCount]
     ; Fall through to check_49p
 
 check_49p:
