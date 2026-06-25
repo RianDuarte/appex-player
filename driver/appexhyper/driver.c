@@ -395,6 +395,14 @@ static NTSTATUS Appex49bTimerInterruptInjectionWrapper(
 static NTSTATUS Appex49bTimerInterruptAuditNoRuntimeWrapper(
     APPEX_DEVICE_EXTENSION* DevExt,
     PAPPEX_49B_TIMER_AUDIT_RESULT Audit);
+static NTSTATUS Appex49cIntrInjectionDiagMatrixWrapper(
+    APPEX_DEVICE_EXTENSION* DevExt,
+    PUCHAR Buffer,
+    ULONG BufferLength,
+    PAPPEX_49C_INTR_DIAG_RESULT Result);
+static NTSTATUS Appex49cIntrInjectionDiagAuditWrapper(
+    APPEX_DEVICE_EXTENSION* DevExt,
+    PAPPEX_49C_INTR_DIAG_AUDIT_RESULT Audit);
 static VOID     AppexSyncVcpuCoreFromLegacy(APPEX_DEVICE_EXTENSION* DevExt);
 
 NTSTATUS DriverEntry(PDRIVER_OBJECT DriverObject, PUNICODE_STRING RegistryPath)
@@ -2073,6 +2081,26 @@ static NTSTATUS Appex49bTimerInterruptAuditNoRuntimeWrapper(
     UNREFERENCED_PARAMETER(DevExt);
     if (!Audit) return STATUS_INVALID_PARAMETER;
     return Appex49bTimerInterruptAuditNoRuntime(Audit);
+}
+
+static NTSTATUS Appex49cIntrInjectionDiagMatrixWrapper(
+    APPEX_DEVICE_EXTENSION* DevExt,
+    PUCHAR Buffer,
+    ULONG BufferLength,
+    PAPPEX_49C_INTR_DIAG_RESULT Result)
+{
+    UNREFERENCED_PARAMETER(DevExt);
+    if (!Buffer || !Result) return STATUS_INVALID_PARAMETER;
+    return Appex49cIntrInjectionDiagMatrix(Buffer, BufferLength, Result);
+}
+
+static NTSTATUS Appex49cIntrInjectionDiagAuditWrapper(
+    APPEX_DEVICE_EXTENSION* DevExt,
+    PAPPEX_49C_INTR_DIAG_AUDIT_RESULT Audit)
+{
+    UNREFERENCED_PARAMETER(DevExt);
+    if (!Audit) return STATUS_INVALID_PARAMETER;
+    return Appex49cIntrInjectionDiagAudit(Audit);
 }
 
 static NTSTATUS AppexAllocHostStack(APPEX_DEVICE_EXTENSION* DevExt,
@@ -6801,6 +6829,45 @@ NTSTATUS AppexDeviceControl(PDEVICE_OBJECT DeviceObject, PIRP Irp)
             RtlZeroMemory(outputBuffer, sizeof(APPEX_49B_TIMER_AUDIT_RESULT));
             status = Appex49bTimerInterruptAuditNoRuntime((PAPPEX_49B_TIMER_AUDIT_RESULT)outputBuffer);
             bytesReturned = sizeof(APPEX_49B_TIMER_AUDIT_RESULT);
+            break;
+        }
+
+        case IOCTL_APPEX_49C_INTR_INJECTION_DIAG_MATRIX:
+        {
+            PUCHAR apxvCopy;
+            if (inputLength < sizeof(APPEX_GUEST_PAYLOAD_HEADER_V3) ||
+                outputLength < sizeof(APPEX_49C_INTR_DIAG_RESULT)) {
+                status = STATUS_BUFFER_TOO_SMALL; break;
+            }
+            outputBuffer = Irp->AssociatedIrp.SystemBuffer;
+            apxvCopy = (PUCHAR)ExAllocatePoolWithTag(NonPagedPool, inputLength, '49Cn');
+            if (apxvCopy == NULL) { status = STATUS_INSUFFICIENT_RESOURCES; break; }
+            RtlCopyMemory(apxvCopy, outputBuffer, inputLength);
+            RtlZeroMemory(outputBuffer, sizeof(APPEX_49C_INTR_DIAG_RESULT));
+            status = Appex49cIntrInjectionDiagMatrix(apxvCopy, inputLength,
+                (PAPPEX_49C_INTR_DIAG_RESULT)outputBuffer);
+            bytesReturned = sizeof(APPEX_49C_INTR_DIAG_RESULT);
+            ExFreePoolWithTag(apxvCopy, '49Cn');
+            break;
+        }
+
+        case IOCTL_APPEX_49C_INTR_INJECTION_DIAG_AUDIT:
+        {
+            status = AppexGetBufferedOutput(Irp, irpSp, sizeof(APPEX_49C_INTR_DIAG_AUDIT_RESULT), &outputBuffer);
+            if (!NT_SUCCESS(status)) break;
+            RtlZeroMemory(outputBuffer, sizeof(APPEX_49C_INTR_DIAG_AUDIT_RESULT));
+            status = Appex49cIntrInjectionDiagAudit((PAPPEX_49C_INTR_DIAG_AUDIT_RESULT)outputBuffer);
+            bytesReturned = sizeof(APPEX_49C_INTR_DIAG_AUDIT_RESULT);
+            break;
+        }
+
+        case IOCTL_APPEX_49C_BSOD1_AUDIT_NO_RUNTIME:
+        {
+            status = AppexGetBufferedOutput(Irp, irpSp, sizeof(APPEX_49C_BSOD1_AUDIT_RESULT), &outputBuffer);
+            if (!NT_SUCCESS(status)) break;
+            RtlZeroMemory(outputBuffer, sizeof(APPEX_49C_BSOD1_AUDIT_RESULT));
+            status = Appex49cBsod1AuditNoRuntime((PAPPEX_49C_BSOD1_AUDIT_RESULT)outputBuffer);
+            bytesReturned = sizeof(APPEX_49C_BSOD1_AUDIT_RESULT);
             break;
         }
 

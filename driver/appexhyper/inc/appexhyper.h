@@ -164,6 +164,11 @@ extern "C" {
 // Fase 4.9B: VM-entry timer interrupt injection
 #define IOCTL_APPEX_49B_TIMER_INTERRUPT_INJECTION          CTL_CODE(FILE_DEVICE_UNKNOWN, 0x873, METHOD_BUFFERED, FILE_ANY_ACCESS)
 #define IOCTL_APPEX_49B_TIMER_INTR_AUDIT_NO_RUNTIME        CTL_CODE(FILE_DEVICE_UNKNOWN, 0x872, METHOD_BUFFERED, FILE_ANY_ACCESS)
+// Fase 4.9C: VM-entry interrupt injection diagnostics matrix
+#define IOCTL_APPEX_49C_INTR_INJECTION_DIAG_AUDIT           CTL_CODE(FILE_DEVICE_UNKNOWN, 0x874, METHOD_BUFFERED, FILE_ANY_ACCESS)
+#define IOCTL_APPEX_49C_INTR_INJECTION_DIAG_MATRIX          CTL_CODE(FILE_DEVICE_UNKNOWN, 0x875, METHOD_BUFFERED, FILE_ANY_ACCESS)
+// Fase 4.9C-BSOD1: crash forensics no-runtime audit (VMREAD after VMXOFF)
+#define IOCTL_APPEX_49C_BSOD1_AUDIT_NO_RUNTIME              CTL_CODE(FILE_DEVICE_UNKNOWN, 0x876, METHOD_BUFFERED, FILE_ANY_ACCESS)
 #define IOCTL_APPEX_FREE_GUEST_REGIONS    CTL_CODE(FILE_DEVICE_UNKNOWN, 0x826, METHOD_BUFFERED, FILE_ANY_ACCESS)
 #define IOCTL_APPEX_GET_GUEST_REGIONS     CTL_CODE(FILE_DEVICE_UNKNOWN, 0x827, METHOD_BUFFERED, FILE_ANY_ACCESS)
 
@@ -3727,6 +3732,69 @@ typedef APPEX_49B_TIMER_AUDIT_RESULT *PAPPEX_49B_TIMER_AUDIT_RESULT;
 #define APPEX_49B_AUDIT_FLAG_STUB_OK       0x00000002ULL
 #define APPEX_49B_AUDIT_FLAG_HANDLER_OK    0x00000004ULL
 #define APPEX_49B_AUDIT_FLAG_FINAL_PASS    0x00000008ULL
+
+// Fase 4.9C: interrupt injection diagnostics
+typedef struct _APPEX_49C_INTR_DIAG_RESULT {
+    UINT32 Size; UINT32 Version; UINT64 TargetCpu;
+    UINT64 HeaderValid; UINT64 SectionTableValid; UINT64 SectionCount;
+    UINT64 TextLoaded; UINT64 HandlerLoaded;
+    // Guest state before injection
+    UINT64 GuestRflagsBefore; UINT64 GuestInterruptibilityState;
+    UINT64 GuestActivityState; UINT64 VmEntryControls;
+    UINT64 VmExitControls; UINT64 PinBasedControls;
+    UINT64 PrimaryProcControls; UINT64 SecondaryProcControls;
+    UINT64 IdtBase; UINT64 IdtLimit; UINT64 GdtBase; UINT64 GdtLimit;
+    UINT64 TimerGateRaw; UINT64 TimerGateRawHi;
+    UINT64 TimerGateSelector; UINT64 TimerGateType; UINT64 TimerGatePresent;
+    UINT64 CsSelector; UINT64 CsAccessRights;
+    // After guest run (no injection)
+    UINT64 VmlaunchExecuted; UINT64 VmlaunchSucceeded;
+    UINT64 ExitCount; UINT64 VmresumeCount;
+    UINT64 SerialBufferLength; UCHAR SerialBuffer[16];
+    UINT64 FinalExitReason; UINT64 FinalGuestRip;
+    UINT64 VmxoffSucceeded; UINT64 Cr4Original; UINT64 Cr4Restored;
+    UINT64 VmInstructionErrorAfterResume;
+    UINT64 FailureMask; UINT64 Flags;
+} APPEX_49C_INTR_DIAG_RESULT;
+typedef APPEX_49C_INTR_DIAG_RESULT *PAPPEX_49C_INTR_DIAG_RESULT;
+
+#define APPEX_49C_DIAG_FAIL_MAGIC       0x00000001ULL
+#define APPEX_49C_DIAG_FAIL_VERSION     0x00000002ULL
+#define APPEX_49C_DIAG_FAIL_SECTION     0x00000004ULL
+#define APPEX_49C_DIAG_FAIL_VMLAUNCH    0x00000008ULL
+
+#define APPEX_49C_DIAG_FLAG_VALID       0x00000001ULL
+#define APPEX_49C_DIAG_FLAG_GUEST_RAN   0x00000002ULL
+
+typedef struct _APPEX_49C_INTR_DIAG_AUDIT_RESULT {
+    UINT32 Size; UINT32 Version;
+    UINT64 Runtime; UINT64 Vmxon; UINT64 Vmlaunch; UINT64 Vmresume;
+    UINT64 DiagMatrixAvailable; UINT64 CapturesAllFields;
+    UINT64 CasesDefined; UINT64 AutopilotEnabled; UINT64 FlightRecorderEnabled;
+    UINT64 FailureMask; UINT64 Flags;
+} APPEX_49C_INTR_DIAG_AUDIT_RESULT;
+typedef APPEX_49C_INTR_DIAG_AUDIT_RESULT *PAPPEX_49C_INTR_DIAG_AUDIT_RESULT;
+
+#define APPEX_49C_AUDIT_FLAG_NO_RUNTIME  0x00000001ULL
+#define APPEX_49C_AUDIT_FLAG_FINAL_PASS  0x00000002ULL
+
+typedef struct _APPEX_49C_BSOD1_AUDIT_RESULT {
+    UINT32 Size; UINT32 Version;
+    UINT64 Runtime; UINT64 Vmxon; UINT64 Vmlaunch; UINT64 Vmresume;
+    UINT64 OutputStructSizeExpected; UINT64 OutputStructSizeUser;
+    UINT64 MatrixCaseCount; UINT64 MatrixCaseMax;
+    UINT64 CaseArrayBoundsOk; UINT64 ResultBufferBoundsOk;
+    UINT64 FlightRecorderBoundsOk; UINT64 NoUserPointerDereference;
+    UINT64 Gate0x875Blocked; UINT64 Gate0x873Blocked;
+    UINT64 FailureMask; UINT64 Flags;
+} APPEX_49C_BSOD1_AUDIT_RESULT;
+typedef APPEX_49C_BSOD1_AUDIT_RESULT *PAPPEX_49C_BSOD1_AUDIT_RESULT;
+
+#define APPEX_49C_BSOD1_AUDIT_FLAG_NO_RUNTIME      0x00000001ULL
+#define APPEX_49C_BSOD1_AUDIT_FLAG_GATES_BLOCKED   0x00000002ULL
+#define APPEX_49C_BSOD1_AUDIT_FLAG_NO_USER_PTR     0x00000004ULL
+#define APPEX_49C_BSOD1_AUDIT_FLAG_BOUNDS_OK       0x00000008ULL
+#define APPEX_49C_BSOD1_AUDIT_FLAG_FINAL_PASS      0x00000010ULL
 
 typedef struct _APPEX_GUEST_PAYLOAD_HEADER {
     UINT32 Magic;

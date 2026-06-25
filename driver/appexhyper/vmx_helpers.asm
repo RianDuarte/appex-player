@@ -4158,12 +4158,12 @@ Appex48rHandleIo:
     jne Appex48rCleanup
 
     ; Store serial byte BEFORE any injection check
-    mov rax, QWORD PTR [g_48rSerialBufferLength]
-    cmp rax, 16
-    jae Appex48rTimerInjectCheck
+    lea r13, QWORD PTR [g_48rSerialByte]
     mov rcx, QWORD PTR [g_48fGuestContext + 000h]
     and rcx, 0FFh
-    lea r13, QWORD PTR [g_48rSerialByte]
+    mov rax, QWORD PTR [g_48rSerialBufferLength]
+    cmp rax, 16
+    jae Appex48rAdvanceRipAndResume
     mov QWORD PTR [r13 + rax * 8], rcx
     inc rax
     mov QWORD PTR [g_48rSerialBufferLength], rax

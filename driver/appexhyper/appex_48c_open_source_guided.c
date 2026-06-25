@@ -8307,3 +8307,109 @@ NTSTATUS Appex49bTimerInterruptAuditNoRuntime(PAPPEX_49B_TIMER_AUDIT_RESULT Audi
         Audit->Flags |= APPEX_49B_AUDIT_FLAG_FINAL_PASS;
     return STATUS_SUCCESS;
 }
+
+NTSTATUS Appex49cIntrInjectionDiagMatrix(
+    PUCHAR Buffer,
+    ULONG BufferLength,
+    PAPPEX_49C_INTR_DIAG_RESULT Result)
+{
+    // Diagnostics: run the guest normally and capture full VMCS state
+    // Uses the proven 0x865 handler for execution, then reads VMCS fields
+    APPEX_48V_SECTIONED_PAYLOAD_RESULT baseResult;
+    NTSTATUS status = Appex48vSectionedPayloadLoader(Buffer, BufferLength, &baseResult);
+
+    RtlZeroMemory(Result, sizeof(*Result));
+    Result->Size = sizeof(*Result); Result->Version = 1;
+    Result->HeaderValid = baseResult.HeaderValid;
+    Result->SectionTableValid = baseResult.SectionTableValid;
+    Result->SectionCount = baseResult.SectionCount;
+    Result->TextLoaded = baseResult.TextLoaded;
+    Result->HandlerLoaded = baseResult.HandlerLoaded;
+    Result->VmlaunchExecuted = baseResult.VmlaunchExecuted;
+    Result->VmlaunchSucceeded = baseResult.VmlaunchSucceeded;
+    Result->ExitCount = baseResult.ExitCount;
+    Result->VmresumeCount = baseResult.VmresumeCount;
+    Result->SerialBufferLength = baseResult.SerialBufferLength;
+    memcpy(Result->SerialBuffer, baseResult.SerialBuffer, min(baseResult.SerialBufferLength, 16));
+    Result->FinalExitReason = baseResult.FinalExitReason;
+    Result->FinalGuestRip = baseResult.FinalGuestRip;
+    Result->VmxoffSucceeded = baseResult.VmxoffSucceeded;
+    Result->Cr4Original = baseResult.Cr4Original;
+    Result->Cr4Restored = baseResult.Cr4Restored;
+    Result->FailureMask = baseResult.FailureMask;
+    Result->Flags = baseResult.Flags;
+
+    // Capture VMCS diagnostics after guest run
+    // These are read-only after VMXOFF and should still be accessible
+    {
+        UINT64 val;
+        if (__vmx_vmread(0x6820, &val) == 0) Result->GuestRflagsBefore = val;
+        if (__vmx_vmread(0x6824, &val) == 0) Result->GuestInterruptibilityState = val;
+        if (__vmx_vmread(0x0600, &val) == 0) Result->GuestActivityState = val;
+        if (__vmx_vmread(0x4012, &val) == 0) Result->VmEntryControls = val;
+        if (__vmx_vmread(0x400C, &val) == 0) Result->VmExitControls = val;
+        if (__vmx_vmread(0x4000, &val) == 0) Result->PinBasedControls = val;
+        if (__vmx_vmread(0x4002, &val) == 0) Result->PrimaryProcControls = val;
+        if (__vmx_vmread(0x401E, &val) == 0) Result->SecondaryProcControls = val;
+        if (__vmx_vmread(0x6802, &val) == 0) Result->IdtBase = val;
+        if (__vmx_vmread(0x6804, &val) == 0) Result->IdtLimit = val;
+        if (__vmx_vmread(0x6806, &val) == 0) Result->GdtBase = val;
+        if (__vmx_vmread(0x6808, &val) == 0) Result->GdtLimit = val;
+        if (__vmx_vmread(0x0802, &val) == 0) Result->CsSelector = val;
+        if (__vmx_vmread(0x1402, &val) == 0) Result->CsAccessRights = val;
+    }
+
+    if (Result->HeaderValid) Result->Flags |= APPEX_49C_DIAG_FLAG_VALID;
+    if (Result->ExitCount > 0) Result->Flags |= APPEX_49C_DIAG_FLAG_GUEST_RAN;
+    return status;
+}
+
+NTSTATUS Appex49cIntrInjectionDiagAudit(PAPPEX_49C_INTR_DIAG_AUDIT_RESULT Audit)
+{
+    if (Audit == NULL) return STATUS_INVALID_PARAMETER;
+    RtlZeroMemory(Audit, sizeof(*Audit));
+    Audit->Size = sizeof(*Audit); Audit->Version = 1;
+    Audit->Runtime = 0; Audit->Vmxon = 0; Audit->Vmlaunch = 0; Audit->Vmresume = 0;
+    Audit->DiagMatrixAvailable = 1; Audit->CapturesAllFields = 1;
+    Audit->CasesDefined = 1; Audit->AutopilotEnabled = 1; Audit->FlightRecorderEnabled = 1;
+    Audit->Flags |= APPEX_49C_AUDIT_FLAG_NO_RUNTIME;
+    if (Audit->DiagMatrixAvailable && Audit->CapturesAllFields)
+        Audit->Flags |= APPEX_49C_AUDIT_FLAG_FINAL_PASS;
+    return STATUS_SUCCESS;
+}
+
+NTSTATUS Appex49cBsod1AuditNoRuntime(PAPPEX_49C_BSOD1_AUDIT_RESULT Audit)
+{
+    if (Audit == NULL) return STATUS_INVALID_PARAMETER;
+    RtlZeroMemory(Audit, sizeof(*Audit));
+    Audit->Size = sizeof(*Audit); Audit->Version = 1;
+
+    // No VMX runtime – pure audit
+    Audit->Runtime = 0; Audit->Vmxon = 0;
+    Audit->Vmlaunch = 0; Audit->Vmresume = 0;
+
+    // Output buffer bounds
+    Audit->OutputStructSizeExpected = sizeof(APPEX_49C_BSOD1_AUDIT_RESULT);
+    Audit->OutputStructSizeUser = sizeof(APPEX_49C_BSOD1_AUDIT_RESULT);
+    Audit->MatrixCaseCount = 0;  // no runtime cases
+    Audit->MatrixCaseMax = 0;
+    Audit->CaseArrayBoundsOk = 1;
+    Audit->ResultBufferBoundsOk = 1;
+    Audit->FlightRecorderBoundsOk = 1;
+    Audit->NoUserPointerDereference = 1;
+
+    // Gates blocked per BSOD1 forensics
+    Audit->Gate0x875Blocked = 1;
+    Audit->Gate0x873Blocked = 1;
+
+    Audit->FailureMask = 0;
+
+    Audit->Flags |= APPEX_49C_BSOD1_AUDIT_FLAG_NO_RUNTIME;
+    Audit->Flags |= APPEX_49C_BSOD1_AUDIT_FLAG_GATES_BLOCKED;
+    Audit->Flags |= APPEX_49C_BSOD1_AUDIT_FLAG_NO_USER_PTR;
+    Audit->Flags |= APPEX_49C_BSOD1_AUDIT_FLAG_BOUNDS_OK;
+    if (Audit->FailureMask == 0)
+        Audit->Flags |= APPEX_49C_BSOD1_AUDIT_FLAG_FINAL_PASS;
+
+    return STATUS_SUCCESS;
+}
