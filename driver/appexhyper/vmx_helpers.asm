@@ -460,6 +460,8 @@ EXTERN g_49jDeliveredTicks:QWORD
 EXTERN g_49jLastHltGuestRflags:QWORD
 EXTERN g_49jLastHltInterruptibility:QWORD
 EXTERN g_49jLastHltInjectPrepared:QWORD
+EXTERN g_49kPendingTicks:QWORD
+EXTERN g_49kDeliveredTicks:QWORD
 EXTERN g_AppexRuntimeFlightRecorder:QWORD
 
 .CODE
@@ -4560,9 +4562,9 @@ Appex48rHandleHlt:
     ; If pending ticks remain, inject INT20 and resume (wake HLT).
     ; If no pending ticks, treat as final HLT and cleanup.
     cmp QWORD PTR [g_49jPendingTicks], 0
-    je Appex48rCleanup
+    je check_49k
 
-    ; Safety checks before HLT-wake injection
+    ; Safety checks before HLT-wake injection (4.9J)
     mov rcx, 06820h
     vmread rdx, rcx
     mov QWORD PTR [g_49jLastHltGuestRflags], rdx
@@ -4590,6 +4592,42 @@ Appex48rHandleHlt:
 
     ; Inject external interrupt vector 0x20
     mov QWORD PTR [g_AppexRuntimeFlightRecorder + 216], 159
+    mov rcx, 04016h
+    mov rax, 080000020h
+    vmwrite rcx, rax
+    mov QWORD PTR [g_AppexRuntimeFlightRecorder + 112], 3
+    mov QWORD PTR [g_AppexRuntimeFlightRecorder + 152], 1
+    jmp Appex48rResumeGuest
+
+check_49k:
+    ; Fase 4.9K: Programmable Virtual Timer
+    cmp QWORD PTR [g_49kPendingTicks], 0
+    je Appex48rCleanup
+
+    ; Safety: RFLAGS.IF
+    mov rcx, 06820h
+    vmread rdx, rcx
+    test rdx, 200h
+    jz Appex48rCleanup
+
+    ; Safety: Interruptibility
+    mov rcx, 04824h
+    vmread rdx, rcx
+    test rdx, 3
+    jnz Appex48rCleanup
+
+    dec QWORD PTR [g_49kPendingTicks]
+    inc QWORD PTR [g_49kDeliveredTicks]
+
+    ; Advance RIP past HLT
+    lea r13, QWORD PTR [g_48rGuestRip]
+    mov rax, QWORD PTR [r13 + r12]
+    lea r13, QWORD PTR [g_48rExitInstructionLength]
+    add rax, QWORD PTR [r13 + r12]
+    mov rcx, 0681Eh
+    vmwrite rcx, rax
+
+    mov QWORD PTR [g_AppexRuntimeFlightRecorder + 216], 169
     mov rcx, 04016h
     mov rax, 080000020h
     vmwrite rcx, rax

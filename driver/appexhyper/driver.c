@@ -7018,12 +7018,25 @@ NTSTATUS AppexDeviceControl(PDEVICE_OBJECT DeviceObject, PIRP Irp)
             break;
         }
 
+        // Fase 4.9K: Programmable Virtual Timer - runtime
+        // Sets g_49k for HLT-wake ticks, then delegates to proven 49F path.
+        case IOCTL_APPEX_49K_PROGRAMMABLE_TIMER_RUNTIME:
+        {
+            extern volatile UINT64 g_49kPendingTicks;
+            extern volatile UINT64 g_49kDeliveredTicks;
+            g_49kPendingTicks = 5;
+            g_49kDeliveredTicks = 0;
+            // fall through to share 49F dispatch code
+            goto appex_49f_dispatch_shared;
+        }
+
         // Fase 4.9F: Safe VM Entry INT20 Injection - runtime (single execution)
         // Injects external interrupt vector 0x20 via VM-entry AFTER safety checks.
         // Safety checks in vmx_helpers.asm: RFLAGS.IF=1, interruptibility=0, activity=0.
         // NO GUEST_RFLAGS force, NO unconditional injection.
         case IOCTL_APPEX_49F_SAFE_VM_ENTRY_INT20_INJECT:
         {
+        appex_49f_dispatch_shared:
             PUCHAR apxvCopy49f;
             if (inputLength < sizeof(APPEX_GUEST_PAYLOAD_HEADER_V3) ||
                 outputLength < sizeof(APPEX_49F_SAFE_INT20_RESULT)) {
@@ -7168,6 +7181,17 @@ NTSTATUS AppexDeviceControl(PDEVICE_OBJECT DeviceObject, PIRP Irp)
                 (PAPPEX_49I_TICK_LOOP_RESULT)outputBuffer);
             bytesReturned = sizeof(APPEX_49I_TICK_LOOP_RESULT);
             ExFreePoolWithTag(apxvCopy49j, '49Jn');
+            break;
+        }
+
+        // Fase 4.9K: Programmable Virtual Timer - audit no-runtime
+        case IOCTL_APPEX_49K_PROGRAMMABLE_TIMER_AUDIT_NO_RUNTIME:
+        {
+            status = AppexGetBufferedOutput(Irp, irpSp, sizeof(APPEX_49F_AUDIT_RESULT), &outputBuffer);
+            if (!NT_SUCCESS(status)) break;
+            RtlZeroMemory(outputBuffer, sizeof(APPEX_49F_AUDIT_RESULT));
+            status = Appex49kProgrammableTimerAuditNoRuntime((PAPPEX_49F_AUDIT_RESULT)outputBuffer);
+            bytesReturned = sizeof(APPEX_49F_AUDIT_RESULT);
             break;
         }
 

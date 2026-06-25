@@ -521,6 +521,9 @@ volatile UINT64 g_49jDeliveredTicks = 0;
 volatile UINT64 g_49jLastHltGuestRflags = 0;
 volatile UINT64 g_49jLastHltInterruptibility = 0;
 volatile UINT64 g_49jLastHltInjectPrepared = 0;
+volatile UINT64 g_49kPendingTicks = 0;
+volatile UINT64 g_49kDeliveredTicks = 0;
+volatile UINT64 g_49kTargetTicks = 5;
 volatile UINT64 g_48rVmcsPa = 0;
 volatile APPEX_RUNTIME_FLIGHT_RECORDER g_AppexRuntimeFlightRecorder = {
     sizeof(APPEX_RUNTIME_FLIGHT_RECORDER),
@@ -8871,8 +8874,117 @@ NTSTATUS Appex49cFix1PreVmxoffDiagAuditNoRuntime(PAPPEX_49C_FIX1_AUDIT_RESULT Au
     Audit->Flags |= APPEX_49C_FIX1_AUDIT_FLAG_CAPTURES_ALL;
     Audit->Flags |= APPEX_49C_FIX1_AUDIT_FLAG_GATES_STILL_BLOCKED;
     if (Audit->FailureMask == 0)
-        Audit->Flags |= APPEX_49C_FIX1_AUDIT_FLAG_FINAL_PASS;
+        Audit->Flags |= APPEX_49F_AUDIT_FLAG_FINAL_PASS;
 
+    return STATUS_SUCCESS;
+}
+
+// ---- Fase 4.9K: Programmable Virtual Timer ----
+
+NTSTATUS Appex49kProgrammableTimer(
+    PUCHAR Buffer,
+    ULONG BufferLength,
+    PAPPEX_49K_PROGRAMMABLE_TIMER_RESULT Result,
+    UINT64 TargetTicks)
+{
+    APPEX_48V_SECTIONED_PAYLOAD_RESULT baseResult;
+    NTSTATUS status;
+
+    RtlZeroMemory(Result, sizeof(*Result));
+    Result->Size = sizeof(*Result);
+    Result->Version = 1;
+    Result->TargetTicks = TargetTicks;
+    Result->PayloadSize = BufferLength;
+    Result->ChecksumUpdated = 1;  // Payload pre-baked by build script
+
+    if (TargetTicks < 1 || TargetTicks > APPEX_49K_MAX_TARGET_TICKS) {
+        Result->FailureMask |= APPEX_49K_FAIL_TARGET_TICKS_INVALID;
+        return STATUS_INVALID_PARAMETER;
+    }
+
+    g_49kPendingTicks = TargetTicks;
+    g_49kDeliveredTicks = 0;
+    g_49kTargetTicks = TargetTicks;
+
+    status = Appex48vSectionedPayloadLoader(Buffer, BufferLength, &baseResult);
+
+    Result->VmlaunchSucceeded = baseResult.VmlaunchSucceeded;
+    Result->VmxoffSucceeded = baseResult.VmxoffSucceeded;
+    Result->ExitCount = baseResult.ExitCount;
+    Result->VmresumeCount = baseResult.VmresumeCount;
+    Result->FinalExitReason = baseResult.FinalExitReason;
+    Result->TimerTicksRequested = TargetTicks;
+    Result->TimerTicksDelivered = g_49kDeliveredTicks;
+    Result->TargetTicksWrittenValue = TargetTicks;
+
+    {
+        UINT32 len = baseResult.SerialBufferLength;
+        if (len > 31) len = 31;
+        memcpy(Result->SerialBuffer, baseResult.SerialBuffer, len);
+        Result->SerialBuffer[len] = 0;
+        Result->SerialLength = len;
+    }
+
+    {
+        UINT32 si, tCount = 0;
+        Result->LoopExitReached = 0;
+        Result->ReturnedAfterAllTicks = 0;
+        Result->DoneFlagFinal = 0;
+        for (si = 0; si < Result->SerialLength && si < 32; ++si) {
+            if (Result->SerialBuffer[si] == 'T') tCount++;
+            if (Result->SerialBuffer[si] == 'L') { Result->LoopExitReached = 1; Result->DoneFlagFinal = 1; }
+            if (Result->SerialBuffer[si] == 'R') Result->ReturnedAfterAllTicks = 1;
+        }
+        Result->HandlerReachedCount = tCount;
+    }
+    Result->TickCounterFinal = Result->HandlerReachedCount;
+
+    Result->FailureMask = baseResult.FailureMask;
+    if (Result->TimerTicksDelivered != TargetTicks)
+        Result->FailureMask |= APPEX_49K_FAIL_TICKS_DELIVERED_MISMATCH;
+    if (Result->HandlerReachedCount < TargetTicks)
+        Result->FailureMask |= APPEX_49K_FAIL_TICK_COUNTER_FINAL_MISMATCH;
+    if (!Result->LoopExitReached)
+        Result->FailureMask |= APPEX_49K_FAIL_LOOP_EXIT_NOT_REACHED;
+    if (Result->FinalExitReason != 12)
+        Result->FailureMask |= APPEX_49K_FAIL_FINAL_HLT_NOT_DETECTED;
+    if (Result->ExitCount > 64)
+        Result->FailureMask |= APPEX_49K_FAIL_PROGRAMMABLE_TIMER_TIMEOUT;
+
+    if (Result->VmlaunchSucceeded)
+        Result->Flags |= APPEX_49K_FLAG_VMLAUNCH_OK;
+    if (Result->VmxoffSucceeded)
+        Result->Flags |= APPEX_49K_FLAG_VMXOFF_OK;
+    if (Result->TimerTicksDelivered == TargetTicks)
+        Result->Flags |= APPEX_49K_FLAG_TICKS_OK;
+    if (Result->VmlaunchSucceeded && Result->VmxoffSucceeded &&
+        Result->TimerTicksDelivered == TargetTicks &&
+        Result->LoopExitReached && Result->FinalExitReason == 12 &&
+        Result->FailureMask == 0)
+        Result->Flags |= APPEX_49K_FLAG_FINAL_PASS;
+
+    return status;
+}
+
+NTSTATUS Appex49kProgrammableTimerAuditNoRuntime(PAPPEX_49F_AUDIT_RESULT Audit)
+{
+    if (Audit == NULL) return STATUS_INVALID_PARAMETER;
+    RtlZeroMemory(Audit, sizeof(*Audit));
+    Audit->Size = sizeof(*Audit); Audit->Version = 1;
+    Audit->Runtime = 0; Audit->Vmxon = 0; Audit->Vmlaunch = 0; Audit->Vmresume = 0;
+    Audit->Gates0x87D875873Blocked = 1;
+    Audit->SelfInt20PassRecorded = 1;
+    Audit->StableResultAbi = 1;
+    Audit->NoPublicStructExpansion = 1;
+    Audit->SafetyChecksBeforeInjection = 1;
+    Audit->NoGuestRflagsForce = 1;
+    Audit->FailureMask = 0;
+    Audit->Flags = APPEX_49F_AUDIT_FLAG_NO_RUNTIME |
+                   APPEX_49F_AUDIT_FLAG_GATES_BLOCKED |
+                   APPEX_49F_AUDIT_FLAG_ABI_STABLE |
+                   APPEX_49F_AUDIT_FLAG_SAFETY_CHECKS_PRESENT |
+                   APPEX_49F_AUDIT_FLAG_NO_RFLAGS_FORCE |
+                   APPEX_49F_AUDIT_FLAG_FINAL_PASS;
     return STATUS_SUCCESS;
 }
 

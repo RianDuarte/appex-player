@@ -235,6 +235,15 @@ NTSTATUS Appex49jHltTickLoopRuntime(
 NTSTATUS Appex49jHltTickLoopAuditNoRuntime(
     PAPPEX_49F_AUDIT_RESULT Audit);
 
+NTSTATUS Appex49kProgrammableTimer(
+    PUCHAR Buffer,
+    ULONG BufferLength,
+    PAPPEX_49K_PROGRAMMABLE_TIMER_RESULT Result,
+    UINT64 TargetTicks);
+
+NTSTATUS Appex49kProgrammableTimerAuditNoRuntime(
+    PAPPEX_49F_AUDIT_RESULT Audit);
+
 NTSTATUS Appex49cCaptureDiagnosticsFromBuildBase(
     PAPPEX_48C_OPEN_SOURCE_GUIDED_VMCS_RESULT Base,
     UINT64 IdtGpa,
