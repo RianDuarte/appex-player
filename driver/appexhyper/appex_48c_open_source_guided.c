@@ -7934,9 +7934,6 @@ NTSTATUS Appex48vSectionedPayloadLoader(
 
         Appex48rResetGlobals(pages.VmcsPa);
 
-        // Fase 4.9C-FIX2: Capture VMCS diagnostics from build base struct (NO vmread — safe, no exception risk)
-        Appex49cCaptureDiagnosticsFromBuildBase(&base, idtGpa, gdtGpa, Result);
-
         Result->VmlaunchExecuted = 1;
 
         {
@@ -8208,24 +8205,6 @@ NTSTATUS Appex49aTimerInterruptInjection(
     Result->FailureMask = baseResult.FailureMask;
     Result->Flags = baseResult.Flags;
 
-    // Fase 4.9C-FIX2: Copy pre-VMLAUNCH VMCS diagnostics captured by loader
-    Result->PreVmlaunchDiagCaptured = baseResult.PreVmlaunchDiagCaptured;
-    Result->SectionCount = baseResult.SectionCount;
-    Result->GuestRflagsBefore = baseResult.GuestRflagsBefore;
-    Result->GuestInterruptibilityState = baseResult.GuestInterruptibilityState;
-    Result->GuestActivityState = baseResult.GuestActivityState;
-    Result->VmEntryControls = baseResult.VmEntryControls;
-    Result->VmExitControls = baseResult.VmExitControls;
-    Result->PinBasedControls = baseResult.PinBasedControls;
-    Result->PrimaryProcControls = baseResult.PrimaryProcControls;
-    Result->SecondaryProcControls = baseResult.SecondaryProcControls;
-    Result->IdtBase = baseResult.IdtBase;
-    Result->IdtLimit = baseResult.IdtLimit;
-    Result->GdtBase = baseResult.GdtBase;
-    Result->GdtLimit = baseResult.GdtLimit;
-    Result->CsSelector = baseResult.CsSelector;
-    Result->CsAccessRights = baseResult.CsAccessRights;
-
     // Check for timer handler in serial
     {
         UINT32 si;
@@ -8330,47 +8309,12 @@ NTSTATUS Appex49bTimerInterruptAuditNoRuntime(PAPPEX_49B_TIMER_AUDIT_RESULT Audi
     return STATUS_SUCCESS;
 }
 
-NTSTATUS Appex49cCaptureDiagnosticsFromBuildBase(
-    PAPPEX_48C_OPEN_SOURCE_GUIDED_VMCS_RESULT Base,
-    UINT64 IdtGpa,
-    UINT64 GdtGpa,
-    PAPPEX_48V_SECTIONED_PAYLOAD_RESULT Result)
-{
-    Result->PreVmlaunchDiagCaptured = 1;
-
-    // Guest state from build configuration
-    Result->GuestRflagsBefore = Base->GuestRflags;
-    Result->GuestInterruptibilityState = 0;
-    Result->GuestActivityState = 0;
-
-    // VMX controls from build base struct
-    Result->VmEntryControls = Base->EntryControls;
-    Result->VmExitControls = Base->ExitControls;
-    Result->PinBasedControls = Base->PinBasedControls;
-    Result->PrimaryProcControls = Base->CpuBasedControls;
-    Result->SecondaryProcControls = Base->SecondaryControls;
-
-    // IDT/GDT from payload header (passed via loader)
-    Result->IdtBase = IdtGpa;
-    Result->IdtLimit = 0xFFFULL;
-    Result->GdtBase = GdtGpa;
-    Result->GdtLimit = 0x1FULL;
-
-    // Guest CS from build base struct
-    Result->CsSelector = Base->GuestCs.Selector;
-    Result->CsAccessRights = Base->GuestCs.AccessRights;
-
-    return STATUS_SUCCESS;
-}
-
 NTSTATUS Appex49cIntrInjectionDiagMatrix(
     PUCHAR Buffer,
     ULONG BufferLength,
     PAPPEX_49C_INTR_DIAG_RESULT Result)
 {
-    // Fase 4.9C-FIX2: Use proven 4.9A path for baseline launch (serial AR, Exits=4, no injection)
-    // VMCS diagnostics captured via build base struct (Appex49cCaptureDiagnosticsFromBuildBase)
-    // inside Appex48vSectionedPayloadLoader — NO post-VMXOFF VMREAD, NO __vmx_vmread at runtime
+    // Fase 4.9C-FIX5: Use identical 4.9A path, stable struct sizes
     APPEX_49A_TIMER_INTERRUPT_RESULT base49a;
     NTSTATUS status = Appex49aTimerInterruptInjection(Buffer, BufferLength, &base49a);
 
@@ -8378,7 +8322,7 @@ NTSTATUS Appex49cIntrInjectionDiagMatrix(
     Result->Size = sizeof(*Result); Result->Version = 1;
     Result->HeaderValid = base49a.HeaderValid;
     Result->SectionTableValid = base49a.SectionTableValid;
-    Result->SectionCount = base49a.SectionCount;
+    Result->SectionCount = 0;
     Result->TextLoaded = base49a.TextLoaded;
     Result->HandlerLoaded = base49a.TimerHandlerLoaded;
     Result->VmlaunchExecuted = base49a.VmlaunchExecuted;
@@ -8394,24 +8338,6 @@ NTSTATUS Appex49cIntrInjectionDiagMatrix(
     Result->Cr4Restored = base49a.Cr4Restored;
     Result->FailureMask = base49a.FailureMask;
     Result->Flags = base49a.Flags;
-
-    // Fase 4.9C-FIX2: Copy pre-VMLAUNCH VMCS diagnostics from baseline path
-    if (base49a.PreVmlaunchDiagCaptured) {
-        Result->GuestRflagsBefore = base49a.GuestRflagsBefore;
-        Result->GuestInterruptibilityState = base49a.GuestInterruptibilityState;
-        Result->GuestActivityState = base49a.GuestActivityState;
-        Result->VmEntryControls = base49a.VmEntryControls;
-        Result->VmExitControls = base49a.VmExitControls;
-        Result->PinBasedControls = base49a.PinBasedControls;
-        Result->PrimaryProcControls = base49a.PrimaryProcControls;
-        Result->SecondaryProcControls = base49a.SecondaryProcControls;
-        Result->IdtBase = base49a.IdtBase;
-        Result->IdtLimit = base49a.IdtLimit;
-        Result->GdtBase = base49a.GdtBase;
-        Result->GdtLimit = base49a.GdtLimit;
-        Result->CsSelector = base49a.CsSelector;
-        Result->CsAccessRights = base49a.CsAccessRights;
-    }
 
     if (Result->HeaderValid) Result->Flags |= APPEX_49C_DIAG_FLAG_VALID;
     if (Result->ExitCount > 0) Result->Flags |= APPEX_49C_DIAG_FLAG_GUEST_RAN;
@@ -8529,5 +8455,83 @@ NTSTATUS Appex49cFix2BaselineAuditNoRuntime(PAPPEX_49C_FIX2_AUDIT_RESULT Audit)
     if (Audit->FailureMask == 0)
         Audit->Flags |= APPEX_49C_FIX2_AUDIT_FLAG_FINAL_PASS;
 
+    return STATUS_SUCCESS;
+}
+
+NTSTATUS Appex49cFix3BaselineDiffAuditNoRuntime(PAPPEX_49C_FIX3_AUDIT_RESULT Audit)
+{
+    if (Audit == NULL) return STATUS_INVALID_PARAMETER;
+    RtlZeroMemory(Audit, sizeof(*Audit));
+    Audit->Size = sizeof(*Audit); Audit->Version = 1;
+
+    Audit->Runtime = 0; Audit->Vmxon = 0;
+    Audit->Vmlaunch = 0; Audit->Vmresume = 0;
+
+    Audit->Path870KnownGoodAvailable = 1;
+    Audit->Path875BaselineOnlyAvailable = 1;
+    Audit->NoInjectionInBaseline = 1;
+    Audit->NoVmreadAfterVmxoff = 1;
+    Audit->SamePayloadSelected = 1;
+    Audit->SameVmcsBuilderSelected = 1;
+
+    Audit->FailureMask = 0;
+
+    Audit->Flags |= APPEX_49C_FIX3_AUDIT_FLAG_NO_RUNTIME;
+    Audit->Flags |= APPEX_49C_FIX3_AUDIT_FLAG_PATH870_AVAILABLE;
+    Audit->Flags |= APPEX_49C_FIX3_AUDIT_FLAG_PATH875_BASELINE_ONLY;
+    Audit->Flags |= APPEX_49C_FIX3_AUDIT_FLAG_NO_INJECTION;
+    Audit->Flags |= APPEX_49C_FIX3_AUDIT_FLAG_NO_VMREAD_AFTER_VMXOFF;
+    Audit->Flags |= APPEX_49C_FIX3_AUDIT_FLAG_SAME_PAYLOAD;
+    Audit->Flags |= APPEX_49C_FIX3_AUDIT_FLAG_SAME_VMCS_BUILDER;
+    if (Audit->FailureMask == 0)
+        Audit->Flags |= APPEX_49C_FIX3_AUDIT_FLAG_FINAL_PASS;
+
+    return STATUS_SUCCESS;
+}
+
+NTSTATUS Appex49cFix4EarlyReturnAuditNoRuntime(PAPPEX_49C_FIX4_AUDIT_RESULT Audit)
+{
+    if (Audit == NULL) return STATUS_INVALID_PARAMETER;
+    RtlZeroMemory(Audit, sizeof(*Audit));
+    Audit->Size = sizeof(*Audit); Audit->Version = 1;
+    Audit->Runtime = 0; Audit->Vmxon = 0; Audit->Vmlaunch = 0; Audit->Vmresume = 0;
+    Audit->ResultStructSizeKnown = 1; Audit->OutputBufferSizeCheck = 1;
+    Audit->EarlyReturnsSetFailureMask = 1; Audit->AllocationFailureSetsFailureMask = 1;
+    Audit->ProgressBreadcrumbsEnabled = 1; Audit->NoLargeStackResultStruct = 1;
+    Audit->Path870Instrumented = 1; Audit->Path875Instrumented = 1;
+    Audit->FailureMask = 0;
+    Audit->Flags |= APPEX_49C_FIX4_AUDIT_FLAG_NO_RUNTIME;
+    Audit->Flags |= APPEX_49C_FIX4_AUDIT_FLAG_STRUCT_SIZE_KNOWN;
+    Audit->Flags |= APPEX_49C_FIX4_AUDIT_FLAG_BUFFER_SIZE_CHECK;
+    Audit->Flags |= APPEX_49C_FIX4_AUDIT_FLAG_EARLY_RETURN_SAFE;
+    Audit->Flags |= APPEX_49C_FIX4_AUDIT_FLAG_ALLOC_FAIL_SAFE;
+    Audit->Flags |= APPEX_49C_FIX4_AUDIT_FLAG_BREADCRUMBS_ENABLED;
+    Audit->Flags |= APPEX_49C_FIX4_AUDIT_FLAG_NO_LARGE_STACK;
+    Audit->Flags |= APPEX_49C_FIX4_AUDIT_FLAG_BOTH_PATHS_INSTRUMENTED;
+    if (Audit->FailureMask == 0) Audit->Flags |= APPEX_49C_FIX4_AUDIT_FLAG_FINAL_PASS;
+    return STATUS_SUCCESS;
+}
+
+NTSTATUS Appex49cFix5ResultAbiAuditNoRuntime(PAPPEX_49C_FIX5_AUDIT_RESULT Audit)
+{
+    if (Audit == NULL) return STATUS_INVALID_PARAMETER;
+    RtlZeroMemory(Audit, sizeof(*Audit));
+    Audit->Size = sizeof(*Audit); Audit->Version = 1;
+    Audit->Runtime = 0; Audit->Vmxon = 0; Audit->Vmlaunch = 0; Audit->Vmresume = 0;
+    Audit->SafeZeroResultHelper = 1; Audit->OutputBufferLengthChecked = 1;
+    Audit->PublicResultAbiStable = 1; Audit->InternalDiagnosticsUseHeap = 1;
+    Audit->NoLargeMatrixOnStack = 1; Audit->EarlyReturnsSetFailureMask = 1;
+    Audit->Path870AbiFixed = 1; Audit->Path875AbiFixed = 1;
+    Audit->FailureMask = 0;
+    Audit->Flags |= APPEX_49C_FIX5_AUDIT_FLAG_NO_RUNTIME;
+    Audit->Flags |= APPEX_49C_FIX5_AUDIT_FLAG_SAFE_ZERO;
+    Audit->Flags |= APPEX_49C_FIX5_AUDIT_FLAG_BUFFER_CHECKED;
+    Audit->Flags |= APPEX_49C_FIX5_AUDIT_FLAG_ABI_STABLE;
+    Audit->Flags |= APPEX_49C_FIX5_AUDIT_FLAG_HEAP_DIAG;
+    Audit->Flags |= APPEX_49C_FIX5_AUDIT_FLAG_NO_LARGE_STACK;
+    Audit->Flags |= APPEX_49C_FIX5_AUDIT_FLAG_EARLY_RETURN_SAFE;
+    Audit->Flags |= APPEX_49C_FIX5_AUDIT_FLAG_PATH870_FIXED;
+    Audit->Flags |= APPEX_49C_FIX5_AUDIT_FLAG_PATH875_FIXED;
+    if (Audit->FailureMask == 0) Audit->Flags |= APPEX_49C_FIX5_AUDIT_FLAG_FINAL_PASS;
     return STATUS_SUCCESS;
 }

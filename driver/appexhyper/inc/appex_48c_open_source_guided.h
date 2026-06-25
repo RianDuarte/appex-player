@@ -170,6 +170,15 @@ NTSTATUS Appex49cFix1PreVmxoffDiagAuditNoRuntime(
 NTSTATUS Appex49cFix2BaselineAuditNoRuntime(
     PAPPEX_49C_FIX2_AUDIT_RESULT Audit);
 
+NTSTATUS Appex49cFix3BaselineDiffAuditNoRuntime(
+    PAPPEX_49C_FIX3_AUDIT_RESULT Audit);
+
+NTSTATUS Appex49cFix4EarlyReturnAuditNoRuntime(
+    PAPPEX_49C_FIX4_AUDIT_RESULT Audit);
+
+NTSTATUS Appex49cFix5ResultAbiAuditNoRuntime(
+    PAPPEX_49C_FIX5_AUDIT_RESULT Audit);
+
 NTSTATUS Appex49cCaptureDiagnosticsFromBuildBase(
     PAPPEX_48C_OPEN_SOURCE_GUIDED_VMCS_RESULT Base,
     UINT64 IdtGpa,

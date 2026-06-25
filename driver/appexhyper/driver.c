@@ -6834,19 +6834,23 @@ NTSTATUS AppexDeviceControl(PDEVICE_OBJECT DeviceObject, PIRP Irp)
 
         case IOCTL_APPEX_49C_INTR_INJECTION_DIAG_MATRIX:
         {
+            // Fase 4.9C-FIX3 BaselineOnly: byte-for-byte identical to 0x870 path
+            // Uses same payload, same builder, same stub, same output struct
+            // Why: 0x870 is proven to work; any diff in VMLAUNCH outcome is due to
+            // the path, not the payload/config
             PUCHAR apxvCopy;
             if (inputLength < sizeof(APPEX_GUEST_PAYLOAD_HEADER_V3) ||
-                outputLength < sizeof(APPEX_49C_INTR_DIAG_RESULT)) {
+                outputLength < sizeof(APPEX_49A_TIMER_INTERRUPT_RESULT)) {
                 status = STATUS_BUFFER_TOO_SMALL; break;
             }
             outputBuffer = Irp->AssociatedIrp.SystemBuffer;
             apxvCopy = (PUCHAR)ExAllocatePoolWithTag(NonPagedPool, inputLength, '49Cn');
             if (apxvCopy == NULL) { status = STATUS_INSUFFICIENT_RESOURCES; break; }
             RtlCopyMemory(apxvCopy, outputBuffer, inputLength);
-            RtlZeroMemory(outputBuffer, sizeof(APPEX_49C_INTR_DIAG_RESULT));
-            status = Appex49cIntrInjectionDiagMatrix(apxvCopy, inputLength,
-                (PAPPEX_49C_INTR_DIAG_RESULT)outputBuffer);
-            bytesReturned = sizeof(APPEX_49C_INTR_DIAG_RESULT);
+            RtlZeroMemory(outputBuffer, sizeof(APPEX_49A_TIMER_INTERRUPT_RESULT));
+            status = Appex49aTimerInterruptInjection(apxvCopy, inputLength,
+                (PAPPEX_49A_TIMER_INTERRUPT_RESULT)outputBuffer);
+            bytesReturned = sizeof(APPEX_49A_TIMER_INTERRUPT_RESULT);
             ExFreePoolWithTag(apxvCopy, '49Cn');
             break;
         }
@@ -6888,6 +6892,36 @@ NTSTATUS AppexDeviceControl(PDEVICE_OBJECT DeviceObject, PIRP Irp)
             RtlZeroMemory(outputBuffer, sizeof(APPEX_49C_FIX2_AUDIT_RESULT));
             status = Appex49cFix2BaselineAuditNoRuntime((PAPPEX_49C_FIX2_AUDIT_RESULT)outputBuffer);
             bytesReturned = sizeof(APPEX_49C_FIX2_AUDIT_RESULT);
+            break;
+        }
+
+        case IOCTL_APPEX_49C_FIX3_BASELINE_DIFF_AUDIT_NO_RUNTIME:
+        {
+            status = AppexGetBufferedOutput(Irp, irpSp, sizeof(APPEX_49C_FIX3_AUDIT_RESULT), &outputBuffer);
+            if (!NT_SUCCESS(status)) break;
+            RtlZeroMemory(outputBuffer, sizeof(APPEX_49C_FIX3_AUDIT_RESULT));
+            status = Appex49cFix3BaselineDiffAuditNoRuntime((PAPPEX_49C_FIX3_AUDIT_RESULT)outputBuffer);
+            bytesReturned = sizeof(APPEX_49C_FIX3_AUDIT_RESULT);
+            break;
+        }
+
+        case IOCTL_APPEX_49C_FIX4_EARLY_RETURN_AUDIT_NO_RUNTIME:
+        {
+            status = AppexGetBufferedOutput(Irp, irpSp, sizeof(APPEX_49C_FIX4_AUDIT_RESULT), &outputBuffer);
+            if (!NT_SUCCESS(status)) break;
+            RtlZeroMemory(outputBuffer, sizeof(APPEX_49C_FIX4_AUDIT_RESULT));
+            status = Appex49cFix4EarlyReturnAuditNoRuntime((PAPPEX_49C_FIX4_AUDIT_RESULT)outputBuffer);
+            bytesReturned = sizeof(APPEX_49C_FIX4_AUDIT_RESULT);
+            break;
+        }
+
+        case IOCTL_APPEX_49C_FIX5_RESULT_ABI_AUDIT_NO_RUNTIME:
+        {
+            status = AppexGetBufferedOutput(Irp, irpSp, sizeof(APPEX_49C_FIX5_AUDIT_RESULT), &outputBuffer);
+            if (!NT_SUCCESS(status)) break;
+            RtlZeroMemory(outputBuffer, sizeof(APPEX_49C_FIX5_AUDIT_RESULT));
+            status = Appex49cFix5ResultAbiAuditNoRuntime((PAPPEX_49C_FIX5_AUDIT_RESULT)outputBuffer);
+            bytesReturned = sizeof(APPEX_49C_FIX5_AUDIT_RESULT);
             break;
         }
 
