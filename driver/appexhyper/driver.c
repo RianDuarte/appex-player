@@ -5299,6 +5299,224 @@ static VOID AppexCompleteDeviceControl(PIRP Irp,
     IoCompleteRequest(Irp, IO_NO_INCREMENT);
 }
 
+// ---- 5.0C-MEMMAP1: Guest Physical Memory Map Audit ----
+static NTSTATUS Appex50cBuildMemMap(PAPPEX_50C_MEMMAP_AUDIT_RESULT r)
+{
+    UINT64 idx = 0;
+    APPEX_50C_GPA_REGION *reg;
+    RtlZeroMemory(r->Regions, sizeof(r->Regions));
+
+    // Kernel text (APXV section TEXT at GPA 0x0000)
+    reg = &r->Regions[idx++]; reg->Type = APPEX_50C_REGION_KERNEL_TEXT; reg->BaseGpa = 0x0000; reg->Size = 0x015E; reg->Flags = APPEX_50C_REGION_FLAG_READ | APPEX_50C_REGION_FLAG_WRITE | APPEX_50C_REGION_FLAG_EXEC;
+
+    // Kernel handler (APXV section HAND at GPA 0x0400)
+    reg = &r->Regions[idx++]; reg->Type = APPEX_50C_REGION_KERNEL_HANDLER; reg->BaseGpa = 0x0400; reg->Size = 0x0021; reg->Flags = APPEX_50C_REGION_FLAG_READ | APPEX_50C_REGION_FLAG_EXEC;
+
+    // Kernel data (APXV section DATA at GPA 0x0500)
+    reg = &r->Regions[idx++]; reg->Type = APPEX_50C_REGION_KERNEL_DATA; reg->BaseGpa = 0x0500; reg->Size = 0x0040; reg->Flags = APPEX_50C_REGION_FLAG_READ | APPEX_50C_REGION_FLAG_WRITE;
+
+    // Kernel BSS (APXV section BSS at GPA 0x0600)
+    reg = &r->Regions[idx++]; reg->Type = APPEX_50C_REGION_KERNEL_BSS; reg->BaseGpa = 0x0600; reg->Size = 0x0040; reg->Flags = APPEX_50C_REGION_FLAG_READ | APPEX_50C_REGION_FLAG_WRITE;
+
+    // Kernel status (APXV section STAT at GPA 0x0640)
+    reg = &r->Regions[idx++]; reg->Type = APPEX_50C_REGION_KERNEL_STATUS; reg->BaseGpa = 0x0640; reg->Size = 0x0040; reg->Flags = APPEX_50C_REGION_FLAG_READ | APPEX_50C_REGION_FLAG_WRITE;
+
+    // GDT at GPA 0x0700
+    reg = &r->Regions[idx++]; reg->Type = APPEX_50C_REGION_GDT; reg->BaseGpa = APPEX_48S_LAYOUT_GDT_BASE; reg->Size = 0x0020; reg->Flags = APPEX_50C_REGION_FLAG_READ;
+
+    // IDT at GPA 0x0800
+    reg = &r->Regions[idx++]; reg->Type = APPEX_50C_REGION_IDT; reg->BaseGpa = APPEX_48S_LAYOUT_IDT_BASE; reg->Size = 0x0800; reg->Flags = APPEX_50C_REGION_FLAG_READ;
+
+    // Page tables: PML4(0x1000) + PDPT(0x2000) + PD(0x3000) + PT(0x4000)
+    reg = &r->Regions[idx++]; reg->Type = APPEX_50C_REGION_PAGE_TABLES; reg->BaseGpa = 0x1000; reg->Size = 0x4000; reg->Flags = APPEX_50C_REGION_FLAG_READ | APPEX_50C_REGION_FLAG_WRITE | APPEX_50C_REGION_FLAG_PAGE_TABLE;
+
+    // Kernel stack page at GPA 0x5000 (grows down from RSP=0x6000)
+    reg = &r->Regions[idx++]; reg->Type = APPEX_50C_REGION_KERNEL_STACK; reg->BaseGpa = 0x5000; reg->Size = 0x1000; reg->Flags = APPEX_50C_REGION_FLAG_READ | APPEX_50C_REGION_FLAG_WRITE | APPEX_50C_REGION_FLAG_STACK;
+
+    // ACPI RSDP at GPA 0xF0000
+    reg = &r->Regions[idx++]; reg->Type = APPEX_50C_REGION_ACPI_RSDP; reg->BaseGpa = 0x000F0000; reg->Size = 0x0100; reg->Flags = APPEX_50C_REGION_FLAG_READ | APPEX_50C_REGION_FLAG_ACPI;
+
+    // ACPI RSDT at GPA 0xF0100
+    reg = &r->Regions[idx++]; reg->Type = APPEX_50C_REGION_ACPI_RSDT; reg->BaseGpa = 0x000F0100; reg->Size = 0x0100; reg->Flags = APPEX_50C_REGION_FLAG_READ | APPEX_50C_REGION_FLAG_ACPI;
+
+    // ACPI MADT at GPA 0xF0200
+    reg = &r->Regions[idx++]; reg->Type = APPEX_50C_REGION_ACPI_MADT; reg->BaseGpa = 0x000F0200; reg->Size = 0x0100; reg->Flags = APPEX_50C_REGION_FLAG_READ | APPEX_50C_REGION_FLAG_ACPI;
+
+    // IOAPIC MMIO at GPA 0xFEC00000
+    reg = &r->Regions[idx++]; reg->Type = APPEX_50C_REGION_IOAPIC_MMIO; reg->BaseGpa = 0xFEC00000; reg->Size = 0x1000; reg->Flags = APPEX_50C_REGION_FLAG_READ | APPEX_50C_REGION_FLAG_WRITE | APPEX_50C_REGION_FLAG_MMIO;
+
+    // LAPIC MMIO at GPA 0xFEE00000
+    reg = &r->Regions[idx++]; reg->Type = APPEX_50C_REGION_LAPIC_MMIO; reg->BaseGpa = 0xFEE00000; reg->Size = 0x1000; reg->Flags = APPEX_50C_REGION_FLAG_READ | APPEX_50C_REGION_FLAG_WRITE | APPEX_50C_REGION_FLAG_MMIO;
+
+    r->RegionCount = idx;
+    return STATUS_SUCCESS;
+}
+
+static NTSTATUS Appex50cValidateMemMap(PAPPEX_50C_MEMMAP_AUDIT_RESULT r)
+{
+    UINT64 i, j;
+    r->ValidationPassed = 1;
+
+    for (i = 0; i < r->RegionCount; i++) {
+        APPEX_50C_GPA_REGION *ri = &r->Regions[i];
+
+        // Zero size check
+        if (ri->Size == 0) {
+            r->ZeroSizeFailure = 1;
+            r->FailureMask |= APPEX_50C_FAIL_ZERO_SIZE;
+            r->ValidationPassed = 0;
+        }
+
+        // Out of range: all regions must be below 4GB (32-bit GPA space)
+        if (ri->BaseGpa + ri->Size - 1 > 0xFFFFFFFFULL || ri->BaseGpa + ri->Size < ri->BaseGpa) {
+            r->OutOfRangeFailure = 1;
+            r->FailureMask |= APPEX_50C_FAIL_OUT_OF_RANGE;
+            r->ValidationPassed = 0;
+        }
+
+        // Alignment check: page table regions must be 4KB-aligned; MMIO must be 4KB-aligned
+        if (ri->Flags & APPEX_50C_REGION_FLAG_MMIO) {
+            if ((ri->BaseGpa & 0xFFF) != 0) {
+                r->AlignmentFailure = 1;
+                r->FailureMask |= APPEX_50C_FAIL_ALIGNMENT;
+                r->ValidationPassed = 0;
+            }
+        }
+        if (ri->Flags & APPEX_50C_REGION_FLAG_PAGE_TABLE) {
+            if ((ri->BaseGpa & 0xFFF) != 0) {
+                r->AlignmentFailure = 1;
+                r->FailureMask |= APPEX_50C_FAIL_ALIGNMENT;
+                r->ValidationPassed = 0;
+            }
+        }
+
+        // LAPIC MMIO must be at 0xFEE00000
+        if (ri->Type == APPEX_50C_REGION_LAPIC_MMIO) {
+            if (ri->BaseGpa != 0xFEE00000) {
+                r->FailureMask |= APPEX_50C_FAIL_LAPIC_MMIO;
+                r->ValidationPassed = 0;
+            }
+        }
+
+        // IOAPIC MMIO must be at 0xFEC00000
+        if (ri->Type == APPEX_50C_REGION_IOAPIC_MMIO) {
+            if (ri->BaseGpa != 0xFEC00000) {
+                r->FailureMask |= APPEX_50C_FAIL_IOAPIC_MMIO;
+                r->ValidationPassed = 0;
+            }
+        }
+    }
+
+    // Cross-region checks
+    for (i = 0; i < r->RegionCount; i++) {
+        APPEX_50C_GPA_REGION *ri = &r->Regions[i];
+        UINT64 riEnd = ri->BaseGpa + ri->Size - 1;
+
+        for (j = i + 1; j < r->RegionCount; j++) {
+            APPEX_50C_GPA_REGION *rj = &r->Regions[j];
+            UINT64 rjEnd = rj->BaseGpa + rj->Size - 1;
+
+            // Overlap check
+            if (ri->BaseGpa <= rjEnd && rj->BaseGpa <= riEnd) {
+                // Overlap detected - check if it's a RAM vs MMIO conflict
+                UINT64 riMmio = (ri->Flags & APPEX_50C_REGION_FLAG_MMIO) ? 1ULL : 0ULL;
+                UINT64 rjMmio = (rj->Flags & APPEX_50C_REGION_FLAG_MMIO) ? 1ULL : 0ULL;
+
+                // RAM vs MMIO conflict: one is normal RAM, the other is MMIO
+                if (riMmio != rjMmio) {
+                    r->RamMmioConflict = 1;
+                    r->FailureMask |= APPEX_50C_FAIL_RAM_MMIO_CONFLICT;
+                    r->ValidationPassed = 0;
+                }
+
+                // Identical region type = duplicate
+                if (ri->Type == rj->Type) {
+                    r->DuplicateRegionFailure = 1;
+                    r->FailureMask |= APPEX_50C_FAIL_DUPLICATE;
+                    r->ValidationPassed = 0;
+                }
+
+                r->OverlapDetected = 1;
+                r->FailureMask |= APPEX_50C_FAIL_OVERLAP;
+                r->ValidationPassed = 0;
+            }
+        }
+    }
+
+    // Region-specific validation
+    for (i = 0; i < r->RegionCount; i++) {
+        APPEX_50C_GPA_REGION *ri = &r->Regions[i];
+        switch (ri->Type) {
+            case APPEX_50C_REGION_KERNEL_TEXT:
+            case APPEX_50C_REGION_KERNEL_HANDLER:
+            case APPEX_50C_REGION_KERNEL_DATA:
+            case APPEX_50C_REGION_KERNEL_BSS:
+            case APPEX_50C_REGION_KERNEL_STATUS:
+                // These are kernel code/data regions - must not be MMIO
+                if (ri->Flags & APPEX_50C_REGION_FLAG_MMIO) {
+                    r->FailureMask |= APPEX_50C_FAIL_KERNEL;
+                    r->ValidationPassed = 0;
+                }
+                break;
+            case APPEX_50C_REGION_KERNEL_STACK:
+                if (ri->BaseGpa != 0x5000) {
+                    r->FailureMask |= APPEX_50C_FAIL_STACK;
+                    r->ValidationPassed = 0;
+                }
+                break;
+            case APPEX_50C_REGION_PAGE_TABLES:
+                if (ri->BaseGpa != 0x1000 || ri->Size != 0x4000) {
+                    r->FailureMask |= APPEX_50C_FAIL_PAGE_TABLES;
+                    r->ValidationPassed = 0;
+                }
+                break;
+            case APPEX_50C_REGION_ACPI_RSDP:
+            case APPEX_50C_REGION_ACPI_RSDT:
+            case APPEX_50C_REGION_ACPI_MADT:
+                // ACPI must be in the 0xF0000 range
+                if (ri->BaseGpa < 0x000F0000 || ri->BaseGpa > 0x000FFFFF) {
+                    r->FailureMask |= APPEX_50C_FAIL_ACPI;
+                    r->ValidationPassed = 0;
+                }
+                if (ri->Flags & APPEX_50C_REGION_FLAG_MMIO) {
+                    r->FailureMask |= APPEX_50C_FAIL_ACPI;
+                    r->ValidationPassed = 0;
+                }
+                break;
+            case APPEX_50C_REGION_LAPIC_MMIO:
+                if (ri->BaseGpa != 0xFEE00000 || ri->Size != 0x1000) {
+                    r->FailureMask |= APPEX_50C_FAIL_LAPIC_MMIO;
+                    r->ValidationPassed = 0;
+                }
+                if (!(ri->Flags & APPEX_50C_REGION_FLAG_MMIO)) {
+                    r->FailureMask |= APPEX_50C_FAIL_LAPIC_MMIO;
+                    r->ValidationPassed = 0;
+                }
+                break;
+            case APPEX_50C_REGION_IOAPIC_MMIO:
+                if (ri->BaseGpa != 0xFEC00000 || ri->Size != 0x1000) {
+                    r->FailureMask |= APPEX_50C_FAIL_IOAPIC_MMIO;
+                    r->ValidationPassed = 0;
+                }
+                if (!(ri->Flags & APPEX_50C_REGION_FLAG_MMIO)) {
+                    r->FailureMask |= APPEX_50C_FAIL_IOAPIC_MMIO;
+                    r->ValidationPassed = 0;
+                }
+                break;
+        }
+    }
+
+    // Set per-category OK flags based on absence of failures
+    if (!(r->FailureMask & (APPEX_50C_FAIL_KERNEL))) r->KernelRegionOk = 1;
+    if (!(r->FailureMask & (APPEX_50C_FAIL_STACK))) r->StackRegionOk = 1;
+    if (!(r->FailureMask & (APPEX_50C_FAIL_PAGE_TABLES))) r->PageTablesRegionOk = 1;
+    if (!(r->FailureMask & (APPEX_50C_FAIL_ACPI))) r->AcpiRegionsOk = 1;
+    if (!(r->FailureMask & (APPEX_50C_FAIL_LAPIC_MMIO))) r->LapicMmioRegionOk = 1;
+    if (!(r->FailureMask & (APPEX_50C_FAIL_IOAPIC_MMIO))) r->IoapicMmioRegionOk = 1;
+
+    return STATUS_SUCCESS;
+}
+
 NTSTATUS AppexDeviceControl(PDEVICE_OBJECT DeviceObject, PIRP Irp)
 {
     APPEX_DEVICE_EXTENSION* devExt;
@@ -8268,6 +8486,39 @@ NTSTATUS AppexDeviceControl(PDEVICE_OBJECT DeviceObject, PIRP Irp)
 
             ExFreePoolWithTag(safePayloadCopy, '50BS');
             bytesReturned = sizeof(APPEX_50B_SAFE_RUNTIME_RESULT);
+            break;
+        }
+
+        case IOCTL_APPEX_50C_MEMMAP_AUDIT:
+        {
+            extern volatile UINT64 g_50bPreExitTraceCanary, g_50bPostExitTraceCanary;
+            UINT64 buildMarker = ((UINT64)APPEX_DRIVER_VERSION_MAJOR << 48) |
+                                 ((UINT64)APPEX_DRIVER_VERSION_MINOR << 32) |
+                                 ((UINT64)APPEX_DRIVER_VERSION_PATCH << 16) |
+                                 0x0050;
+
+            status = AppexGetBufferedOutput(Irp, irpSp, sizeof(APPEX_50C_MEMMAP_AUDIT_RESULT), &outputBuffer);
+            if (!NT_SUCCESS(status)) break;
+            RtlZeroMemory(outputBuffer, sizeof(APPEX_50C_MEMMAP_AUDIT_RESULT));
+
+            PAPPEX_50C_MEMMAP_AUDIT_RESULT r = (PAPPEX_50C_MEMMAP_AUDIT_RESULT)outputBuffer;
+            r->Size = sizeof(*r);
+            r->Version = APPEX_50C_MEMMAP_VERSION;
+            r->StructMagic = APPEX_50C_MEMMAP_MAGIC;
+            r->StructSize = sizeof(*r);
+            r->MaxRegions = APPEX_50C_MAX_REGIONS;
+            r->RuntimeExecuted = 0;
+            r->VmlaunchExecuted = 0;
+            r->UnsafeRuntimeBlocked = 1;
+            r->ExitTraceMax = APPEX_48R_MAX_EXITS;
+            r->CanaryPreOk = (g_50bPreExitTraceCanary == 0xAAAAAAAA55555555ULL) ? 1ULL : 0ULL;
+            r->CanaryPostOk = (g_50bPostExitTraceCanary == 0x55555555AAAAAAAAULL) ? 1ULL : 0ULL;
+            r->DriverBuildMarker = buildMarker;
+
+            Appex50cBuildMemMap(r);
+            Appex50cValidateMemMap(r);
+
+            bytesReturned = sizeof(APPEX_50C_MEMMAP_AUDIT_RESULT);
             break;
         }
 
