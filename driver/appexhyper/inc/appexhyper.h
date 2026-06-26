@@ -266,6 +266,8 @@ extern "C" {
 #define IOCTL_APPEX_50B_SAFE_RUNTIME                              CTL_CODE(FILE_DEVICE_UNKNOWN, 0x8B2, METHOD_BUFFERED, FILE_ANY_ACCESS)
 // Fase 5.0C-MEMMAP1: Explicit Guest Physical Memory Map Audit
 #define IOCTL_APPEX_50C_MEMMAP_AUDIT                              CTL_CODE(FILE_DEVICE_UNKNOWN, 0x8B3, METHOD_BUFFERED, FILE_ANY_ACCESS)
+// Fase 5.0D-ACPI-CONSUME1: Real Kernel ACPI Table Discovery
+#define IOCTL_APPEX_50D_ACPI_CONSUME_RUNTIME                      CTL_CODE(FILE_DEVICE_UNKNOWN, 0x8B4, METHOD_BUFFERED, FILE_ANY_ACCESS)
 #define IOCTL_APPEX_FREE_GUEST_REGIONS    CTL_CODE(FILE_DEVICE_UNKNOWN, 0x826, METHOD_BUFFERED, FILE_ANY_ACCESS)
 #define IOCTL_APPEX_GET_GUEST_REGIONS     CTL_CODE(FILE_DEVICE_UNKNOWN, 0x827, METHOD_BUFFERED, FILE_ANY_ACCESS)
 
@@ -1725,6 +1727,18 @@ typedef struct _APPEX_48C_OPEN_SOURCE_GUIDED_VMCS_RESULT {
     UINT64 VmcsRegionPa;
     UINT64 FailureMask;
     UINT64 Flags;
+    // 5.0D-CRASH4: VMCS Build diagnostic fields
+    UINT64 VmcsBuildCalled;
+    UINT64 VmcsBuildReturned;
+    UINT64 VmcsBuildStatus;
+    UINT64 VmcsBuildFailureMask;
+    UINT64 VmcsBuildStep;
+    UINT64 VmcsBuildSubstep;
+    UINT64 VmcsBuildLine;
+    UINT64 VmcsBuildVmwriteField;
+    UINT64 VmcsBuildVmwriteValue;
+    UINT64 VmcsBuildInstrError;
+    UINT64 VmcsBuildUnexpectedFailure;
 } APPEX_48C_OPEN_SOURCE_GUIDED_VMCS_RESULT;
 typedef APPEX_48C_OPEN_SOURCE_GUIDED_VMCS_RESULT *PAPPEX_48C_OPEN_SOURCE_GUIDED_VMCS_RESULT;
 
@@ -1742,6 +1756,7 @@ typedef APPEX_48C_OPEN_SOURCE_GUIDED_VMCS_RESULT *PAPPEX_48C_OPEN_SOURCE_GUIDED_
 #define APPEX_48C_FAIL_VMERROR               0x00000800ULL
 #define APPEX_48C_FAIL_VMEXIT_NOT_SEEN       0x00001000ULL
 #define APPEX_48C_FAIL_EXIT_NOT_CPUID        0x00002000ULL
+#define APPEX_48C_FAIL_UNEXPECTED_STATUS     0x00004000ULL
 #define APPEX_48C_FAIL_INSLEN_INVALID        0x00004000ULL
 #define APPEX_48C_FAIL_VMXOFF                0x00008000ULL
 #define APPEX_48C_FAIL_CR4_NOT_RESTORED      0x00010000ULL
@@ -3613,6 +3628,18 @@ typedef struct _APPEX_48V_SECTIONED_PAYLOAD_RESULT {
     UINT64 Cr4Restored;
     UINT64 FailureMask;
     UINT64 Flags;
+    // 5.0D-CRASH4: VMCS Build diagnostic (copied from 48C base)
+    UINT64 VmcsBuildCalled;
+    UINT64 VmcsBuildReturned;
+    UINT64 VmcsBuildStatus;
+    UINT64 VmcsBuildFailureMask;
+    UINT64 VmcsBuildStep;
+    UINT64 VmcsBuildSubstep;
+    UINT64 VmcsBuildLine;
+    UINT64 VmcsBuildVmwriteField;
+    UINT64 VmcsBuildVmwriteValue;
+    UINT64 VmcsBuildInstrError;
+    UINT64 VmcsBuildUnexpectedFailure;
 } APPEX_48V_SECTIONED_PAYLOAD_RESULT;
 typedef APPEX_48V_SECTIONED_PAYLOAD_RESULT *PAPPEX_48V_SECTIONED_PAYLOAD_RESULT;
 
@@ -4750,6 +4777,17 @@ typedef struct _APPEX_50B_SAFE_RUNTIME_RESULT {
     UINT64 VmxoffSucceededFinal;
     UINT64 FailureMask;
     UINT64 Flags;
+    // 5.0D-CRASH4: VMCS Build diagnostic (copied from loader)
+    UINT64 VmcsBuildCalled;
+    UINT64 VmcsBuildReturned;
+    UINT64 VmcsBuildStatus;
+    UINT64 VmcsBuildFailureMask;
+    UINT64 VmcsBuildStep;
+    UINT64 VmcsBuildSubstep;
+    UINT64 VmcsBuildLine;
+    UINT64 VmcsBuildVmwriteField;
+    UINT64 VmcsBuildInstrError;
+    UINT64 VmcsBuildUnexpectedFailure;
 } APPEX_50B_SAFE_RUNTIME_RESULT;
 typedef APPEX_50B_SAFE_RUNTIME_RESULT *PAPPEX_50B_SAFE_RUNTIME_RESULT;
 
@@ -4845,6 +4883,94 @@ typedef struct _APPEX_50C_MEMMAP_AUDIT_RESULT {
     APPEX_50C_GPA_REGION Regions[APPEX_50C_MAX_REGIONS];
 } APPEX_50C_MEMMAP_AUDIT_RESULT;
 typedef APPEX_50C_MEMMAP_AUDIT_RESULT *PAPPEX_50C_MEMMAP_AUDIT_RESULT;
+
+// ---- 5.0D-ACPI-CONSUME1: Real Kernel ACPI Table Discovery ----
+// 5.0D-CRASH1: Post-BSOD version with kill switch, audit fields, EPT layout audit
+#define APPEX_50D_ACPI_CONSUME_MAGIC   0x31444E55434F5041ULL  // 'APOCUND1'
+#define APPEX_50D_ACPI_CONSUME_VERSION 2  // Bumped: added AcpiEptLayoutOk, AcpiGuestPtOk
+#define APPEX_50D_ACPI_CONSUME_MAX_SERIAL 64
+
+#define APPEX_50D_FAIL_RSDP             0x00000001ULL
+#define APPEX_50D_FAIL_RSDT             0x00000002ULL
+#define APPEX_50D_FAIL_MADT             0x00000004ULL
+#define APPEX_50D_FAIL_MADT_ENTRIES     0x00000008ULL
+#define APPEX_50D_FAIL_LAPIC_BASE       0x00000010ULL
+#define APPEX_50D_FAIL_IOAPIC_BASE      0x00000020ULL
+#define APPEX_50D_FAIL_SAFE_ABORT       0x00000040ULL
+#define APPEX_50D_FAIL_CANARY_PRE       0x00000080ULL
+#define APPEX_50D_FAIL_CANARY_POST      0x00000100ULL
+#define APPEX_50D_FAIL_TRUNCATED        0x00000200ULL
+#define APPEX_50D_FAIL_OVERFLOW         0x00000400ULL
+#define APPEX_50D_FAIL_VMLAUNCH         0x00000800ULL
+#define APPEX_50D_FAIL_VMXOFF           0x00001000ULL
+#define APPEX_50D_FAIL_EPT_LAYOUT       0x00002000ULL
+#define APPEX_50D_FAIL_GUEST_PT         0x00004000ULL
+
+typedef struct _APPEX_50D_ACPI_CONSUME_RESULT {
+    UINT32 Size;
+    UINT32 Version;
+    UINT64 StructMagic;
+    UINT64 StructSize;
+    UINT64 SafeRuntime;
+    UINT64 SafeAbort;
+    UINT64 FailureMask;
+    // Kernel serial
+    UINT64 KernelLoaded;
+    UINT64 KernelEntryReached;
+    UINT64 KernelDoneReached;
+    UINT64 FirstCom1OutputByte;
+    UINT64 CleanSerialLength;
+    UCHAR  CleanSerial[APPEX_50D_ACPI_CONSUME_MAX_SERIAL];
+    UINT64 CleanSerialHexLength;
+    UCHAR  CleanSerialHex[APPEX_50D_ACPI_CONSUME_MAX_SERIAL * 3];
+    // ACPI discovery
+    UINT64 RsdpFound;
+    UINT64 RsdpSignatureOk;
+    UINT64 RsdpGpa;
+    UINT64 RsdtFound;
+    UINT64 RsdtSignatureOk;
+    UINT64 RsdtGpa;
+    UINT64 MadtFound;
+    UINT64 MadtSignatureOk;
+    UINT64 MadtGpa;
+    UINT64 MadtLapicBase;
+    UINT64 MadtLapicBaseOk;
+    UINT64 MadtCpuLapicFound;
+    UINT64 MadtCpuLapicEnabled;
+    UINT64 MadtIoapicFound;
+    UINT64 MadtIoapicBase;
+    UINT64 MadtIoapicBaseOk;
+    // Runtime/timer
+    UINT64 LapicMmioMappedInGuestPt;
+    UINT64 GuestUsedLapicEoi;
+    UINT64 LapicEoiWriteCount;
+    UINT64 CountSet;
+    UINT64 CountDec;
+    UINT64 LapicTimerGeneratedCount;
+    UINT64 VirtualIrqInjectedCount;
+    UINT64 TickCounterFinal;
+    UINT64 HitM;
+    UINT64 ExceptionExitCount;
+    UINT64 LastExceptionVector;
+    UINT64 FinalExitReasonRaw;
+    UINT64 FinalExitBasicReason;
+    UINT64 VmlaunchSucceeded;
+    UINT64 VmxoffSucceeded;
+    // Hardening
+    UINT64 ExitTraceMax;
+    UINT64 ExitTraceUsed;
+    UINT64 ExitTraceOverflowCount;
+    UINT64 ExitTraceTruncated;
+    UINT64 CanaryPreOkBefore;
+    UINT64 CanaryPostOkBefore;
+    UINT64 CanaryPreOkAfter;
+    UINT64 CanaryPostOkAfter;
+    UINT64 UnsafeRuntimeBlocked;
+    // 5.0D-CRASH1: ACPI EPT layout audit (added post-BSOD)
+    UINT64 AcpiEptLayoutOk;
+    UINT64 AcpiGuestPtOk;
+} APPEX_50D_ACPI_CONSUME_RESULT;
+typedef APPEX_50D_ACPI_CONSUME_RESULT *PAPPEX_50D_ACPI_CONSUME_RESULT;
 
 typedef struct _APPEX_GUEST_PAYLOAD_HEADER {
     UINT32 Magic;

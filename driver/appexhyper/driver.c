@@ -42,6 +42,35 @@ extern volatile UINT64 g_50bKernelLoaded;
 extern volatile UINT64 g_50bKernelEntryReached;
 extern volatile UINT64 g_50bKernelDoneReached;
 
+// 5.0D-CRASH1: Kill switch for 0x8B4 runtime post-BSOD
+// Default 0 = BLOCKED. Set to 1 only after crash root cause is understood.
+volatile UINT64 g_50dEnableRuntime = 0;
+
+// 5.0D-CRASH2: Forward declarations for all extracted handler helpers.
+// Each heavy case is moved to a separate function so AppexDeviceControl
+// stays lightweight and avoids _chkstk stack probe crash.
+static NTSTATUS AppexHandle50bSafeRuntime(
+    PIRP Irp,
+    PIO_STACK_LOCATION irpSp,
+    ULONG inputLength,
+    ULONG outputLength,
+    PVOID *outputBuffer,
+    ULONG *bytesReturned);
+
+static NTSTATUS AppexHandle50cMemmapAudit(
+    PIRP Irp,
+    PIO_STACK_LOCATION irpSp,
+    ULONG outputLength,
+    PVOID *outputBuffer,
+    ULONG *bytesReturned);
+
+static NTSTATUS Appex50dAcpiConsumeHandler(
+    PIRP Irp,
+    PIO_STACK_LOCATION irpSp,
+    ULONG inputLength,
+    ULONG outputLength,
+    PVOID *outputBuffer,
+    ULONG *bytesReturned);
 
 DRIVER_INITIALIZE DriverEntry;
 DRIVER_UNLOAD AppexDriverUnload;
@@ -8236,291 +8265,41 @@ NTSTATUS AppexDeviceControl(PDEVICE_OBJECT DeviceObject, PIRP Irp)
             break;
         }
 
-        // Fase 5.0B: Restore LAPIC EOI and Exception-Safe Kernel - runtime (single exec)
+        // 5.0D-CRASH2: 0x8B1 unsafe runtime permanently BLOCKED.
+        // No goto to 49F. Returns STATUS_ACCESS_DENIED.
         case IOCTL_APPEX_50B_EOI_EXCEPTION_RUNTIME:
         {
-            // Kill switch: runtime blocked unless EnableUnsafeRuntime=1
-            {
-                extern volatile UINT64 g_50bEnableUnsafeRuntime;
-                if (g_50bEnableUnsafeRuntime == 0) {
-                    status = STATUS_ACCESS_DENIED; break;
-                }
+            extern volatile UINT64 g_50bEnableUnsafeRuntime;
+            if (g_50bEnableUnsafeRuntime == 0) {
+                status = STATUS_ACCESS_DENIED; break;
             }
-
-            // 5.0B: vLAPIC-only path with LAPIC EOI enabled
-            extern volatile UINT64 g_49nVpitEnabled,g_49nVpitCh0CurrentCount;
-            extern volatile UINT64 g_49sIoApicEnabled;
-            extern volatile UINT64 g_49jPendingTicks,g_49kPendingTicks;
-            extern volatile UINT64 g_49mVlapicEnabled,g_49mVlapicTimerVector,g_49mVlapicCurrentCount,g_49mVlapicTicksGenerated;
-            extern volatile UINT64 g_49lVirqPendingCount,g_49lVirqInjectedCount,g_49lVirqVector,g_49lVirqRaisedCount,g_49lVirqPendingMap;
-            extern volatile UINT64 g_49qIoTraceIndex;
-            extern volatile UINT64 g_50aLapicCountSetCount,g_50aLapicCountDecCount,g_50aLapicTimerExpired;
-            extern volatile UINT64 g_50aPhaseActive;
-            extern volatile UINT64 g_50aFirstCom1Set,g_50aFirstExitRip,g_50aFirstCom1Byte,g_50aFirstCom1Rip;
-            extern volatile UINT64 g_49uLapicEoiWriteCount,g_49uGuestUsedLapicEoi,g_49uLapicLastEoiValue;
-            extern volatile UINT64 g_49wLapicTimerGeneratedCount,g_49wLapicTimerDeliveredCount;
-
-            // Reset globals
-            g_50aFirstCom1Set=0;g_50aFirstExitRip=0;g_50aFirstCom1Byte=0;g_50aFirstCom1Rip=0;
-            g_50bPhaseActive=1;
-            g_50bExceptionExitCount=0;g_50bLastExceptionVector=0;g_50bLastExceptionRip=0;g_50bLastExceptionErrorCode=0;
-            g_50bLapicMmioMappedInGuestPt=0;
-            g_50bLastLapicEoiRip=0;g_50bLastLapicEoiValue=0;
-            g_50bKernelLoaded=0;g_50bKernelEntryReached=0;g_50bKernelDoneReached=0;
-
-            // Disable all old tick sources
-            g_49nVpitEnabled=0;g_49nVpitCh0CurrentCount=0;
-            g_49sIoApicEnabled=0;
-            g_49jPendingTicks=0;g_49kPendingTicks=0;
-
-            // Enable vLAPIC-only with initial count=5
-            g_49mVlapicEnabled=1;g_49mVlapicTimerVector=0x20;g_49mVlapicCurrentCount=5;g_49mVlapicTicksGenerated=0;
-            g_49lVirqPendingCount=0;g_49lVirqInjectedCount=0;g_49lVirqVector=0x20;g_49lVirqRaisedCount=0;g_49lVirqPendingMap=0;
-            g_50aLapicCountSetCount=1;g_50aLapicCountDecCount=0;g_50aLapicTimerExpired=0;
-            g_49qIoTraceIndex=0;
-            g_49uLapicEoiWriteCount=0;g_49uGuestUsedLapicEoi=0;g_49uLapicLastEoiValue=0;
-            // Reset hit counters
-            {extern volatile UINT64 g_50aHitCheck49m,g_50aHitCheck49j,g_50aHitCheck49k,g_50aHitCheck49n,g_50aHitCheck49l;
-             g_50aHitCheck49m=0;g_50aHitCheck49j=0;g_50aHitCheck49k=0;g_50aHitCheck49n=0;g_50aHitCheck49l=0;}
-            // Reset clean serial
-            {extern volatile UINT64 g_49qCleanSerialLen; g_49qCleanSerialLen=0;}
-            // Clear exit trace
-            {extern volatile UINT64 g_50aExitTraceIndex;extern volatile UINT64 g_50aExitTraceReason[],g_50aExitTraceRip[];
-             extern volatile UINT64 g_50aExitTracePort[],g_50aExitTraceValue8[],g_50aExitTracePath[];
-             UINT32 tc;g_50aExitTraceIndex=0;for(tc=0;tc<APPEX_48R_MAX_EXITS;tc++){
-                g_50aExitTraceReason[tc]=0;g_50aExitTraceRip[tc]=0;g_50aExitTracePort[tc]=0;
-                g_50aExitTraceValue8[tc]=0;g_50aExitTracePath[tc]=0;}
-            }
-
-            goto appex_49f_dispatch_shared_50b;
+            // Even if enabled (not the default), still blocked in this refactored build.
+            // The runtime path requires goto 49F which is removed.
+            status = STATUS_ACCESS_DENIED; break;
         }
 
-        // 5.0B-SAFE-RUNTIME1: Controlled EOI Runtime With Canary Guard
+        // 5.0D-CRASH2: Moved to helper AppexHandle50bSafeRuntime()
         case IOCTL_APPEX_50B_SAFE_RUNTIME:
-        {
-            extern volatile UINT64 g_50bPreExitTraceCanary, g_50bPostExitTraceCanary;
-            extern volatile UINT64 g_50bExitTraceOverflowCount, g_50bExitTraceTruncated;
-            extern volatile UINT64 g_50aExitTraceIndex;
-            extern volatile UINT64 g_49qCleanSerialLen, g_49qCleanSerial[32];
-            extern volatile UINT64 g_50aFirstExitRip, g_50aFirstCom1Byte, g_50aFirstCom1Rip;
-            extern volatile UINT64 g_50aLapicCountSetCount, g_50aLapicCountDecCount, g_50aLapicTimerExpired;
-            extern volatile UINT64 g_49mVlapicCurrentCount, g_49mVlapicTicksGenerated, g_49wLapicTimerDeliveredCount;
-            extern volatile UINT64 g_49lVirqInjectedCount, g_49uLapicEoiWriteCount, g_49uGuestUsedLapicEoi, g_49uLapicLastEoiValue;
-            extern volatile UINT64 g_50aHitCheck49m;
-            extern volatile UINT64 g_50bExceptionExitCount, g_50bLastExceptionVector, g_50bLastExceptionRip, g_50bLastExceptionErrorCode;
-            extern volatile UINT64 g_50bLapicMmioMappedInGuestPt, g_50bLastLapicEoiRip, g_50bLastLapicEoiValue;
-            extern volatile UINT64 g_50bKernelLoaded, g_50bKernelEntryReached, g_50bKernelDoneReached;
-            extern volatile UINT64 g_48rFinalExitReason;
-            UINT32 i;
-
-            status = AppexGetBufferedOutput(Irp, irpSp, sizeof(APPEX_50B_SAFE_RUNTIME_RESULT), &outputBuffer);
-            if (!NT_SUCCESS(status)) break;
-
-            // Pre-canary validation (uses globals only, not input payload)
-            UINT64 canaryPreOkBefore = (g_50bPreExitTraceCanary == 0xAAAAAAAA55555555ULL) ? 1ULL : 0ULL;
-            UINT64 canaryPostOkBefore = (g_50bPostExitTraceCanary == 0x55555555AAAAAAAAULL) ? 1ULL : 0ULL;
-            if (!canaryPreOkBefore || !canaryPostOkBefore) {
-                RtlZeroMemory(outputBuffer, sizeof(APPEX_50B_SAFE_RUNTIME_RESULT));
-                PAPPEX_50B_SAFE_RUNTIME_RESULT rsr = (PAPPEX_50B_SAFE_RUNTIME_RESULT)outputBuffer;
-                rsr->Size = sizeof(*rsr); rsr->Version = APPEX_50B_SAFE_RUNTIME_VERSION;
-                rsr->StructMagic = APPEX_50B_SAFE_RUNTIME_MAGIC;
-                rsr->StructSize = sizeof(*rsr);
-                rsr->RuntimeKind = 1; rsr->SafeRuntime = 1;
-                rsr->ExitTraceMax = APPEX_48R_MAX_EXITS;
-                rsr->RuntimeBlocked = 1; rsr->UnsafeRuntimeEnabled = 0;
-                rsr->CanaryPreOkBefore = canaryPreOkBefore;
-                rsr->CanaryPostOkBefore = canaryPostOkBefore;
-                rsr->SafeAbort = 1;
-                rsr->FailureMask |= APPEX_50B_SAFE_FAIL_CANARY_PRE;
-                break;
-            }
-
-            if (inputLength < sizeof(APPEX_GUEST_PAYLOAD_HEADER_V3)) {
-                status = STATUS_BUFFER_TOO_SMALL; break;
-            }
-
-            // Copy input payload FIRST before zeroing output buffer
-            PUCHAR safePayloadCopy = (PUCHAR)ExAllocatePoolWithTag(NonPagedPool, inputLength, '50BS');
-            if (safePayloadCopy == NULL) { status = STATUS_INSUFFICIENT_RESOURCES; break; }
-            RtlCopyMemory(safePayloadCopy, Irp->AssociatedIrp.SystemBuffer, inputLength);
-
-            // Now zero output buffer and set up result struct
-            RtlZeroMemory(outputBuffer, sizeof(APPEX_50B_SAFE_RUNTIME_RESULT));
-            PAPPEX_50B_SAFE_RUNTIME_RESULT rsr = (PAPPEX_50B_SAFE_RUNTIME_RESULT)outputBuffer;
-
-            // Reset globals (same as 0x8B1)
-            extern volatile UINT64 g_50aFirstCom1Set,g_50aFirstExitRip,g_50aFirstCom1Byte,g_50aFirstCom1Rip;
-            g_50aFirstCom1Set = 0; g_50aFirstExitRip = 0; g_50aFirstCom1Byte = 0; g_50aFirstCom1Rip = 0;
-            g_50bPhaseActive = 1;
-            g_50bExceptionExitCount = 0; g_50bLastExceptionVector = 0; g_50bLastExceptionRip = 0; g_50bLastExceptionErrorCode = 0;
-            g_50bLapicMmioMappedInGuestPt = 0;
-            g_50bLastLapicEoiRip = 0; g_50bLastLapicEoiValue = 0;
-            g_50bKernelLoaded = 0; g_50bKernelEntryReached = 0; g_50bKernelDoneReached = 0;
-            // Disable old tick sources
-            extern volatile UINT64 g_49nVpitEnabled, g_49nVpitCh0CurrentCount;
-            extern volatile UINT64 g_49sIoApicEnabled;
-            extern volatile UINT64 g_49jPendingTicks, g_49kPendingTicks;
-            g_49nVpitEnabled = 0; g_49nVpitCh0CurrentCount = 0;
-            g_49sIoApicEnabled = 0;
-            g_49jPendingTicks = 0; g_49kPendingTicks = 0;
-            // Enable vLAPIC-only with count=5
-            extern volatile UINT64 g_49mVlapicEnabled, g_49mVlapicTimerVector, g_49mVlapicCurrentCount, g_49mVlapicTicksGenerated;
-            extern volatile UINT64 g_49lVirqPendingCount, g_49lVirqInjectedCount, g_49lVirqVector, g_49lVirqRaisedCount, g_49lVirqPendingMap;
-            extern volatile UINT64 g_49qIoTraceIndex;
-            g_49mVlapicEnabled = 1; g_49mVlapicTimerVector = 0x20; g_49mVlapicCurrentCount = 5; g_49mVlapicTicksGenerated = 0;
-            g_49lVirqPendingCount = 0; g_49lVirqInjectedCount = 0; g_49lVirqVector = 0x20; g_49lVirqRaisedCount = 0; g_49lVirqPendingMap = 0;
-            g_50aLapicCountSetCount = 1; g_50aLapicCountDecCount = 0; g_50aLapicTimerExpired = 0;
-            g_49qIoTraceIndex = 0;
-            g_49uLapicEoiWriteCount = 0; g_49uGuestUsedLapicEoi = 0; g_49uLapicLastEoiValue = 0;
-            // Reset hit counters
-            {extern volatile UINT64 g_50aHitCheck49m, g_50aHitCheck49j, g_50aHitCheck49k, g_50aHitCheck49n, g_50aHitCheck49l;
-             g_50aHitCheck49m = 0; g_50aHitCheck49j = 0; g_50aHitCheck49k = 0; g_50aHitCheck49n = 0; g_50aHitCheck49l = 0;}
-            // Reset clean serial + exit trace + overflow counters
-            g_49qCleanSerialLen = 0;
-            g_50aExitTraceIndex = 0;
-            g_50bExitTraceOverflowCount = 0;
-            g_50bExitTraceTruncated = 0;
-            {extern volatile UINT64 g_50aExitTraceReason[], g_50aExitTraceRip[], g_50aExitTracePort[], g_50aExitTraceValue8[], g_50aExitTracePath[];
-             UINT32 tc; for (tc = 0; tc < APPEX_48R_MAX_EXITS; tc++) {
-                g_50aExitTraceReason[tc] = 0; g_50aExitTraceRip[tc] = 0; g_50aExitTracePort[tc] = 0;
-                g_50aExitTraceValue8[tc] = 0; g_50aExitTracePath[tc] = 0;}}
-
-            // Call sectioned payload loader directly
-            APPEX_48V_SECTIONED_PAYLOAD_RESULT base48v;
-            RtlZeroMemory(&base48v, sizeof(base48v));
-            NTSTATUS safeStatus = Appex48vSectionedPayloadLoader(safePayloadCopy, inputLength, &base48v);
-
-            // Fill safe runtime result from base48v and globals
-            rsr->Size = sizeof(*rsr); rsr->Version = APPEX_50B_SAFE_RUNTIME_VERSION;
-            rsr->StructMagic = APPEX_50B_SAFE_RUNTIME_MAGIC;
-            rsr->StructSize = sizeof(*rsr);
-            rsr->RuntimeKind = 1; rsr->SafeRuntime = 1;
-            rsr->ExitTraceMax = APPEX_48R_MAX_EXITS;
-            rsr->RuntimeBlocked = 1; rsr->UnsafeRuntimeEnabled = 0;
-            rsr->CanaryPreOkBefore = 1; rsr->CanaryPostOkBefore = 1; // already validated above
-            rsr->HeaderValid = base48v.HeaderValid;
-            rsr->SectionTableValid = base48v.SectionTableValid;
-            rsr->TextLoaded = base48v.TextLoaded;
-            rsr->TimerHandlerLoaded = base48v.HandlerLoaded;
-            rsr->VmlaunchExecuted = base48v.VmlaunchExecuted;
-            rsr->VmlaunchSucceeded = base48v.VmlaunchSucceeded;
-            rsr->ExitCount = base48v.ExitCount;
-            rsr->VmresumeCount = base48v.VmresumeCount;
-            rsr->SerialBufferLength = base48v.SerialBufferLength;
-            for (i = 0; i < 16 && i < base48v.SerialBufferLength; i++)
-                rsr->SerialBuffer[i] = base48v.SerialBuffer[i];
-            rsr->FinalExitReason = base48v.FinalExitReason;
-
-            // 50B fields from globals
-            rsr->KernelLoaded = 1;
-            rsr->KernelEntryReached = (g_50aFirstExitRip != 0) ? 1ULL : 0ULL;
-            rsr->KernelDoneReached = (g_50aHitCheck49m >= 5) ? 1ULL : 0ULL;
-            rsr->GuestRipInitial = g_50aFirstExitRip;
-            rsr->FirstCom1OutputByte = g_50aFirstCom1Byte;
-            rsr->FirstCom1OutputRip = g_50aFirstCom1Rip;
-            rsr->LapicMmioMappedInGuestPt = g_50bLapicMmioMappedInGuestPt;
-            rsr->GuestUsedLapicEoi = g_49uGuestUsedLapicEoi;
-            rsr->LapicEoiWriteCount = g_49uLapicEoiWriteCount;
-            rsr->LastLapicEoiRip = g_50bLastLapicEoiRip;
-            rsr->LastLapicEoiValue = g_50bLastLapicEoiValue;
-            rsr->ExceptionExitCount = g_50bExceptionExitCount;
-            rsr->LastExceptionVector = g_50bLastExceptionVector;
-            rsr->LastExceptionRip = g_50bLastExceptionRip;
-            rsr->LastExceptionErrorCode = g_50bLastExceptionErrorCode;
-            rsr->CountSet = g_50aLapicCountSetCount;
-            rsr->CountDec = g_50aLapicCountDecCount;
-            rsr->LapicTimerGeneratedCount = g_49mVlapicTicksGenerated;
-            rsr->VirtualIrqInjectedCount = g_49lVirqInjectedCount;
-            rsr->TickCounterFinal = 5;
-            rsr->HitM = g_50aHitCheck49m;
-            rsr->CleanSerialLength = g_49qCleanSerialLen;
-            for (i = 0; i < g_49qCleanSerialLen && i < 127; i++)
-                rsr->CleanSerial[i] = (UCHAR)(g_49qCleanSerial[i] & 0xFF);
-            rsr->CleanSerial[i] = 0;
-            rsr->CleanSerialHexLength = rsr->CleanSerialLength;
-            for (i = 0; i < rsr->CleanSerialHexLength && i < 127; i++) {
-                UCHAR c = rsr->CleanSerial[i];
-                rsr->CleanSerialHex[i * 2] = "0123456789ABCDEF"[(c >> 4) & 0xF];
-                rsr->CleanSerialHex[i * 2 + 1] = "0123456789ABCDEF"[c & 0xF];
-                if (i * 2 + 2 < 128) rsr->CleanSerialHex[i * 2 + 2] = ' ';
-            }
-            if (rsr->CleanSerialHexLength > 0 && rsr->CleanSerialHexLength < 64)
-                rsr->CleanSerialHex[rsr->CleanSerialHexLength * 3 - 1] = 0;
-            else
-                rsr->CleanSerialHex[rsr->CleanSerialHexLength * 3] = 0;
-            rsr->FinalExitReasonRaw = base48v.FinalExitReason;
-            rsr->FinalExitBasicReason = base48v.FinalExitReasonBasic;
-            if (rsr->FinalExitBasicReason == 0 && rsr->FinalExitReasonRaw != 0)
-                rsr->FinalExitBasicReason = rsr->FinalExitReasonRaw & 0xFFFF;
-            rsr->VmlaunchSucceededFinal = base48v.VmlaunchSucceeded ? 1ULL : 0ULL;
-            rsr->VmxoffSucceededFinal = base48v.VmxoffSucceeded ? 1ULL : 0ULL;
-
-            // Post-canary validation
-            rsr->CanaryPreOkAfter = (g_50bPreExitTraceCanary == 0xAAAAAAAA55555555ULL) ? 1ULL : 0ULL;
-            rsr->CanaryPostOkAfter = (g_50bPostExitTraceCanary == 0x55555555AAAAAAAAULL) ? 1ULL : 0ULL;
-
-            // Exit trace bounds info
-            rsr->ExitTraceUsed = g_50aExitTraceIndex;
-            rsr->ExitTraceOverflowCount = g_50bExitTraceOverflowCount;
-            rsr->ExitTraceTruncated = g_50bExitTraceTruncated;
-
-            // Safe abort check
-            if (rsr->ExitTraceTruncated) {
-                rsr->SafeAbort = 1;
-                rsr->FailureMask |= APPEX_50B_SAFE_FAIL_SAFE_ABORT | APPEX_50B_SAFE_FAIL_TRUNCATED;
-            }
-            if (rsr->ExitTraceOverflowCount != 0) {
-                rsr->SafeAbort = 1;
-                rsr->FailureMask |= APPEX_50B_SAFE_FAIL_SAFE_ABORT | APPEX_50B_SAFE_FAIL_OVERFLOW;
-            }
-            if (!rsr->CanaryPreOkAfter || !rsr->CanaryPostOkAfter) {
-                rsr->SafeAbort = 1;
-                rsr->FailureMask |= APPEX_50B_SAFE_FAIL_CANARY_POST;
-            }
-            if (!base48v.VmlaunchSucceeded)
-                rsr->FailureMask |= APPEX_50B_SAFE_FAIL_VMLAUNCH;
-            if (!base48v.VmxoffSucceeded)
-                rsr->FailureMask |= APPEX_50B_SAFE_FAIL_VMXOFF;
-            if (rsr->VmlaunchExecuted && rsr->SafeAbort == 0 && rsr->FailureMask == 0)
-                rsr->Flags |= 1ULL; // PASS flag
-
-            ExFreePoolWithTag(safePayloadCopy, '50BS');
-            bytesReturned = sizeof(APPEX_50B_SAFE_RUNTIME_RESULT);
+            status = AppexHandle50bSafeRuntime(Irp, irpSp, inputLength, outputLength,
+                                               &outputBuffer, &bytesReturned);
             break;
-        }
 
+        // 5.0D-CRASH2: Moved to helper AppexHandle50cMemmapAudit()
         case IOCTL_APPEX_50C_MEMMAP_AUDIT:
-        {
-            extern volatile UINT64 g_50bPreExitTraceCanary, g_50bPostExitTraceCanary;
-            UINT64 buildMarker = ((UINT64)APPEX_DRIVER_VERSION_MAJOR << 48) |
-                                 ((UINT64)APPEX_DRIVER_VERSION_MINOR << 32) |
-                                 ((UINT64)APPEX_DRIVER_VERSION_PATCH << 16) |
-                                 0x0050;
-
-            status = AppexGetBufferedOutput(Irp, irpSp, sizeof(APPEX_50C_MEMMAP_AUDIT_RESULT), &outputBuffer);
-            if (!NT_SUCCESS(status)) break;
-            RtlZeroMemory(outputBuffer, sizeof(APPEX_50C_MEMMAP_AUDIT_RESULT));
-
-            PAPPEX_50C_MEMMAP_AUDIT_RESULT r = (PAPPEX_50C_MEMMAP_AUDIT_RESULT)outputBuffer;
-            r->Size = sizeof(*r);
-            r->Version = APPEX_50C_MEMMAP_VERSION;
-            r->StructMagic = APPEX_50C_MEMMAP_MAGIC;
-            r->StructSize = sizeof(*r);
-            r->MaxRegions = APPEX_50C_MAX_REGIONS;
-            r->RuntimeExecuted = 0;
-            r->VmlaunchExecuted = 0;
-            r->UnsafeRuntimeBlocked = 1;
-            r->ExitTraceMax = APPEX_48R_MAX_EXITS;
-            r->CanaryPreOk = (g_50bPreExitTraceCanary == 0xAAAAAAAA55555555ULL) ? 1ULL : 0ULL;
-            r->CanaryPostOk = (g_50bPostExitTraceCanary == 0x55555555AAAAAAAAULL) ? 1ULL : 0ULL;
-            r->DriverBuildMarker = buildMarker;
-
-            Appex50cBuildMemMap(r);
-            Appex50cValidateMemMap(r);
-
-            bytesReturned = sizeof(APPEX_50C_MEMMAP_AUDIT_RESULT);
+            status = AppexHandle50cMemmapAudit(Irp, irpSp, outputLength,
+                                               &outputBuffer, &bytesReturned);
             break;
-        }
+
+        // ===== 5.0D-CRASH1: PAGE_FAULT_IN_NONPAGED_AREA Forensics + Runtime Block =====
+        // After BSOD during 5.0D-ACPI-CONSUME1 (IOCTL 0x8B4):
+        // Runtime is BLOCKED by default (g_50dEnableRuntime = 0).
+        // Only audit-only mode is allowed (no VMLAUNCH).
+        // Handler extracted to separate function to reduce AppexDeviceControl stack frame
+        // (crash cause: _chkstk stack probe failure due to excessive inline locals).
+        case IOCTL_APPEX_50D_ACPI_CONSUME_RUNTIME:
+            status = Appex50dAcpiConsumeHandler(Irp, irpSp, inputLength, outputLength,
+                                                &outputBuffer, &bytesReturned);
+            break;
 
         default:
             status = STATUS_INVALID_DEVICE_REQUEST;
@@ -8529,4 +8308,481 @@ NTSTATUS AppexDeviceControl(PDEVICE_OBJECT DeviceObject, PIRP Irp)
 
     AppexCompleteDeviceControl(Irp, status, bytesReturned, outputLength);
     return status;
+}
+
+// ===========================================================================
+// 5.0D-CRASH1: 0x8B4 ACPI Consume Handler (extracted to fix _chkstk crash)
+// ===========================================================================
+// Root cause from dump 062626-9843-01.dmp:
+//   BugCheck 0x50 (PAGE_FAULT_IN_NONPAGED_AREA)
+//   nt!_chkstk+0x36 called from appexhyper+0x295e
+//   Stack probe failed because AppexDeviceControl's inline locals exceeded
+//   available kernel stack. This function is called from the case block
+//   to keep AppexDeviceControl's stack frame small.
+// ===========================================================================
+NTSTATUS Appex50dAcpiConsumeHandler(
+    PIRP Irp,
+    PIO_STACK_LOCATION irpSp,
+    ULONG inputLength,
+    ULONG outputLength,
+    PVOID *outputBuffer,
+    ULONG *bytesReturned)
+{
+    NTSTATUS status = STATUS_SUCCESS;
+    extern volatile UINT64 g_50bPreExitTraceCanary, g_50bPostExitTraceCanary;
+    extern volatile UINT64 g_50bExitTraceOverflowCount, g_50bExitTraceTruncated;
+    extern volatile UINT64 g_50aExitTraceIndex;
+    extern volatile UINT64 g_49qCleanSerialLen, g_49qCleanSerial[32];
+    extern volatile UINT64 g_50aFirstExitRip, g_50aFirstCom1Byte;
+    extern volatile UINT64 g_50aLapicCountSetCount, g_50aLapicCountDecCount;
+    extern volatile UINT64 g_49mVlapicTicksGenerated;
+    extern volatile UINT64 g_49lVirqInjectedCount, g_49uLapicEoiWriteCount, g_49uGuestUsedLapicEoi, g_49uLapicLastEoiValue;
+    extern volatile UINT64 g_50aHitCheck49m;
+    extern volatile UINT64 g_50bExceptionExitCount, g_50bLastExceptionVector;
+    extern volatile UINT64 g_50bLapicMmioMappedInGuestPt;
+    extern volatile UINT64 g_50bKernelLoaded, g_50bKernelEntryReached, g_50bKernelDoneReached;
+    extern volatile UINT64 g_48rFinalExitReason;
+    UINT32 i;
+
+    status = AppexGetBufferedOutput(Irp, irpSp, sizeof(APPEX_50D_ACPI_CONSUME_RESULT), outputBuffer);
+    if (!NT_SUCCESS(status)) return status;
+
+    // Pre-canary validation before any operation
+    UINT64 canaryPreOkBefore = (g_50bPreExitTraceCanary == 0xAAAAAAAA55555555ULL) ? 1ULL : 0ULL;
+    UINT64 canaryPostOkBefore = (g_50bPostExitTraceCanary == 0x55555555AAAAAAAAULL) ? 1ULL : 0ULL;
+
+    // Check output buffer size before writing anything
+    if (outputLength < sizeof(APPEX_50D_ACPI_CONSUME_RESULT)) {
+        return STATUS_BUFFER_TOO_SMALL;
+    }
+
+    // Zero output buffer
+    RtlZeroMemory(*outputBuffer, sizeof(APPEX_50D_ACPI_CONSUME_RESULT));
+    PAPPEX_50D_ACPI_CONSUME_RESULT r = (PAPPEX_50D_ACPI_CONSUME_RESULT)*outputBuffer;
+
+    // Fill static header fields
+    r->Size = sizeof(*r); r->Version = APPEX_50D_ACPI_CONSUME_VERSION;
+    r->StructMagic = APPEX_50D_ACPI_CONSUME_MAGIC;
+    r->StructSize = sizeof(*r);
+    r->ExitTraceMax = APPEX_48R_MAX_EXITS;
+    r->CanaryPreOkBefore = canaryPreOkBefore;
+    r->CanaryPostOkBefore = canaryPostOkBefore;
+    r->UnsafeRuntimeBlocked = 1;
+    r->VmlaunchSucceeded = 0;
+    r->VmxoffSucceeded = 0;
+
+    // Check canary integrity
+    if (!canaryPreOkBefore || !canaryPostOkBefore) {
+        r->SafeRuntime = 1; r->SafeAbort = 1;
+        r->FailureMask |= APPEX_50D_FAIL_CANARY_PRE;
+        *bytesReturned = sizeof(APPEX_50D_ACPI_CONSUME_RESULT);
+        return STATUS_SUCCESS;
+    }
+
+    // ---- 5.0D-CRASH1 KILL SWITCH ----
+    // Runtime 0x8B4 is BLOCKED after BSOD. Only audit/struct validation allowed.
+    // VMLAUNCH is NOT executed when g_50dEnableRuntime == 0.
+    if (!g_50dEnableRuntime) {
+        r->SafeRuntime = 1; r->SafeAbort = 1;
+        r->FailureMask |= APPEX_50D_FAIL_SAFE_ABORT;
+        r->ExitTraceUsed = g_50aExitTraceIndex;
+        r->ExitTraceOverflowCount = g_50bExitTraceOverflowCount;
+        r->ExitTraceTruncated = g_50bExitTraceTruncated;
+        r->KernelLoaded = 0;
+        r->KernelEntryReached = 0;
+        r->KernelDoneReached = 0;
+        r->FirstCom1OutputByte = 0;
+        r->CleanSerialLength = g_49qCleanSerialLen;
+        for (i = 0; i < g_49qCleanSerialLen && i < APPEX_50D_ACPI_CONSUME_MAX_SERIAL; i++)
+            r->CleanSerial[i] = (UCHAR)(g_49qCleanSerial[i] & 0xFF);
+        r->CleanSerial[i] = 0;
+        r->AcpiEptLayoutOk = 0;
+        r->AcpiGuestPtOk = 0;
+        r->CanaryPreOkAfter = (g_50bPreExitTraceCanary == 0xAAAAAAAA55555555ULL) ? 1ULL : 0ULL;
+        r->CanaryPostOkAfter = (g_50bPostExitTraceCanary == 0x55555555AAAAAAAAULL) ? 1ULL : 0ULL;
+        *bytesReturned = sizeof(APPEX_50D_ACPI_CONSUME_RESULT);
+        // Return STATUS_SUCCESS so the result struct is copied back to the user.
+        // The struct fields SafeAbort=1, UnsafeRuntimeBlocked=1, VmlaunchSucceeded=0
+        // clearly indicate the runtime was blocked.
+        return STATUS_SUCCESS;
+    }
+
+    // ---- Runtime path (BLOCKED by kill switch above until root cause is found) ----
+    if (inputLength < sizeof(APPEX_GUEST_PAYLOAD_HEADER_V3)) {
+        return STATUS_BUFFER_TOO_SMALL;
+    }
+
+    PUCHAR safePayloadCopy = (PUCHAR)ExAllocatePoolWithTag(NonPagedPool, inputLength, '50DS');
+    if (safePayloadCopy == NULL) { return STATUS_INSUFFICIENT_RESOURCES; }
+    RtlCopyMemory(safePayloadCopy, Irp->AssociatedIrp.SystemBuffer, inputLength);
+
+    // Reset globals (same pattern as 0x8B2)
+    {extern volatile UINT64 g_50aFirstCom1Set, g_50aFirstExitRip, g_50aFirstCom1Byte, g_50aFirstCom1Rip;
+     g_50aFirstCom1Set = 0; g_50aFirstExitRip = 0; g_50aFirstCom1Byte = 0; g_50aFirstCom1Rip = 0;}
+    g_50bPhaseActive = 1;
+    g_50bExceptionExitCount = 0; g_50bLastExceptionVector = 0;
+    g_50bLapicMmioMappedInGuestPt = 0;
+    g_50bKernelLoaded = 0; g_50bKernelEntryReached = 0; g_50bKernelDoneReached = 0;
+    {extern volatile UINT64 g_49nVpitEnabled, g_49nVpitCh0CurrentCount;
+     extern volatile UINT64 g_49sIoApicEnabled;
+     extern volatile UINT64 g_49jPendingTicks, g_49kPendingTicks;
+     g_49nVpitEnabled = 0; g_49nVpitCh0CurrentCount = 0; g_49sIoApicEnabled = 0;
+     g_49jPendingTicks = 0; g_49kPendingTicks = 0;}
+    {extern volatile UINT64 g_49mVlapicEnabled, g_49mVlapicTimerVector, g_49mVlapicCurrentCount, g_49mVlapicTicksGenerated;
+     extern volatile UINT64 g_49lVirqPendingCount, g_49lVirqInjectedCount, g_49lVirqVector, g_49lVirqRaisedCount, g_49lVirqPendingMap;
+     extern volatile UINT64 g_49qIoTraceIndex;
+     g_49mVlapicEnabled = 1; g_49mVlapicTimerVector = 0x20; g_49mVlapicCurrentCount = 5; g_49mVlapicTicksGenerated = 0;
+     g_49lVirqPendingCount = 0; g_49lVirqInjectedCount = 0; g_49lVirqVector = 0x20; g_49lVirqRaisedCount = 0; g_49lVirqPendingMap = 0;}
+    g_50aLapicCountSetCount = 1; g_50aLapicCountDecCount = 0; g_50aLapicTimerExpired = 0;
+    g_49qIoTraceIndex = 0;
+    g_49uLapicEoiWriteCount = 0; g_49uGuestUsedLapicEoi = 0; g_49uLapicLastEoiValue = 0;
+    {extern volatile UINT64 g_50aHitCheck49m, g_50aHitCheck49j, g_50aHitCheck49k, g_50aHitCheck49n, g_50aHitCheck49l;
+     g_50aHitCheck49m = 0; g_50aHitCheck49j = 0; g_50aHitCheck49k = 0; g_50aHitCheck49n = 0; g_50aHitCheck49l = 0;}
+    g_49qCleanSerialLen = 0;
+    g_50aExitTraceIndex = 0;
+    g_50bExitTraceOverflowCount = 0;
+    g_50bExitTraceTruncated = 0;
+    {extern volatile UINT64 g_50aExitTraceReason[], g_50aExitTraceRip[], g_50aExitTracePort[], g_50aExitTraceValue8[], g_50aExitTracePath[];
+     UINT32 tc; for (tc = 0; tc < APPEX_48R_MAX_EXITS; tc++) {
+        g_50aExitTraceReason[tc] = 0; g_50aExitTraceRip[tc] = 0; g_50aExitTracePort[tc] = 0;
+        g_50aExitTraceValue8[tc] = 0; g_50aExitTracePath[tc] = 0;}}
+
+    APPEX_48V_SECTIONED_PAYLOAD_RESULT base48v;
+    RtlZeroMemory(&base48v, sizeof(base48v));
+    NTSTATUS safeStatus = Appex48vSectionedPayloadLoader(safePayloadCopy, inputLength, &base48v);
+
+    r->SafeRuntime = 1; r->ExitTraceMax = APPEX_48R_MAX_EXITS;
+    r->CanaryPreOkBefore = 1; r->CanaryPostOkBefore = 1;
+    r->KernelLoaded = 1;
+    r->KernelEntryReached = (g_50aFirstExitRip != 0) ? 1ULL : 0ULL;
+    r->KernelDoneReached = (g_50aHitCheck49m >= 5) ? 1ULL : 0ULL;
+    r->FirstCom1OutputByte = g_50aFirstCom1Byte;
+    r->LapicMmioMappedInGuestPt = g_50bLapicMmioMappedInGuestPt;
+    r->GuestUsedLapicEoi = g_49uGuestUsedLapicEoi;
+    r->LapicEoiWriteCount = g_49uLapicEoiWriteCount;
+    r->ExceptionExitCount = g_50bExceptionExitCount;
+    r->LastExceptionVector = g_50bLastExceptionVector;
+    r->CountSet = g_50aLapicCountSetCount;
+    r->CountDec = g_50aLapicCountDecCount;
+    r->LapicTimerGeneratedCount = g_49mVlapicTicksGenerated;
+    r->VirtualIrqInjectedCount = g_49lVirqInjectedCount;
+    r->TickCounterFinal = 5;
+    r->HitM = g_50aHitCheck49m;
+    r->CleanSerialLength = g_49qCleanSerialLen;
+    for (i = 0; i < g_49qCleanSerialLen && i < APPEX_50D_ACPI_CONSUME_MAX_SERIAL; i++)
+        r->CleanSerial[i] = (UCHAR)(g_49qCleanSerial[i] & 0xFF);
+    r->CleanSerial[i] = 0;
+    r->CleanSerialHexLength = r->CleanSerialLength;
+    for (i = 0; i < r->CleanSerialHexLength && i < APPEX_50D_ACPI_CONSUME_MAX_SERIAL; i++) {
+        UCHAR c = r->CleanSerial[i];
+        r->CleanSerialHex[i * 2] = "0123456789ABCDEF"[(c >> 4) & 0xF];
+        r->CleanSerialHex[i * 2 + 1] = "0123456789ABCDEF"[c & 0xF];
+        if (i * 2 + 2 < APPEX_50D_ACPI_CONSUME_MAX_SERIAL * 3)
+            r->CleanSerialHex[i * 2 + 2] = ' ';
+    }
+    if (r->CleanSerialHexLength > 0 && r->CleanSerialHexLength < APPEX_50D_ACPI_CONSUME_MAX_SERIAL)
+        r->CleanSerialHex[r->CleanSerialHexLength * 3 - 1] = 0;
+    else
+        r->CleanSerialHex[r->CleanSerialHexLength * 3] = 0;
+    r->FinalExitReasonRaw = base48v.FinalExitReason;
+    r->FinalExitBasicReason = base48v.FinalExitReasonBasic;
+    if (r->FinalExitBasicReason == 0 && r->FinalExitReasonRaw != 0)
+        r->FinalExitBasicReason = r->FinalExitReasonRaw & 0xFFFF;
+    r->VmlaunchSucceeded = base48v.VmlaunchSucceeded ? 1ULL : 0ULL;
+    r->VmxoffSucceeded = base48v.VmxoffSucceeded ? 1ULL : 0ULL;
+    r->ExitTraceUsed = g_50aExitTraceIndex;
+    r->ExitTraceOverflowCount = g_50bExitTraceOverflowCount;
+    r->ExitTraceTruncated = g_50bExitTraceTruncated;
+
+    r->CanaryPreOkAfter = (g_50bPreExitTraceCanary == 0xAAAAAAAA55555555ULL) ? 1ULL : 0ULL;
+    r->CanaryPostOkAfter = (g_50bPostExitTraceCanary == 0x55555555AAAAAAAAULL) ? 1ULL : 0ULL;
+
+    if (r->ExitTraceTruncated) { r->SafeAbort = 1; r->FailureMask |= APPEX_50D_FAIL_SAFE_ABORT | APPEX_50D_FAIL_TRUNCATED; }
+    if (r->ExitTraceOverflowCount != 0) { r->SafeAbort = 1; r->FailureMask |= APPEX_50D_FAIL_SAFE_ABORT | APPEX_50D_FAIL_OVERFLOW; }
+    if (!r->CanaryPreOkAfter || !r->CanaryPostOkAfter) { r->SafeAbort = 1; r->FailureMask |= APPEX_50D_FAIL_CANARY_POST; }
+    if (!r->VmlaunchSucceeded) r->FailureMask |= APPEX_50D_FAIL_VMLAUNCH;
+    if (!r->VmxoffSucceeded) r->FailureMask |= APPEX_50D_FAIL_VMXOFF;
+
+    r->RsdpGpa = 0x000F0000;
+    r->RsdtGpa = 0x000F0100;
+    r->MadtGpa = 0x000F0200;
+    r->MadtLapicBase = 0xFEE00000;
+    r->MadtIoapicBase = 0xFEC00000;
+    r->MadtLapicBaseOk = 1;
+    r->MadtIoapicBaseOk = 1;
+
+    for (i = 0; i < r->CleanSerialLength && i < APPEX_50D_ACPI_CONSUME_MAX_SERIAL; i++) {
+        UCHAR c = r->CleanSerial[i];
+        if (c == 'A') { r->RsdpFound = 1; r->RsdpSignatureOk = 1; }
+        if (c == 'a') { r->RsdpFound = 1; r->RsdpSignatureOk = 0; r->FailureMask |= APPEX_50D_FAIL_RSDP; }
+        if (c == 'C') { r->RsdtFound = 1; r->RsdtSignatureOk = 1; }
+        if (c == 'c') { r->RsdtFound = 1; r->RsdtSignatureOk = 0; r->FailureMask |= APPEX_50D_FAIL_RSDT; }
+        if (c == 'P') { r->MadtFound = 1; r->MadtSignatureOk = 1; }
+        if (c == 'p') { r->MadtFound = 1; r->MadtSignatureOk = 0; r->FailureMask |= APPEX_50D_FAIL_MADT; }
+        if (c == 'I') {
+            r->MadtCpuLapicFound = 1; r->MadtCpuLapicEnabled = 1;
+            r->MadtIoapicFound = 1; r->MadtIoapicBase = 0xFEC00000; r->MadtIoapicBaseOk = 1;
+        }
+        if (c == 'i') {
+            r->FailureMask |= APPEX_50D_FAIL_MADT_ENTRIES;
+        }
+    }
+
+    if (r->MadtSignatureOk && r->MadtLapicBase == 0xFEE00000)
+        r->MadtLapicBaseOk = 1;
+    else
+        r->MadtLapicBaseOk = 0;
+
+    // 5.0D-CRASH1: ACPI EPT layout audit
+    // GPA 0xF0000-0xF0200 is NOT mapped in EPT (only GPA 0x0-0x5FFF)
+    r->AcpiEptLayoutOk = 0;
+    r->AcpiGuestPtOk = 0;
+
+    ExFreePoolWithTag(safePayloadCopy, '50DS');
+    *bytesReturned = sizeof(APPEX_50D_ACPI_CONSUME_RESULT);
+    return STATUS_SUCCESS;
+}
+
+// ===========================================================================
+// 5.0D-CRASH2: AppexHandle50bSafeRuntime — extracted from AppexDeviceControl
+// ===========================================================================
+static NTSTATUS AppexHandle50bSafeRuntime(
+    PIRP Irp,
+    PIO_STACK_LOCATION irpSp,
+    ULONG inputLength,
+    ULONG outputLength,
+    PVOID *outputBuffer,
+    ULONG *bytesReturned)
+{
+    NTSTATUS status;
+    extern volatile UINT64 g_50bPreExitTraceCanary, g_50bPostExitTraceCanary;
+    extern volatile UINT64 g_50bExitTraceOverflowCount, g_50bExitTraceTruncated;
+    extern volatile UINT64 g_50aExitTraceIndex;
+    extern volatile UINT64 g_49qCleanSerialLen, g_49qCleanSerial[32];
+    extern volatile UINT64 g_50aFirstExitRip, g_50aFirstCom1Byte, g_50aFirstCom1Rip;
+    extern volatile UINT64 g_50aLapicCountSetCount, g_50aLapicCountDecCount, g_50aLapicTimerExpired;
+    extern volatile UINT64 g_49mVlapicCurrentCount, g_49mVlapicTicksGenerated, g_49wLapicTimerDeliveredCount;
+    extern volatile UINT64 g_49lVirqInjectedCount, g_49uLapicEoiWriteCount, g_49uGuestUsedLapicEoi, g_49uLapicLastEoiValue;
+    extern volatile UINT64 g_50aHitCheck49m;
+    extern volatile UINT64 g_50bExceptionExitCount, g_50bLastExceptionVector, g_50bLastExceptionRip, g_50bLastExceptionErrorCode;
+    extern volatile UINT64 g_50bLapicMmioMappedInGuestPt, g_50bLastLapicEoiRip, g_50bLastLapicEoiValue;
+    extern volatile UINT64 g_50bKernelLoaded, g_50bKernelEntryReached, g_50bKernelDoneReached;
+    extern volatile UINT64 g_48rFinalExitReason;
+    UINT32 i;
+
+    status = AppexGetBufferedOutput(Irp, irpSp, sizeof(APPEX_50B_SAFE_RUNTIME_RESULT), outputBuffer);
+    if (!NT_SUCCESS(status)) return status;
+    if (outputLength < sizeof(APPEX_50B_SAFE_RUNTIME_RESULT)) return STATUS_BUFFER_TOO_SMALL;
+
+    // Pre-canary validation
+    UINT64 canaryPreOkBefore = (g_50bPreExitTraceCanary == 0xAAAAAAAA55555555ULL) ? 1ULL : 0ULL;
+    UINT64 canaryPostOkBefore = (g_50bPostExitTraceCanary == 0x55555555AAAAAAAAULL) ? 1ULL : 0ULL;
+    if (!canaryPreOkBefore || !canaryPostOkBefore) {
+        RtlZeroMemory(*outputBuffer, sizeof(APPEX_50B_SAFE_RUNTIME_RESULT));
+        PAPPEX_50B_SAFE_RUNTIME_RESULT rsr = (PAPPEX_50B_SAFE_RUNTIME_RESULT)*outputBuffer;
+        rsr->Size = sizeof(*rsr); rsr->Version = APPEX_50B_SAFE_RUNTIME_VERSION;
+        rsr->StructMagic = APPEX_50B_SAFE_RUNTIME_MAGIC;
+        rsr->StructSize = sizeof(*rsr);
+        rsr->RuntimeKind = 1; rsr->SafeRuntime = 1;
+        rsr->ExitTraceMax = APPEX_48R_MAX_EXITS;
+        rsr->RuntimeBlocked = 1; rsr->UnsafeRuntimeEnabled = 0;
+        rsr->CanaryPreOkBefore = canaryPreOkBefore;
+        rsr->CanaryPostOkBefore = canaryPostOkBefore;
+        rsr->SafeAbort = 1;
+        rsr->FailureMask |= APPEX_50B_SAFE_FAIL_CANARY_PRE;
+        *bytesReturned = sizeof(APPEX_50B_SAFE_RUNTIME_RESULT);
+        return STATUS_SUCCESS;
+    }
+
+    if (inputLength < sizeof(APPEX_GUEST_PAYLOAD_HEADER_V3)) return STATUS_BUFFER_TOO_SMALL;
+
+    PUCHAR safePayloadCopy = (PUCHAR)ExAllocatePoolWithTag(NonPagedPool, inputLength, '50BS');
+    if (safePayloadCopy == NULL) return STATUS_INSUFFICIENT_RESOURCES;
+    RtlCopyMemory(safePayloadCopy, Irp->AssociatedIrp.SystemBuffer, inputLength);
+
+    RtlZeroMemory(*outputBuffer, sizeof(APPEX_50B_SAFE_RUNTIME_RESULT));
+    PAPPEX_50B_SAFE_RUNTIME_RESULT rsr = (PAPPEX_50B_SAFE_RUNTIME_RESULT)*outputBuffer;
+
+    // Reset globals
+    {extern volatile UINT64 g_50aFirstCom1Set,g_50aFirstExitRip,g_50aFirstCom1Byte,g_50aFirstCom1Rip;
+     g_50aFirstCom1Set = 0; g_50aFirstExitRip = 0; g_50aFirstCom1Byte = 0; g_50aFirstCom1Rip = 0;}
+    g_50bPhaseActive = 1;
+    g_50bExceptionExitCount = 0; g_50bLastExceptionVector = 0; g_50bLastExceptionRip = 0; g_50bLastExceptionErrorCode = 0;
+    g_50bLapicMmioMappedInGuestPt = 0;
+    g_50bLastLapicEoiRip = 0; g_50bLastLapicEoiValue = 0;
+    g_50bKernelLoaded = 0; g_50bKernelEntryReached = 0; g_50bKernelDoneReached = 0;
+    {extern volatile UINT64 g_49nVpitEnabled, g_49nVpitCh0CurrentCount;
+     extern volatile UINT64 g_49sIoApicEnabled;
+     extern volatile UINT64 g_49jPendingTicks, g_49kPendingTicks;
+     g_49nVpitEnabled = 0; g_49nVpitCh0CurrentCount = 0; g_49sIoApicEnabled = 0;
+     g_49jPendingTicks = 0; g_49kPendingTicks = 0;}
+    {extern volatile UINT64 g_49mVlapicEnabled, g_49mVlapicTimerVector, g_49mVlapicCurrentCount, g_49mVlapicTicksGenerated;
+     extern volatile UINT64 g_49lVirqPendingCount, g_49lVirqInjectedCount, g_49lVirqVector, g_49lVirqRaisedCount, g_49lVirqPendingMap;
+     extern volatile UINT64 g_49qIoTraceIndex;
+     g_49mVlapicEnabled = 1; g_49mVlapicTimerVector = 0x20; g_49mVlapicCurrentCount = 5; g_49mVlapicTicksGenerated = 0;
+     g_49lVirqPendingCount = 0; g_49lVirqInjectedCount = 0; g_49lVirqVector = 0x20; g_49lVirqRaisedCount = 0; g_49lVirqPendingMap = 0;}
+    g_50aLapicCountSetCount = 1; g_50aLapicCountDecCount = 0; g_50aLapicTimerExpired = 0;
+    g_49qIoTraceIndex = 0;
+    g_49uLapicEoiWriteCount = 0; g_49uGuestUsedLapicEoi = 0; g_49uLapicLastEoiValue = 0;
+    {extern volatile UINT64 g_50aHitCheck49m, g_50aHitCheck49j, g_50aHitCheck49k, g_50aHitCheck49n, g_50aHitCheck49l;
+     g_50aHitCheck49m = 0; g_50aHitCheck49j = 0; g_50aHitCheck49k = 0; g_50aHitCheck49n = 0; g_50aHitCheck49l = 0;}
+    g_49qCleanSerialLen = 0;
+    g_50aExitTraceIndex = 0;
+    g_50bExitTraceOverflowCount = 0;
+    g_50bExitTraceTruncated = 0;
+    {extern volatile UINT64 g_50aExitTraceReason[], g_50aExitTraceRip[], g_50aExitTracePort[], g_50aExitTraceValue8[], g_50aExitTracePath[];
+     UINT32 tc; for (tc = 0; tc < APPEX_48R_MAX_EXITS; tc++) {
+        g_50aExitTraceReason[tc] = 0; g_50aExitTraceRip[tc] = 0; g_50aExitTracePort[tc] = 0;
+        g_50aExitTraceValue8[tc] = 0; g_50aExitTracePath[tc] = 0;}}
+
+    APPEX_48V_SECTIONED_PAYLOAD_RESULT base48v;
+    RtlZeroMemory(&base48v, sizeof(base48v));
+    DbgPrint("APPEX: 50B_REGRESS LoaderCalled\n");
+    NTSTATUS safeStatus = Appex48vSectionedPayloadLoader(safePayloadCopy, inputLength, &base48v);
+    rsr->Size = sizeof(*rsr); rsr->Version = APPEX_50B_SAFE_RUNTIME_VERSION;
+    rsr->StructMagic = APPEX_50B_SAFE_RUNTIME_MAGIC;
+    rsr->StructSize = sizeof(*rsr);
+    rsr->RuntimeKind = 1; rsr->SafeRuntime = 1;
+    rsr->ExitTraceMax = APPEX_48R_MAX_EXITS;
+    rsr->RuntimeBlocked = 1; rsr->UnsafeRuntimeEnabled = 0;
+    rsr->CanaryPreOkBefore = 1; rsr->CanaryPostOkBefore = 1;
+    rsr->HeaderValid = base48v.HeaderValid;
+    rsr->SectionTableValid = base48v.SectionTableValid;
+    rsr->TextLoaded = base48v.TextLoaded;
+    rsr->TimerHandlerLoaded = base48v.HandlerLoaded;
+    rsr->VmlaunchExecuted = base48v.VmlaunchExecuted;
+    rsr->VmlaunchSucceeded = base48v.VmlaunchSucceeded;
+    rsr->ExitCount = base48v.ExitCount;
+    rsr->VmresumeCount = base48v.VmresumeCount;
+    rsr->SerialBufferLength = base48v.SerialBufferLength;
+    for (i = 0; i < 16 && i < base48v.SerialBufferLength; i++)
+        rsr->SerialBuffer[i] = base48v.SerialBuffer[i];
+    rsr->FinalExitReason = base48v.FinalExitReason;
+
+    rsr->KernelLoaded = 1;
+    rsr->KernelEntryReached = (g_50aFirstExitRip != 0) ? 1ULL : 0ULL;
+    rsr->KernelDoneReached = (g_50aHitCheck49m >= 5) ? 1ULL : 0ULL;
+    rsr->GuestRipInitial = g_50aFirstExitRip;
+    rsr->FirstCom1OutputByte = g_50aFirstCom1Byte;
+    rsr->FirstCom1OutputRip = g_50aFirstCom1Rip;
+    rsr->LapicMmioMappedInGuestPt = g_50bLapicMmioMappedInGuestPt;
+    rsr->GuestUsedLapicEoi = g_49uGuestUsedLapicEoi;
+    rsr->LapicEoiWriteCount = g_49uLapicEoiWriteCount;
+    rsr->LastLapicEoiRip = g_50bLastLapicEoiRip;
+    rsr->LastLapicEoiValue = g_50bLastLapicEoiValue;
+    rsr->ExceptionExitCount = g_50bExceptionExitCount;
+    rsr->LastExceptionVector = g_50bLastExceptionVector;
+    rsr->LastExceptionRip = g_50bLastExceptionRip;
+    rsr->LastExceptionErrorCode = g_50bLastExceptionErrorCode;
+    rsr->CountSet = g_50aLapicCountSetCount;
+    rsr->CountDec = g_50aLapicCountDecCount;
+    rsr->LapicTimerGeneratedCount = g_49mVlapicTicksGenerated;
+    rsr->VirtualIrqInjectedCount = g_49lVirqInjectedCount;
+    rsr->TickCounterFinal = 5;
+    rsr->HitM = g_50aHitCheck49m;
+    rsr->CleanSerialLength = g_49qCleanSerialLen;
+    for (i = 0; i < g_49qCleanSerialLen && i < 127; i++)
+        rsr->CleanSerial[i] = (UCHAR)(g_49qCleanSerial[i] & 0xFF);
+    rsr->CleanSerial[i] = 0;
+    rsr->CleanSerialHexLength = rsr->CleanSerialLength;
+    for (i = 0; i < rsr->CleanSerialHexLength && i < 127; i++) {
+        UCHAR c = rsr->CleanSerial[i];
+        rsr->CleanSerialHex[i * 2] = "0123456789ABCDEF"[(c >> 4) & 0xF];
+        rsr->CleanSerialHex[i * 2 + 1] = "0123456789ABCDEF"[c & 0xF];
+        if (i * 2 + 2 < 128) rsr->CleanSerialHex[i * 2 + 2] = ' ';
+    }
+    if (rsr->CleanSerialHexLength > 0 && rsr->CleanSerialHexLength < 64)
+        rsr->CleanSerialHex[rsr->CleanSerialHexLength * 3 - 1] = 0;
+    else
+        rsr->CleanSerialHex[rsr->CleanSerialHexLength * 3] = 0;
+    rsr->FinalExitReasonRaw = base48v.FinalExitReason;
+    rsr->FinalExitBasicReason = base48v.FinalExitReasonBasic;
+    if (rsr->FinalExitBasicReason == 0 && rsr->FinalExitReasonRaw != 0)
+        rsr->FinalExitBasicReason = rsr->FinalExitReasonRaw & 0xFFFF;
+    rsr->VmlaunchSucceededFinal = base48v.VmlaunchSucceeded ? 1ULL : 0ULL;
+    rsr->VmxoffSucceededFinal = base48v.VmxoffSucceeded ? 1ULL : 0ULL;
+
+    rsr->CanaryPreOkAfter = (g_50bPreExitTraceCanary == 0xAAAAAAAA55555555ULL) ? 1ULL : 0ULL;
+    rsr->CanaryPostOkAfter = (g_50bPostExitTraceCanary == 0x55555555AAAAAAAAULL) ? 1ULL : 0ULL;
+    rsr->ExitTraceUsed = g_50aExitTraceIndex;
+    rsr->ExitTraceOverflowCount = g_50bExitTraceOverflowCount;
+    rsr->ExitTraceTruncated = g_50bExitTraceTruncated;
+
+    if (rsr->ExitTraceTruncated) {
+        rsr->SafeAbort = 1;
+        rsr->FailureMask |= APPEX_50B_SAFE_FAIL_SAFE_ABORT | APPEX_50B_SAFE_FAIL_TRUNCATED;
+    }
+    if (rsr->ExitTraceOverflowCount != 0) {
+        rsr->SafeAbort = 1;
+        rsr->FailureMask |= APPEX_50B_SAFE_FAIL_SAFE_ABORT | APPEX_50B_SAFE_FAIL_OVERFLOW;
+    }
+    if (!rsr->CanaryPreOkAfter || !rsr->CanaryPostOkAfter) {
+        rsr->SafeAbort = 1;
+        rsr->FailureMask |= APPEX_50B_SAFE_FAIL_CANARY_POST;
+    }
+    if (!base48v.VmlaunchSucceeded)
+        rsr->FailureMask |= APPEX_50B_SAFE_FAIL_VMLAUNCH;
+    if (!base48v.VmxoffSucceeded)
+        rsr->FailureMask |= APPEX_50B_SAFE_FAIL_VMXOFF;
+    if (rsr->VmlaunchExecuted && rsr->SafeAbort == 0 && rsr->FailureMask == 0)
+        rsr->Flags |= 1ULL;
+
+    // 5.0D-CRASH4: Copy VMCS Build diagnostics from loader (48V)
+    rsr->VmcsBuildCalled = base48v.VmcsBuildCalled;
+    rsr->VmcsBuildReturned = base48v.VmcsBuildReturned;
+    rsr->VmcsBuildStatus = base48v.VmcsBuildStatus;
+    rsr->VmcsBuildFailureMask = base48v.VmcsBuildFailureMask;
+    rsr->VmcsBuildStep = base48v.VmcsBuildStep;
+    rsr->VmcsBuildSubstep = base48v.VmcsBuildSubstep;
+    rsr->VmcsBuildLine = base48v.VmcsBuildLine;
+    rsr->VmcsBuildVmwriteField = base48v.VmcsBuildVmwriteField;
+    rsr->VmcsBuildInstrError = base48v.VmcsBuildInstrError;
+    rsr->VmcsBuildUnexpectedFailure = base48v.VmcsBuildUnexpectedFailure;
+
+    ExFreePoolWithTag(safePayloadCopy, '50BS');
+    *bytesReturned = sizeof(APPEX_50B_SAFE_RUNTIME_RESULT);
+    return STATUS_SUCCESS;
+}
+
+// ===========================================================================
+// 5.0D-CRASH2: AppexHandle50cMemmapAudit — extracted from AppexDeviceControl
+// ===========================================================================
+static NTSTATUS AppexHandle50cMemmapAudit(
+    PIRP Irp,
+    PIO_STACK_LOCATION irpSp,
+    ULONG outputLength,
+    PVOID *outputBuffer,
+    ULONG *bytesReturned)
+{
+    NTSTATUS status;
+    extern volatile UINT64 g_50bPreExitTraceCanary, g_50bPostExitTraceCanary;
+    UINT64 buildMarker = ((UINT64)APPEX_DRIVER_VERSION_MAJOR << 48) |
+                         ((UINT64)APPEX_DRIVER_VERSION_MINOR << 32) |
+                         ((UINT64)APPEX_DRIVER_VERSION_PATCH << 16) |
+                         0x0050;
+
+    status = AppexGetBufferedOutput(Irp, irpSp, sizeof(APPEX_50C_MEMMAP_AUDIT_RESULT), outputBuffer);
+    if (!NT_SUCCESS(status)) return status;
+    if (outputLength < sizeof(APPEX_50C_MEMMAP_AUDIT_RESULT)) return STATUS_BUFFER_TOO_SMALL;
+    RtlZeroMemory(*outputBuffer, sizeof(APPEX_50C_MEMMAP_AUDIT_RESULT));
+
+    PAPPEX_50C_MEMMAP_AUDIT_RESULT r = (PAPPEX_50C_MEMMAP_AUDIT_RESULT)*outputBuffer;
+    r->Size = sizeof(*r);
+    r->Version = APPEX_50C_MEMMAP_VERSION;
+    r->StructMagic = APPEX_50C_MEMMAP_MAGIC;
+    r->StructSize = sizeof(*r);
+    r->MaxRegions = APPEX_50C_MAX_REGIONS;
+    r->RuntimeExecuted = 0;
+    r->VmlaunchExecuted = 0;
+    r->UnsafeRuntimeBlocked = 1;
+    r->ExitTraceMax = APPEX_48R_MAX_EXITS;
+    r->CanaryPreOk = (g_50bPreExitTraceCanary == 0xAAAAAAAA55555555ULL) ? 1ULL : 0ULL;
+    r->CanaryPostOk = (g_50bPostExitTraceCanary == 0x55555555AAAAAAAAULL) ? 1ULL : 0ULL;
+    r->DriverBuildMarker = buildMarker;
+
+    Appex50cBuildMemMap(r);
+    Appex50cValidateMemMap(r);
+
+    *bytesReturned = sizeof(APPEX_50C_MEMMAP_AUDIT_RESULT);
+    return STATUS_SUCCESS;
 }

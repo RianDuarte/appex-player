@@ -81,6 +81,17 @@ int main() {
         printf("VmlaunchSucceededFinal=%llu VmxoffSucceededFinal=%llu\n", r.VmlaunchSucceededFinal, r.VmxoffSucceededFinal);
         printf("FailureMask=0x%016llX Flags=0x%016llX\n", r.FailureMask, r.Flags);
 
+        // 5.0D-CRASH4: VMCS Build diagnostics
+        printf("\n--- VMCS Build Diagnostics ---\n");
+        printf("VmcsBuildCalled=%llu VmcsBuildReturned=%llu VmcsBuildStatus=0x%08llX\n",
+            r.VmcsBuildCalled, r.VmcsBuildReturned, r.VmcsBuildStatus);
+        printf("VmcsBuildFailureMask=0x%016llX\n", r.VmcsBuildFailureMask);
+        printf("VmcsBuildStep=%llu VmcsBuildSubstep=%llu VmcsBuildLine=%llu\n",
+            r.VmcsBuildStep, r.VmcsBuildSubstep, r.VmcsBuildLine);
+        printf("VmcsBuildVmwriteField=0x%04llX VmcsBuildInstrError=0x%llX\n",
+            r.VmcsBuildVmwriteField, r.VmcsBuildInstrError);
+        printf("VmcsBuildUnexpectedFailure=%llu\n", r.VmcsBuildUnexpectedFailure);
+
         // Validation
         printf("\n=== VALIDATION ===\n");
         int pass = 1;
