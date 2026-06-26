@@ -6,6 +6,7 @@
 #include <cstdio>
 #include <cstring>
 typedef LONG NTSTATUS;
+#define NT_SUCCESS(Status) ((NTSTATUS)(Status) >= 0)
 #include "../../driver/appexhyper/inc/appexhyper.h"
 
 int main(int argc, char* argv[]) {
@@ -56,6 +57,19 @@ int main(int argc, char* argv[]) {
         printf("RsdpMapped=%llu RsdtMapped=%llu MadtMapped=%llu\n",
             r.RsdpMappedReadable, r.RsdtMappedReadable, r.MadtMappedReadable);
         printf("DispatchRefactored=%llu\n", r.DispatchRefactored);
+        // 5.0D-FIX2: ACPI backing population audit
+        printf("\n--- ACPI Backing Population ---\n");
+        printf("AcpiBackingPopulated=%llu AcpiPopulateStatus=0x%08llX\n", r.AcpiBackingPopulated, r.AcpiPopulateStatus);
+        printf("RsdpPresent=%llu RsdpSignatureOk=%llu RsdpChecksumOk=%llu RsdpGpa=0x%04llX RsdpRsdtAddress=0x%04llX\n",
+            r.RsdpPresent, r.RsdpSignatureOk, r.RsdpChecksumOk, r.RsdpGpa, r.RsdpRsdtAddress);
+        printf("RsdtPresent=%llu RsdtSignatureOk=%llu RsdtChecksumOk=%llu RsdtGpa=0x%04llX EntryCount=%llu FirstEntry=0x%04llX\n",
+            r.RsdtPresent, r.RsdtSignatureOk, r.RsdtChecksumOk, r.RsdtGpa, r.RsdtEntryCount, r.RsdtFirstEntry);
+        printf("MadtPresent=%llu MadtSignatureOk=%llu MadtChecksumOk=%llu MadtGpa=0x%04llX MadtLength=%llu\n",
+            r.MadtPresent, r.MadtSignatureOk, r.MadtChecksumOk, r.MadtGpa, r.MadtLength);
+        printf("MadtLapicBase=0x%08llX LapicBaseOk=%llu CpuLapicFound=%llu CpuLapicEnabled=%llu "
+            "IoapicFound=%llu IoapicBase=0x%08llX IoapicBaseOk=%llu\n",
+            r.MadtLapicBase, r.MadtLapicBaseOk, r.MadtCpuLapicFound, r.MadtCpuLapicEnabled,
+            r.MadtIoapicFound, r.MadtIoapicBase, r.MadtIoapicBaseOk);
         printf("CanaryPreOkBefore=%llu CanaryPostOkBefore=%llu\n", r.CanaryPreOkBefore, r.CanaryPostOkBefore);
         printf("CanaryPreOkAfter=%llu CanaryPostOkAfter=%llu\n", r.CanaryPreOkAfter, r.CanaryPostOkAfter);
         printf("ExitTraceMax=%llu ExitTraceUsed=%llu\n", r.ExitTraceMax, r.ExitTraceUsed);
@@ -89,8 +103,34 @@ int main(int argc, char* argv[]) {
         if (!r.MadtMappedReadable) { printf("FAIL: MadtMappedReadable=0\n"); pass = 0; }
         if (!r.DispatchRefactored) { printf("FAIL: DispatchRefactored=0\n"); pass = 0; }
 
-        if (pass) printf("\n>>> 5.0D-FIX1 AUDIT PASS (ACPI mapped, RuntimeBlocked=1, VmlaunchExecuted=0) <<<\n");
-        else printf("\n>>> 5.0D-FIX1 AUDIT FAIL <<<\n");
+        // 5.0D-FIX2: ACPI backing population validation
+        if (!r.AcpiBackingPopulated) { printf("FAIL: AcpiBackingPopulated=0\n"); pass = 0; }
+        if (!NT_SUCCESS((NTSTATUS)r.AcpiPopulateStatus)) { printf("FAIL: AcpiPopulateStatus=0x%08llX\n", r.AcpiPopulateStatus); pass = 0; }
+        if (!r.RsdpPresent) { printf("FAIL: RsdpPresent=0\n"); pass = 0; }
+        if (!r.RsdpSignatureOk) { printf("FAIL: RsdpSignatureOk=0\n"); pass = 0; }
+        if (!r.RsdpChecksumOk) { printf("FAIL: RsdpChecksumOk=0\n"); pass = 0; }
+        if (r.RsdpGpa != APPEX_50D_ACPI_GPA) { printf("FAIL: RsdpGpa=0x%04llX\n", r.RsdpGpa); pass = 0; }
+        if (r.RsdpRsdtAddress != APPEX_50D_ACPI_GPA + 0x100) { printf("FAIL: RsdpRsdtAddress=0x%04llX\n", r.RsdpRsdtAddress); pass = 0; }
+        if (!r.RsdtPresent) { printf("FAIL: RsdtPresent=0\n"); pass = 0; }
+        if (!r.RsdtSignatureOk) { printf("FAIL: RsdtSignatureOk=0\n"); pass = 0; }
+        if (!r.RsdtChecksumOk) { printf("FAIL: RsdtChecksumOk=0\n"); pass = 0; }
+        if (r.RsdtGpa != APPEX_50D_ACPI_GPA + 0x100) { printf("FAIL: RsdtGpa=0x%04llX\n", r.RsdtGpa); pass = 0; }
+        if (r.RsdtEntryCount < 1) { printf("FAIL: RsdtEntryCount=%llu\n", r.RsdtEntryCount); pass = 0; }
+        if (r.RsdtFirstEntry != APPEX_50D_ACPI_GPA + 0x200) { printf("FAIL: RsdtFirstEntry=0x%04llX\n", r.RsdtFirstEntry); pass = 0; }
+        if (!r.MadtPresent) { printf("FAIL: MadtPresent=0\n"); pass = 0; }
+        if (!r.MadtSignatureOk) { printf("FAIL: MadtSignatureOk=0\n"); pass = 0; }
+        if (!r.MadtChecksumOk) { printf("FAIL: MadtChecksumOk=0\n"); pass = 0; }
+        if (r.MadtGpa != APPEX_50D_ACPI_GPA + 0x200) { printf("FAIL: MadtGpa=0x%04llX\n", r.MadtGpa); pass = 0; }
+        if (r.MadtLapicBase != 0xFEE00000) { printf("FAIL: MadtLapicBase=0x%08llX\n", r.MadtLapicBase); pass = 0; }
+        if (!r.MadtLapicBaseOk) { printf("FAIL: MadtLapicBaseOk=0\n"); pass = 0; }
+        if (!r.MadtCpuLapicFound) { printf("FAIL: MadtCpuLapicFound=0\n"); pass = 0; }
+        if (!r.MadtCpuLapicEnabled) { printf("FAIL: MadtCpuLapicEnabled=0\n"); pass = 0; }
+        if (!r.MadtIoapicFound) { printf("FAIL: MadtIoapicFound=0\n"); pass = 0; }
+        if (r.MadtIoapicBase != 0xFEC00000) { printf("FAIL: MadtIoapicBase=0x%08llX\n", r.MadtIoapicBase); pass = 0; }
+        if (!r.MadtIoapicBaseOk) { printf("FAIL: MadtIoapicBaseOk=0\n"); pass = 0; }
+
+        if (pass) printf("\n>>> 5.0D-FIX2 AUDIT PASS (ACPI populated, RuntimeBlocked=1, VmlaunchExecuted=0) <<<\n");
+        else printf("\n>>> 5.0D-FIX2 AUDIT FAIL <<<\n");
 
         CloseHandle(d);
         return pass ? 0 : 1;

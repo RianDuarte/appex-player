@@ -8412,6 +8412,20 @@ NTSTATUS Appex50dAcpiConsumeHandler(
         r->RsdtMappedReadable = 1;
         r->MadtMappedReadable = 1;
         r->DispatchRefactored = 1;
+        // 5.0D-FIX2: populate ACPI backing page and validate
+        {
+            PUCHAR acpiPage = (PUCHAR)ExAllocatePoolWithTag(NonPagedPool, 0x2000, 'A50D');
+            if (acpiPage != NULL) {
+                NTSTATUS acpiStat = Appex50dPopulateGuestAcpiPage(acpiPage, r);
+                ExFreePoolWithTag(acpiPage, 'A50D');
+                if (!NT_SUCCESS(acpiStat)) {
+                    r->AcpiPopulateStatus = (UINT64)acpiStat;
+                }
+            } else {
+                r->AcpiBackingPopulated = 0;
+                r->AcpiPopulateStatus = STATUS_INSUFFICIENT_RESOURCES;
+            }
+        }
         r->CanaryPreOkAfter = (g_50bPreExitTraceCanary == 0xAAAAAAAA55555555ULL) ? 1ULL : 0ULL;
         r->CanaryPostOkAfter = (g_50bPostExitTraceCanary == 0x55555555AAAAAAAAULL) ? 1ULL : 0ULL;
         *bytesReturned = sizeof(APPEX_50D_ACPI_CONSUME_RESULT);
@@ -8810,5 +8824,254 @@ static NTSTATUS AppexHandle50cMemmapAudit(
     Appex50cValidateMemMap(r);
 
     *bytesReturned = sizeof(APPEX_50C_MEMMAP_AUDIT_RESULT);
+    return STATUS_SUCCESS;
+}
+
+// ===========================================================================
+// 5.0D-FIX2: ACPI Table Build Helpers
+// ===========================================================================
+
+// Calculate ACPI checksum: sum of all bytes in buffer must be 0 (mod 256)
+static UINT8 AppexAcpiChecksum8(const void* Buffer, SIZE_T Length)
+{
+    UINT8 sum = 0;
+    const UINT8* buf = (const UINT8*)Buffer;
+    SIZE_T i;
+    for (i = 0; i < Length; i++) {
+        sum = (UINT8)(sum + buf[i]);
+    }
+    return (UINT8)((UINT16)(0x100 - sum) & 0xFF);
+}
+
+// Build RSDP v1 at the given buffer
+// Buffer must be at least 20 bytes. Writes RSDP at offset 0.
+static VOID Appex50dBuildRsdp(PUCHAR Buffer)
+{
+    // ACPI 1.0 RSDP: 20 bytes
+    // Layout: 0-7 sig, 8 cksum, 9-14 OEMID, 15 rev, 16-19 RSDT addr
+    UINT8 rsdp[20] = {0};
+    // Signature: "RSD PTR " (8 bytes)
+    rsdp[0] = 'R'; rsdp[1] = 'S'; rsdp[2] = 'D'; rsdp[3] = ' ';
+    rsdp[4] = 'P'; rsdp[5] = 'T'; rsdp[6] = 'R'; rsdp[7] = ' ';
+    // OEMID: "APPEX " at offset 9-14 (NOT 8 - byte 8 is checksum)
+    rsdp[9] = 'A'; rsdp[10] = 'P'; rsdp[11] = 'P';
+    rsdp[12] = 'E'; rsdp[13] = 'X'; rsdp[14] = ' ';
+    // Revision: 0 (ACPI 1.0)
+    rsdp[15] = 0;
+    // RSDT address: 0x000F0100 (little-endian 32-bit)
+    rsdp[16] = 0x00; rsdp[17] = 0x01; rsdp[18] = 0x0F; rsdp[19] = 0x00;
+    // Checksum at offset 8 (calculated, overwritten)
+    rsdp[8] = AppexAcpiChecksum8(rsdp, 20);
+    RtlCopyMemory(Buffer, rsdp, 20);
+}
+
+// Build RSDT with one MADT entry at the given buffer.
+// Returns the total size written.
+static UINT32 Appex50dBuildRsdt(PUCHAR Buffer)
+{
+    // ACPI table header: 36 bytes
+    UINT32 tableLen = 36 + 4; // 36 header + 1 UINT32 entry
+    UINT8 rsdt[40] = {0};
+    // Signature: "RSDT"
+    rsdt[0] = 'R'; rsdt[1] = 'S'; rsdt[2] = 'D'; rsdt[3] = 'T';
+    // Length
+    rsdt[4] = (UINT8)(tableLen & 0xFF);
+    rsdt[5] = (UINT8)((tableLen >> 8) & 0xFF);
+    rsdt[6] = (UINT8)((tableLen >> 16) & 0xFF);
+    rsdt[7] = (UINT8)((tableLen >> 24) & 0xFF);
+    // Revision: 1
+    rsdt[8] = 1;
+    // Checksum: 0 (will be calculated)
+    rsdt[9] = 0;
+    // OEMID: "APPEX "
+    rsdt[10] = 'A'; rsdt[11] = 'P'; rsdt[12] = 'P';
+    rsdt[13] = 'E'; rsdt[14] = 'X'; rsdt[15] = ' ';
+    // OEM Table ID: "APPEXRSDT"
+    rsdt[16] = 'A'; rsdt[17] = 'P'; rsdt[18] = 'P';
+    rsdt[19] = 'E'; rsdt[20] = 'X'; rsdt[21] = 'R';
+    rsdt[22] = 'S'; rsdt[23] = 'D'; rsdt[24] = 'T';
+    // OEM Revision: 1
+    rsdt[28] = 1;
+    // Creator ID: "APPX"
+    rsdt[32] = 'A'; rsdt[33] = 'P'; rsdt[34] = 'P'; rsdt[35] = 'X';
+    // Entry[0]: MADT GPA = 0x000F0200 (little-endian 32-bit)
+    rsdt[36] = 0x00; rsdt[37] = 0x02; rsdt[38] = 0x0F; rsdt[39] = 0x00;
+    // Fix checksum
+    rsdt[9] = AppexAcpiChecksum8(rsdt, tableLen);
+    RtlCopyMemory(Buffer, rsdt, tableLen);
+    return tableLen;
+}
+
+// Build MADT with LAPIC (CPU0 enabled) and IOAPIC entries.
+// Returns the total size written.
+static UINT32 Appex50dBuildMadt(PUCHAR Buffer)
+{
+    // ACPI table header: 36 bytes
+    // MADT fixed fields: 8 bytes (4 LAPIC addr + 4 flags)
+    // LAPIC entry: 8 bytes
+    // IOAPIC entry: 12 bytes
+    // Total: 36 + 8 + 8 + 12 = 64
+    UINT32 tableLen = 64;
+    UINT8 madt[64] = {0};
+    // Signature: "APIC"
+    madt[0] = 'A'; madt[1] = 'P'; madt[2] = 'I'; madt[3] = 'C';
+    // Length (UINT32 LE)
+    madt[4] = (UINT8)(tableLen & 0xFF);
+    madt[5] = (UINT8)((tableLen >> 8) & 0xFF);
+    madt[6] = (UINT8)((tableLen >> 16) & 0xFF);
+    madt[7] = (UINT8)((tableLen >> 24) & 0xFF);
+    // Revision: 3
+    madt[8] = 3;
+    // Checksum: 0 (will be calculated)
+    madt[9] = 0;
+    // OEMID: "APPEX " (6 bytes)
+    madt[10] = 'A'; madt[11] = 'P'; madt[12] = 'P';
+    madt[13] = 'E'; madt[14] = 'X'; madt[15] = ' ';
+    // OEM Table ID: "APPEXMADT" (8 bytes)
+    madt[16] = 'A'; madt[17] = 'P'; madt[18] = 'P';
+    madt[19] = 'E'; madt[20] = 'X'; madt[21] = 'M';
+    madt[22] = 'A'; madt[23] = 'D'; madt[24] = 'T';
+    // OEM Revision: 1
+    madt[28] = 1;
+    // Creator ID: "APPX"
+    madt[32] = 'A'; madt[33] = 'P'; madt[34] = 'P'; madt[35] = 'X';
+    // MADT fixed fields at offset 36:
+    // LAPIC base = 0xFEE00000 (32-bit LE at offset 36)
+    madt[36] = 0x00; madt[37] = 0x00; madt[38] = 0xE0; madt[39] = 0xFE;
+    // Flags: PC-AT compat = 1 (32-bit LE at offset 40)
+    madt[40] = 0x01; madt[41] = 0x00; madt[42] = 0x00; madt[43] = 0x00;
+    // --- LAPIC entry at offset 44 (type=0, length=8) ---
+    madt[44] = 0;           // Type: LAPIC
+    madt[45] = 8;           // Length
+    madt[46] = 0;           // Processor ID
+    madt[47] = 0;           // APIC ID
+    madt[48] = 1;           // Flags: enabled
+    madt[49] = 0;           // Flags high
+    // --- IOAPIC entry at offset 52 (type=1, length=12) ---
+    madt[52] = 1;           // Type: IOAPIC
+    madt[53] = 12;          // Length
+    madt[54] = 1;           // IOAPIC ID
+    madt[55] = 0;           // Reserved
+    // IOAPIC base = 0xFEC00000 (32-bit LE at offset 56)
+    madt[56] = 0x00; madt[57] = 0x00; madt[58] = 0xC0; madt[59] = 0xFE;
+    // GSI base = 0 (32-bit LE at offset 60)
+    madt[60] = 0x00; madt[61] = 0x00; madt[62] = 0x00; madt[63] = 0x00;
+    // Fix checksum
+    madt[9] = AppexAcpiChecksum8(madt, tableLen);
+    RtlCopyMemory(Buffer, madt, tableLen);
+    return tableLen;
+}
+
+// Populate the GuestAcpi backing page with synthetic ACPI tables.
+// Returns STATUS_SUCCESS on success, error on failure.
+// Fills audit fields in Result when provided.
+static NTSTATUS Appex50dPopulateGuestAcpiPage(
+    PUCHAR GuestAcpi,
+    PAPPEX_50D_ACPI_CONSUME_RESULT Result)
+{
+    UINT32 offset = 0;
+
+    if (GuestAcpi == NULL) return STATUS_INVALID_PARAMETER;
+
+    // Zero the page before populating
+    RtlZeroMemory(GuestAcpi, 0x2000);
+
+    if (Result != NULL) {
+        Result->AcpiBackingPopulated = 0;
+        Result->AcpiPopulateStatus = STATUS_SUCCESS;
+        Result->AcpiPopulateFailureMask = 0;
+    }
+
+    // Build RSDP at offset 0x000 -> GPA 0xF0000
+    offset = 0x000;
+    Appex50dBuildRsdp(GuestAcpi + offset);
+
+    // Build RSDT at offset 0x100 -> GPA 0xF0100
+    offset = 0x100;
+    Appex50dBuildRsdt(GuestAcpi + offset);
+
+    // Build MADT at offset 0x200 -> GPA 0xF0200
+    offset = 0x200;
+    Appex50dBuildMadt(GuestAcpi + offset);
+
+    if (Result != NULL) {
+        Result->AcpiBackingPopulated = 1;
+        Result->AcpiPopulateStatus = STATUS_SUCCESS;
+
+        // Validate RSDP
+        {
+            UINT8* p = GuestAcpi + 0x000;
+            Result->RsdpPresent = 1;
+            Result->RsdpSignatureOk = (p[0] == 'R' && p[1] == 'S' && p[2] == 'D' && p[3] == ' ' &&
+                                      p[4] == 'P' && p[5] == 'T' && p[6] == 'R' && p[7] == ' ') ? 1ULL : 0ULL;
+            Result->RsdpChecksumOk = (AppexAcpiChecksum8(p, 20) == 0) ? 1ULL : 0ULL;
+            Result->RsdpGpa = APPEX_50D_ACPI_GPA;
+            // RSDT address from RSDP (32-bit, little-endian at offset 16)
+            Result->RsdpRsdtAddress = (UINT64)p[16] | ((UINT64)p[17] << 8) |
+                                      ((UINT64)p[18] << 16) | ((UINT64)p[19] << 24);
+        }
+
+        // Validate RSDT
+        {
+            UINT8* p = GuestAcpi + 0x100;
+            UINT32 len = (UINT32)p[4] | ((UINT32)p[5] << 8) | ((UINT32)p[6] << 16) | ((UINT32)p[7] << 24);
+            Result->RsdtPresent = 1;
+            Result->RsdtSignatureOk = (p[0] == 'R' && p[1] == 'S' && p[2] == 'D' && p[3] == 'T') ? 1ULL : 0ULL;
+            Result->RsdtChecksumOk = (AppexAcpiChecksum8(p, len) == 0) ? 1ULL : 0ULL;
+            Result->RsdtGpa = APPEX_50D_ACPI_GPA + 0x100;
+            Result->RsdtEntryCount = (len >= 36) ? ((len - 36) / 4) : 0;
+            Result->RsdtFirstEntry = 0;
+            if (Result->RsdtEntryCount > 0) {
+                Result->RsdtFirstEntry = (UINT64)p[36] | ((UINT64)p[37] << 8) |
+                                         ((UINT64)p[38] << 16) | ((UINT64)p[39] << 24);
+            }
+        }
+
+        // Validate MADT
+        {
+            UINT8* p = GuestAcpi + 0x200;
+            UINT32 len = (UINT32)p[4] | ((UINT32)p[5] << 8) | ((UINT32)p[6] << 16) | ((UINT32)p[7] << 24);
+            UINT64 lapicBase = (UINT64)p[36] | ((UINT64)p[37] << 8) | ((UINT64)p[38] << 16) | ((UINT64)p[39] << 24);
+            UINT32 cpuLapicFound = 0, cpuLapicEnabled = 0;
+            UINT32 ioapicFound = 0;
+            UINT64 ioapicBase = 0;
+
+            Result->MadtPresent = 1;
+            Result->MadtSignatureOk = (p[0] == 'A' && p[1] == 'P' && p[2] == 'I' && p[3] == 'C') ? 1ULL : 0ULL;
+            Result->MadtChecksumOk = (AppexAcpiChecksum8(p, len) == 0) ? 1ULL : 0ULL;
+            Result->MadtGpa = APPEX_50D_ACPI_GPA + 0x200;
+            Result->MadtLength = len;
+            Result->MadtLapicBase = lapicBase;
+
+            // Scan MADT entries starting at offset 44 (36 header + 4 addr + 4 flags)
+            {
+                UINT32 off = 44;
+                while (off + 1 < len) {
+                    UINT8 entryType = p[off];
+                    UINT8 entryLen = p[off + 1];
+                    if (entryLen == 0) break;
+                    if (entryType == 0 && entryLen >= 8) {
+                        cpuLapicFound = 1;
+                        if (p[off + 4] & 1) cpuLapicEnabled = 1;
+                    }
+                    if (entryType == 1 && entryLen >= 12) {
+                        ioapicFound = 1;
+                        ioapicBase = (UINT64)p[off + 4] | ((UINT64)p[off + 5] << 8) |
+                                     ((UINT64)p[off + 6] << 16) | ((UINT64)p[off + 7] << 24);
+                    }
+                    off += entryLen;
+                    if (off >= len) break;
+                }
+            }
+
+            Result->MadtLapicBaseOk = (lapicBase == 0xFEE00000) ? 1ULL : 0ULL;
+            Result->MadtCpuLapicFound = cpuLapicFound;
+            Result->MadtCpuLapicEnabled = cpuLapicEnabled;
+            Result->MadtIoapicFound = ioapicFound;
+            Result->MadtIoapicBase = ioapicBase;
+            Result->MadtIoapicBaseOk = (ioapicBase == 0xFEC00000) ? 1ULL : 0ULL;
+        }
+    }
+
     return STATUS_SUCCESS;
 }

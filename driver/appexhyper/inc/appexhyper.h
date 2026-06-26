@@ -4888,7 +4888,7 @@ typedef APPEX_50C_MEMMAP_AUDIT_RESULT *PAPPEX_50C_MEMMAP_AUDIT_RESULT;
 // 5.0D-CRASH1: Post-BSOD version with kill switch, audit fields, EPT layout audit
 // 5.0D-FIX1: ACPI GPA mapping at 0xF0000 for RSDP/RSDT/MADT
 #define APPEX_50D_ACPI_CONSUME_MAGIC   0x31444E55434F5041ULL  // 'APOCUND1'
-#define APPEX_50D_ACPI_CONSUME_VERSION 3  // Bumped: added ACPI mapping audit fields (5.0D-FIX1)
+#define APPEX_50D_ACPI_CONSUME_VERSION 4  // Bumped: added ACPI backing populate audit (5.0D-FIX2)
 #define APPEX_50D_ACPI_CONSUME_MAX_SERIAL 64
 #define APPEX_50D_ACPI_GPA             0x000F0000ULL
 
@@ -4985,6 +4985,20 @@ typedef struct _APPEX_50D_ACPI_CONSUME_RESULT {
     UINT64 RsdtMappedReadable;
     UINT64 MadtMappedReadable;
     UINT64 DispatchRefactored;
+    // 5.0D-FIX2: ACPI backing page population audit
+    UINT64 AcpiBackingPopulated;
+    UINT64 AcpiPopulateStatus;
+    UINT64 AcpiPopulateFailureMask;
+    UINT64 RsdpPresent;
+    UINT64 RsdpChecksumOk;
+    UINT64 RsdpRsdtAddress;
+    UINT64 RsdtPresent;
+    UINT64 RsdtChecksumOk;
+    UINT64 RsdtEntryCount;
+    UINT64 RsdtFirstEntry;
+    UINT64 MadtPresent;
+    UINT64 MadtChecksumOk;
+    UINT64 MadtLength;
 } APPEX_50D_ACPI_CONSUME_RESULT;
 typedef APPEX_50D_ACPI_CONSUME_RESULT *PAPPEX_50D_ACPI_CONSUME_RESULT;
 
