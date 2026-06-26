@@ -4886,9 +4886,11 @@ typedef APPEX_50C_MEMMAP_AUDIT_RESULT *PAPPEX_50C_MEMMAP_AUDIT_RESULT;
 
 // ---- 5.0D-ACPI-CONSUME1: Real Kernel ACPI Table Discovery ----
 // 5.0D-CRASH1: Post-BSOD version with kill switch, audit fields, EPT layout audit
+// 5.0D-FIX1: ACPI GPA mapping at 0xF0000 for RSDP/RSDT/MADT
 #define APPEX_50D_ACPI_CONSUME_MAGIC   0x31444E55434F5041ULL  // 'APOCUND1'
-#define APPEX_50D_ACPI_CONSUME_VERSION 2  // Bumped: added AcpiEptLayoutOk, AcpiGuestPtOk
+#define APPEX_50D_ACPI_CONSUME_VERSION 3  // Bumped: added ACPI mapping audit fields (5.0D-FIX1)
 #define APPEX_50D_ACPI_CONSUME_MAX_SERIAL 64
+#define APPEX_50D_ACPI_GPA             0x000F0000ULL
 
 #define APPEX_50D_FAIL_RSDP             0x00000001ULL
 #define APPEX_50D_FAIL_RSDT             0x00000002ULL
@@ -4969,6 +4971,20 @@ typedef struct _APPEX_50D_ACPI_CONSUME_RESULT {
     // 5.0D-CRASH1: ACPI EPT layout audit (added post-BSOD)
     UINT64 AcpiEptLayoutOk;
     UINT64 AcpiGuestPtOk;
+    // 5.0D-FIX1: detailed ACPI mapping audit fields
+    UINT64 AcpiEptMapped;
+    UINT64 AcpiGuestPtMapped;
+    UINT64 AcpiEptBaseGpa;
+    UINT64 AcpiEptSize;
+    UINT64 AcpiGuestPtBaseVa;
+    UINT64 AcpiGuestPtBaseGpa;
+    UINT64 AcpiGuestPtPresent;
+    UINT64 AcpiGuestPtWritable;
+    UINT64 AcpiGuestPtNx;
+    UINT64 RsdpMappedReadable;
+    UINT64 RsdtMappedReadable;
+    UINT64 MadtMappedReadable;
+    UINT64 DispatchRefactored;
 } APPEX_50D_ACPI_CONSUME_RESULT;
 typedef APPEX_50D_ACPI_CONSUME_RESULT *PAPPEX_50D_ACPI_CONSUME_RESULT;
 

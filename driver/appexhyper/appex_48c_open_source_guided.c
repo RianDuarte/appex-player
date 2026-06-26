@@ -151,6 +151,8 @@ typedef char APPEX_STATIC_ASSERT_MAX_EXITS_32[(APPEX_48R_MAX_EXITS == 32) ? 1 : 
 #define GUEST_PT_GPA                 0x4000ULL
 #define GUEST_STACK_GPA              0x5000ULL
 #define GUEST_RSP_VALUE              0x6000ULL
+// 5.0D-FIX1: ACPI table region GPA
+#define ACPI_GPA                     0x000F0000ULL
 
 extern volatile UINT64 g_FirstLaunchExitReason;
 extern volatile UINT64 g_FirstLaunchExitQualification;
@@ -720,6 +722,7 @@ typedef struct _APPEX_48C_PAGES {
     PVOID GuestPt;
     PVOID GuestCode;
     PVOID GuestStack;
+    PVOID GuestAcpi;   // 5.0D-FIX1: backing page for ACPI at GPA 0xF0000
     UINT64 VmxonPa;
     UINT64 VmcsPa;
 } APPEX_48C_PAGES;
@@ -880,6 +883,7 @@ static VOID Appex48cFreePages(APPEX_48C_PAGES *Pages)
 {
     Appex48cFree(Pages->GuestStack, 'S84G');
     Appex48cFree(Pages->GuestCode, 'C84G');
+    Appex48cFree(Pages->GuestAcpi, 'A84G');  // 5.0D-FIX1
     Appex48cFree(Pages->GuestPt, 'T84G');
     Appex48cFree(Pages->GuestPd, 'T84G');
     Appex48cFree(Pages->GuestPdpt, 'T84G');
@@ -908,6 +912,7 @@ static BOOLEAN Appex48cAllocatePages(APPEX_48C_PAGES *Pages)
     Pages->GuestPt = Appex48cAllocAlignedPage('T84G');
     Pages->GuestCode = Appex48cAllocAlignedPage('C84G');
     Pages->GuestStack = Appex48cAllocAlignedPage('S84G');
+    Pages->GuestAcpi = Appex48cAllocAlignedPage('A84G');  // 5.0D-FIX1: ACPI backing page
 
     if (Pages->HostStack != NULL) {
         RtlZeroMemory(Pages->HostStack, 0x10000);
@@ -916,7 +921,7 @@ static BOOLEAN Appex48cAllocatePages(APPEX_48C_PAGES *Pages)
     return Pages->Vmxon && Pages->Vmcs && Pages->HostStack &&
            Pages->EptPml4 && Pages->EptPdpt && Pages->EptPd && Pages->EptPt &&
            Pages->GuestPml4 && Pages->GuestPdpt && Pages->GuestPd && Pages->GuestPt &&
-           Pages->GuestCode && Pages->GuestStack;
+           Pages->GuestCode && Pages->GuestStack && Pages->GuestAcpi;
 }
 
 static BOOLEAN Appex48cBuildGuestMemoryAndEpt(
@@ -933,17 +938,23 @@ static BOOLEAN Appex48cBuildGuestMemoryAndEpt(
     UINT64 guestPtPa = Appex48cPa(Appex48cAligned(Pages->GuestPt));
     UINT64 guestCodePa = Appex48cPa(Appex48cAligned(Pages->GuestCode));
     UINT64 guestStackPa = Appex48cPa(Appex48cAligned(Pages->GuestStack));
+    UINT64 guestAcpiPa = Appex48cPa(Appex48cAligned(Pages->GuestAcpi));  // 5.0D-FIX1
     UINT64 eptp = 0;
     UINT64 eptCap;
     UCHAR code[] = { 0x0F, 0xA2, 0xF4, 0xEB, 0xFE };
 
     RtlCopyMemory(Appex48cAligned(Pages->GuestCode), code, sizeof(code));
 
+    // 5.0D-FIX1: zero the ACPI backing page to avoid garbage reads
+    RtlZeroMemory(Appex48cAligned(Pages->GuestAcpi), 0x2000);
+
     ((PULONG64)Appex48cAligned(Pages->GuestPml4))[0] = GUEST_PDPT_GPA | 0x003;
     ((PULONG64)Appex48cAligned(Pages->GuestPdpt))[0] = GUEST_PD_GPA | 0x003;
     ((PULONG64)Appex48cAligned(Pages->GuestPd))[0] = GUEST_PT_GPA | 0x003;
     ((PULONG64)Appex48cAligned(Pages->GuestPt))[0] = GUEST_CODE_GPA | 0x003;
     ((PULONG64)Appex48cAligned(Pages->GuestPt))[5] = GUEST_STACK_GPA | 0x003;
+    // 5.0D-FIX1: identity-map ACPI region VA 0xF0000 → GPA 0xF0000
+    ((PULONG64)Appex48cAligned(Pages->GuestPt))[0xF0] = ACPI_GPA | 0x003;   // Present, R/W, User
 
     ((PULONG64)Appex48cAligned(Pages->EptPml4))[0] = (eptPdptPa & ~0xFFFULL) | 0x7;
     ((PULONG64)Appex48cAligned(Pages->EptPdpt))[0] = (eptPdPa & ~0xFFFULL) | 0x7;
@@ -954,6 +965,9 @@ static BOOLEAN Appex48cBuildGuestMemoryAndEpt(
     ((PULONG64)Appex48cAligned(Pages->EptPt))[3] = (guestPdPa & ~0xFFFULL) | 0x37;
     ((PULONG64)Appex48cAligned(Pages->EptPt))[4] = (guestPtPa & ~0xFFFULL) | 0x37;
     ((PULONG64)Appex48cAligned(Pages->EptPt))[5] = (guestStackPa & ~0xFFFULL) | 0x37;
+    // 5.0D-FIX1: map ACPI GPA 0xF0000 → GuestAcpi host physical page
+    // EPT flags: 0x37 = Present, R/W, User, Write-back, Accessed
+    ((PULONG64)Appex48cAligned(Pages->EptPt))[0xF0] = (guestAcpiPa & ~0xFFFULL) | 0x37;
 
     eptCap = Appex48cReadMsr(IA32_VMX_EPT_VPID_CAP);
     eptp = (eptPml4Pa & ~0xFFFULL) | 6ULL | (3ULL << 3);

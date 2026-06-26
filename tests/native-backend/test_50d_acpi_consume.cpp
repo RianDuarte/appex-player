@@ -49,6 +49,13 @@ int main(int argc, char* argv[]) {
         printf("VmlaunchSucceeded=%llu VmxoffSucceeded=%llu\n", r.VmlaunchSucceeded, r.VmxoffSucceeded);
         printf("UnsafeRuntimeBlocked=%llu\n", r.UnsafeRuntimeBlocked);
         printf("AcpiEptLayoutOk=%llu AcpiGuestPtOk=%llu\n", r.AcpiEptLayoutOk, r.AcpiGuestPtOk);
+        printf("AcpiEptMapped=%llu AcpiGuestPtMapped=%llu\n", r.AcpiEptMapped, r.AcpiGuestPtMapped);
+        printf("AcpiEptBaseGpa=0x%04llX AcpiEptSize=%llu\n", r.AcpiEptBaseGpa, r.AcpiEptSize);
+        printf("AcpiGuestPtBaseVa=0x%04llX AcpiGuestPtBaseGpa=0x%04llX\n", r.AcpiGuestPtBaseVa, r.AcpiGuestPtBaseGpa);
+        printf("AcpiGuestPtPresent=%llu Writable=%llu Nx=%llu\n", r.AcpiGuestPtPresent, r.AcpiGuestPtWritable, r.AcpiGuestPtNx);
+        printf("RsdpMapped=%llu RsdtMapped=%llu MadtMapped=%llu\n",
+            r.RsdpMappedReadable, r.RsdtMappedReadable, r.MadtMappedReadable);
+        printf("DispatchRefactored=%llu\n", r.DispatchRefactored);
         printf("CanaryPreOkBefore=%llu CanaryPostOkBefore=%llu\n", r.CanaryPreOkBefore, r.CanaryPostOkBefore);
         printf("CanaryPreOkAfter=%llu CanaryPostOkAfter=%llu\n", r.CanaryPreOkAfter, r.CanaryPostOkAfter);
         printf("ExitTraceMax=%llu ExitTraceUsed=%llu\n", r.ExitTraceMax, r.ExitTraceUsed);
@@ -67,14 +74,23 @@ int main(int argc, char* argv[]) {
         if (r.ExitTraceMax != 32) { printf("FAIL: ExitTraceMax=%llu (expected 32)\n", r.ExitTraceMax); pass = 0; }
         if (!r.CanaryPreOkAfter || !r.CanaryPostOkAfter) { printf("FAIL: Canary post-corrupted\n"); pass = 0; }
 
-        // STATUS_ACCESS_DENIED should be returned for blocked IOCTL
-        if (ok) {
-            printf("WARN: IOCTL succeeded (ok=1), but expected ACCESS_DENIED for blocked runtime\n");
-            ok = 0; // Treat as info, not fail
-        }
+        // 5.0D-FIX1: ACPI mapping validation
+        if (!r.AcpiEptLayoutOk) { printf("FAIL: AcpiEptLayoutOk=0\n"); pass = 0; }
+        if (!r.AcpiGuestPtOk) { printf("FAIL: AcpiGuestPtOk=0\n"); pass = 0; }
+        if (!r.AcpiEptMapped) { printf("FAIL: AcpiEptMapped=0\n"); pass = 0; }
+        if (!r.AcpiGuestPtMapped) { printf("FAIL: AcpiGuestPtMapped=0\n"); pass = 0; }
+        if (r.AcpiEptBaseGpa != APPEX_50D_ACPI_GPA) { printf("FAIL: AcpiEptBaseGpa=0x%04llX\n", r.AcpiEptBaseGpa); pass = 0; }
+        if (r.AcpiEptSize < 0x1000) { printf("FAIL: AcpiEptSize=%llu < 0x1000\n", r.AcpiEptSize); pass = 0; }
+        if (r.AcpiGuestPtBaseVa != APPEX_50D_ACPI_GPA) { printf("FAIL: AcpiGuestPtBaseVa mismatch\n"); pass = 0; }
+        if (r.AcpiGuestPtBaseGpa != APPEX_50D_ACPI_GPA) { printf("FAIL: AcpiGuestPtBaseGpa mismatch\n"); pass = 0; }
+        if (!r.AcpiGuestPtPresent) { printf("FAIL: AcpiGuestPtPresent=0\n"); pass = 0; }
+        if (!r.RsdpMappedReadable) { printf("FAIL: RsdpMappedReadable=0\n"); pass = 0; }
+        if (!r.RsdtMappedReadable) { printf("FAIL: RsdtMappedReadable=0\n"); pass = 0; }
+        if (!r.MadtMappedReadable) { printf("FAIL: MadtMappedReadable=0\n"); pass = 0; }
+        if (!r.DispatchRefactored) { printf("FAIL: DispatchRefactored=0\n"); pass = 0; }
 
-        if (pass) printf("\n>>> 5.0D-CRASH1 AUDIT PASS (RuntimeBlocked=1, VmlaunchExecuted=0) <<<\n");
-        else printf("\n>>> 5.0D-CRASH1 AUDIT FAIL <<<\n");
+        if (pass) printf("\n>>> 5.0D-FIX1 AUDIT PASS (ACPI mapped, RuntimeBlocked=1, VmlaunchExecuted=0) <<<\n");
+        else printf("\n>>> 5.0D-FIX1 AUDIT FAIL <<<\n");
 
         CloseHandle(d);
         return pass ? 0 : 1;
@@ -132,8 +148,16 @@ int main(int argc, char* argv[]) {
     printf("MadtIoapicFound=%llu MadtIoapicBase=0x%08llX MadtIoapicBaseOk=%llu\n",
         r.MadtIoapicFound, r.MadtIoapicBase, r.MadtIoapicBaseOk);
 
-    printf("\n--- ACPI Layout Audit (5.0D-CRASH1) ---\n");
-    printf("AcpiEptLayoutOk=%llu AcpiGuestPtOk=%llu\n", r.AcpiEptLayoutOk, r.AcpiGuestPtOk);
+        printf("\n--- ACPI Layout Audit (5.0D-FIX1) ---\n");
+        printf("AcpiEptLayoutOk=%llu AcpiGuestPtOk=%llu\n", r.AcpiEptLayoutOk, r.AcpiGuestPtOk);
+        printf("AcpiEptMapped=%llu AcpiGuestPtMapped=%llu\n", r.AcpiEptMapped, r.AcpiGuestPtMapped);
+        printf("AcpiEptBaseGpa=0x%04llX AcpiEptSize=%llu\n", r.AcpiEptBaseGpa, r.AcpiEptSize);
+        printf("AcpiGuestPtBaseVa=0x%04llX AcpiGuestPtBaseGpa=0x%04llX\n", r.AcpiGuestPtBaseVa, r.AcpiGuestPtBaseGpa);
+        printf("AcpiGuestPtPresent=%llu AcpiGuestPtWritable=%llu AcpiGuestPtNx=%llu\n",
+            r.AcpiGuestPtPresent, r.AcpiGuestPtWritable, r.AcpiGuestPtNx);
+        printf("RsdpMappedReadable=%llu RsdtMappedReadable=%llu MadtMappedReadable=%llu\n",
+            r.RsdpMappedReadable, r.RsdtMappedReadable, r.MadtMappedReadable);
+        printf("DispatchRefactored=%llu\n", r.DispatchRefactored);
 
     printf("\n--- Timer ---\n");
     printf("LapicMmioMappedInGuestPt=%llu\n", r.LapicMmioMappedInGuestPt);
