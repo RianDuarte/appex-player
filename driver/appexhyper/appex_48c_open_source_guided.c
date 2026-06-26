@@ -5,7 +5,6 @@
 
 // 5.0B-CRASH2: Static bounds assertions
 typedef char APPEX_STATIC_ASSERT_MAX_EXITS_32[(APPEX_48R_MAX_EXITS == 32) ? 1 : -1];
-typedef char APPEX_STATIC_ASSERT_EXIT_TRACE_32[(sizeof(g_50aExitTraceReason) / sizeof(UINT64) == APPEX_48R_MAX_EXITS) ? 1 : -1];
 
 #define IA32_VMX_BASIC               0x480
 #define IA32_VMX_TRUE_PINBASED_CTLS  0x48D
@@ -679,6 +678,7 @@ volatile UINT64 g_50aExitTraceRip[APPEX_48R_MAX_EXITS] = {0};
 volatile UINT64 g_50aExitTracePort[APPEX_48R_MAX_EXITS] = {0};
 volatile UINT64 g_50aExitTraceValue8[APPEX_48R_MAX_EXITS] = {0};
 volatile UINT64 g_50aExitTracePath[APPEX_48R_MAX_EXITS] = {0};
+typedef char APPEX_STATIC_ASSERT_EXIT_TRACE_32[(sizeof(g_50aExitTraceReason) / sizeof(UINT64) == APPEX_48R_MAX_EXITS) ? 1 : -1];
 volatile UINT64 g_50bPostExitTraceCanary = 0x55555555AAAAAAAAULL;
 volatile UINT64 g_49qDebugRdmsrRax = 0;
 volatile UINT64 g_48rVmcsPa = 0;

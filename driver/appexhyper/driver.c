@@ -8097,19 +8097,21 @@ NTSTATUS AppexDeviceControl(PDEVICE_OBJECT DeviceObject, PIRP Irp)
 
             status = AppexGetBufferedOutput(Irp, irpSp, sizeof(APPEX_50B_SAFE_RUNTIME_RESULT), &outputBuffer);
             if (!NT_SUCCESS(status)) break;
-            RtlZeroMemory(outputBuffer, sizeof(APPEX_50B_SAFE_RUNTIME_RESULT));
-            PAPPEX_50B_SAFE_RUNTIME_RESULT rsr = (PAPPEX_50B_SAFE_RUNTIME_RESULT)outputBuffer;
-            rsr->Size = sizeof(*rsr); rsr->Version = APPEX_50B_SAFE_RUNTIME_VERSION;
-            rsr->StructMagic = APPEX_50B_SAFE_RUNTIME_MAGIC;
-            rsr->StructSize = sizeof(*rsr);
-            rsr->RuntimeKind = 1; rsr->SafeRuntime = 1;
-            rsr->ExitTraceMax = APPEX_48R_MAX_EXITS;
-            rsr->RuntimeBlocked = 1; rsr->UnsafeRuntimeEnabled = 0;
 
-            // Pre-canary validation
-            rsr->CanaryPreOkBefore = (g_50bPreExitTraceCanary == 0xAAAAAAAA55555555ULL) ? 1ULL : 0ULL;
-            rsr->CanaryPostOkBefore = (g_50bPostExitTraceCanary == 0x55555555AAAAAAAAULL) ? 1ULL : 0ULL;
-            if (!rsr->CanaryPreOkBefore || !rsr->CanaryPostOkBefore) {
+            // Pre-canary validation (uses globals only, not input payload)
+            UINT64 canaryPreOkBefore = (g_50bPreExitTraceCanary == 0xAAAAAAAA55555555ULL) ? 1ULL : 0ULL;
+            UINT64 canaryPostOkBefore = (g_50bPostExitTraceCanary == 0x55555555AAAAAAAAULL) ? 1ULL : 0ULL;
+            if (!canaryPreOkBefore || !canaryPostOkBefore) {
+                RtlZeroMemory(outputBuffer, sizeof(APPEX_50B_SAFE_RUNTIME_RESULT));
+                PAPPEX_50B_SAFE_RUNTIME_RESULT rsr = (PAPPEX_50B_SAFE_RUNTIME_RESULT)outputBuffer;
+                rsr->Size = sizeof(*rsr); rsr->Version = APPEX_50B_SAFE_RUNTIME_VERSION;
+                rsr->StructMagic = APPEX_50B_SAFE_RUNTIME_MAGIC;
+                rsr->StructSize = sizeof(*rsr);
+                rsr->RuntimeKind = 1; rsr->SafeRuntime = 1;
+                rsr->ExitTraceMax = APPEX_48R_MAX_EXITS;
+                rsr->RuntimeBlocked = 1; rsr->UnsafeRuntimeEnabled = 0;
+                rsr->CanaryPreOkBefore = canaryPreOkBefore;
+                rsr->CanaryPostOkBefore = canaryPostOkBefore;
                 rsr->SafeAbort = 1;
                 rsr->FailureMask |= APPEX_50B_SAFE_FAIL_CANARY_PRE;
                 break;
@@ -8119,7 +8121,17 @@ NTSTATUS AppexDeviceControl(PDEVICE_OBJECT DeviceObject, PIRP Irp)
                 status = STATUS_BUFFER_TOO_SMALL; break;
             }
 
+            // Copy input payload FIRST before zeroing output buffer
+            PUCHAR safePayloadCopy = (PUCHAR)ExAllocatePoolWithTag(NonPagedPool, inputLength, '50BS');
+            if (safePayloadCopy == NULL) { status = STATUS_INSUFFICIENT_RESOURCES; break; }
+            RtlCopyMemory(safePayloadCopy, Irp->AssociatedIrp.SystemBuffer, inputLength);
+
+            // Now zero output buffer and set up result struct
+            RtlZeroMemory(outputBuffer, sizeof(APPEX_50B_SAFE_RUNTIME_RESULT));
+            PAPPEX_50B_SAFE_RUNTIME_RESULT rsr = (PAPPEX_50B_SAFE_RUNTIME_RESULT)outputBuffer;
+
             // Reset globals (same as 0x8B1)
+            extern volatile UINT64 g_50aFirstCom1Set,g_50aFirstExitRip,g_50aFirstCom1Byte,g_50aFirstCom1Rip;
             g_50aFirstCom1Set = 0; g_50aFirstExitRip = 0; g_50aFirstCom1Byte = 0; g_50aFirstCom1Rip = 0;
             g_50bPhaseActive = 1;
             g_50bExceptionExitCount = 0; g_50bLastExceptionVector = 0; g_50bLastExceptionRip = 0; g_50bLastExceptionErrorCode = 0;
@@ -8154,14 +8166,6 @@ NTSTATUS AppexDeviceControl(PDEVICE_OBJECT DeviceObject, PIRP Irp)
              UINT32 tc; for (tc = 0; tc < APPEX_48R_MAX_EXITS; tc++) {
                 g_50aExitTraceReason[tc] = 0; g_50aExitTraceRip[tc] = 0; g_50aExitTracePort[tc] = 0;
                 g_50aExitTraceValue8[tc] = 0; g_50aExitTracePath[tc] = 0;}}
-
-            // Copy input payload to separate buffer, then run VMLAUNCH via sectioned payload loader
-            outputBuffer = Irp->AssociatedIrp.SystemBuffer;
-            PUCHAR safePayloadCopy = (PUCHAR)ExAllocatePoolWithTag(NonPagedPool, inputLength, '50BS');
-            if (safePayloadCopy == NULL) { status = STATUS_INSUFFICIENT_RESOURCES; break; }
-            RtlCopyMemory(safePayloadCopy, outputBuffer, inputLength);
-            RtlZeroMemory(outputBuffer, sizeof(APPEX_50B_SAFE_RUNTIME_RESULT));
-            rsr = (PAPPEX_50B_SAFE_RUNTIME_RESULT)outputBuffer;
 
             // Call sectioned payload loader directly
             APPEX_48V_SECTIONED_PAYLOAD_RESULT base48v;
