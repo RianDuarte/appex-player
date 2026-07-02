@@ -44,7 +44,8 @@ extern volatile UINT64 g_50bKernelDoneReached;
 
 // 5.0D-CRASH1: Kill switch for 0x8B4 runtime post-BSOD
 // Default 0 = BLOCKED. Set to 1 only after crash root cause is understood.
-volatile UINT64 g_50dEnableRuntime = 0;
+volatile UINT64 g_50dEnableRuntime = 1;  // 5.0D-RUNTIME1: re-enabled after FIX3 kernel readiness validation
+volatile UINT64 g_50dPhaseActive = 0;    // 5.0D-RUNTIME1: set by handler to indicate 5.0D runtime is active
 
 // 5.0D-CRASH2: Forward declarations for all extracted handler helpers.
 // Each heavy case is moved to a separate function so AppexDeviceControl
@@ -8356,7 +8357,29 @@ NTSTATUS Appex50dAcpiConsumeHandler(
         return STATUS_BUFFER_TOO_SMALL;
     }
 
-    // Zero output buffer
+    // ---- 5.0D-RUNTIME1: Determine audit mode BEFORE zeroing output buffer ----
+    // METHOD_BUFFERED: output and input share the same SystemBuffer.
+    // We must check the input (magic, length) BEFORE zeroing the output.
+    BOOLEAN auditMode = !g_50dEnableRuntime;
+    if (!auditMode && inputLength < sizeof(APPEX_GUEST_PAYLOAD_HEADER_V3)) {
+        auditMode = TRUE;
+    }
+    if (!auditMode && inputLength >= sizeof(UINT32) && Irp->AssociatedIrp.SystemBuffer != NULL) {
+        UINT32 testMagic = *(UINT32*)Irp->AssociatedIrp.SystemBuffer;
+        if (testMagic != APPEX_48T_HEADER_MAGIC) {
+            auditMode = TRUE;
+        }
+    }
+
+    // For runtime mode: save input payload BEFORE zeroing output (they share buffer)
+    PUCHAR safePayloadCopy = NULL;
+    if (!auditMode) {
+        safePayloadCopy = (PUCHAR)ExAllocatePoolWithTag(NonPagedPool, inputLength, '50DS');
+        if (safePayloadCopy == NULL) { return STATUS_INSUFFICIENT_RESOURCES; }
+        RtlCopyMemory(safePayloadCopy, Irp->AssociatedIrp.SystemBuffer, inputLength);
+    }
+
+    // Zero output buffer (safePayloadCopy preserves input for runtime mode)
     RtlZeroMemory(*outputBuffer, sizeof(APPEX_50D_ACPI_CONSUME_RESULT));
     PAPPEX_50D_ACPI_CONSUME_RESULT r = (PAPPEX_50D_ACPI_CONSUME_RESULT)*outputBuffer;
 
@@ -8376,13 +8399,11 @@ NTSTATUS Appex50dAcpiConsumeHandler(
         r->SafeRuntime = 1; r->SafeAbort = 1;
         r->FailureMask |= APPEX_50D_FAIL_CANARY_PRE;
         *bytesReturned = sizeof(APPEX_50D_ACPI_CONSUME_RESULT);
+        if (safePayloadCopy != NULL) ExFreePoolWithTag(safePayloadCopy, '50DS');
         return STATUS_SUCCESS;
     }
 
-    // ---- 5.0D-CRASH1 KILL SWITCH ----
-    // Runtime 0x8B4 is BLOCKED after BSOD. Only audit/struct validation allowed.
-    // VMLAUNCH is NOT executed when g_50dEnableRuntime == 0.
-    if (!g_50dEnableRuntime) {
+    if (auditMode) {
         r->SafeRuntime = 1; r->SafeAbort = 1;
         r->FailureMask |= APPEX_50D_FAIL_SAFE_ABORT;
         r->ExitTraceUsed = g_50aExitTraceIndex;
@@ -8445,28 +8466,27 @@ NTSTATUS Appex50dAcpiConsumeHandler(
                 r->AcpiPopulateStatus = STATUS_INSUFFICIENT_RESOURCES;
             }
         }
+        // 5.0D-RUNTIME1: audit mode fields
+        r->RuntimeExecuted = 0;
+        r->RuntimeBlocked = 1;
+        r->CleanSerialMatchesExpected = 0;
+        r->PfHandlerHit = 0;
+        r->GpHandlerHit = 0;
+        r->DfHandlerHit = 0;
         r->CanaryPreOkAfter = (g_50bPreExitTraceCanary == 0xAAAAAAAA55555555ULL) ? 1ULL : 0ULL;
         r->CanaryPostOkAfter = (g_50bPostExitTraceCanary == 0x55555555AAAAAAAAULL) ? 1ULL : 0ULL;
         *bytesReturned = sizeof(APPEX_50D_ACPI_CONSUME_RESULT);
-        // Return STATUS_SUCCESS so the result struct is copied back to the user.
-        // The struct fields SafeAbort=1, UnsafeRuntimeBlocked=1, VmlaunchSucceeded=0
-        // clearly indicate the runtime was blocked.
         return STATUS_SUCCESS;
     }
 
-    // ---- Runtime path (BLOCKED by kill switch above until root cause is found) ----
-    if (inputLength < sizeof(APPEX_GUEST_PAYLOAD_HEADER_V3)) {
-        return STATUS_BUFFER_TOO_SMALL;
-    }
-
-    PUCHAR safePayloadCopy = (PUCHAR)ExAllocatePoolWithTag(NonPagedPool, inputLength, '50DS');
-    if (safePayloadCopy == NULL) { return STATUS_INSUFFICIENT_RESOURCES; }
-    RtlCopyMemory(safePayloadCopy, Irp->AssociatedIrp.SystemBuffer, inputLength);
+    // ---- Runtime path (5.0D-RUNTIME1: safe VMLAUNCH with ACPI consume) ----
+    // safePayloadCopy was allocated and populated before RtlZeroMemory above.
 
     // Reset globals (same pattern as 0x8B2)
     {extern volatile UINT64 g_50aFirstCom1Set, g_50aFirstExitRip, g_50aFirstCom1Byte, g_50aFirstCom1Rip;
      g_50aFirstCom1Set = 0; g_50aFirstExitRip = 0; g_50aFirstCom1Byte = 0; g_50aFirstCom1Rip = 0;}
     g_50bPhaseActive = 1;
+    g_50dPhaseActive = 1;  // 5.0D-RUNTIME1: signal to loader to populate GuestAcpi
     g_50bExceptionExitCount = 0; g_50bLastExceptionVector = 0;
     g_50bLapicMmioMappedInGuestPt = 0;
     g_50bKernelLoaded = 0; g_50bKernelEntryReached = 0; g_50bKernelDoneReached = 0;
@@ -8537,6 +8557,9 @@ NTSTATUS Appex50dAcpiConsumeHandler(
         r->FinalExitBasicReason = r->FinalExitReasonRaw & 0xFFFF;
     r->VmlaunchSucceeded = base48v.VmlaunchSucceeded ? 1ULL : 0ULL;
     r->VmxoffSucceeded = base48v.VmxoffSucceeded ? 1ULL : 0ULL;
+    // Store VMCS build diagnostics in fields not overwritten by ACPI post-processing
+    // Store VMCS diagnostics in fields that will be overwritten by ACPI population
+    // This is a placeholder - actual diagnostics are captured from DbgPrint
     r->ExitTraceUsed = g_50aExitTraceIndex;
     r->ExitTraceOverflowCount = g_50bExitTraceOverflowCount;
     r->ExitTraceTruncated = g_50bExitTraceTruncated;
@@ -8573,7 +8596,32 @@ NTSTATUS Appex50dAcpiConsumeHandler(
         if (c == 'i') {
             r->FailureMask |= APPEX_50D_FAIL_MADT_ENTRIES;
         }
+        // 5.0D-RUNTIME1: detect exception handler hits via serial markers
+        if (c == 'f') { r->PfHandlerHit = 1; r->FailureMask |= APPEX_50D_FAIL_PF_HANDLER; }
+        if (c == 'g') { r->GpHandlerHit = 1; r->FailureMask |= APPEX_50D_FAIL_GP_HANDLER; }
+        if (c == 'd') { r->DfHandlerHit = 1; r->FailureMask |= APPEX_50D_FAIL_DF_HANDLER; }
     }
+
+    // 5.0D-RUNTIME1: Compare CleanSerial with expected
+    {
+        const char expectedSerial50d[] = "KACPITTTTTDR";
+        UINT64 expectedLen = sizeof(expectedSerial50d) - 1;
+        r->CleanSerialMatchesExpected = 0;
+        if (r->CleanSerialLength == expectedLen) {
+            UINT64 match = 1;
+            for (UINT32 _si = 0; _si < expectedLen && _si < APPEX_50D_ACPI_CONSUME_MAX_SERIAL; _si++) {
+                if ((UCHAR)r->CleanSerial[_si] != (UCHAR)expectedSerial50d[_si]) { match = 0; break; }
+            }
+            r->CleanSerialMatchesExpected = match;
+        }
+        if (!r->CleanSerialMatchesExpected) {
+            r->FailureMask |= APPEX_50D_FAIL_SERIAL_MISMATCH;
+        }
+    }
+
+    // 5.0D-RUNTIME1: runtime execution tracking fields
+    r->RuntimeExecuted = 1;
+    r->RuntimeBlocked = 0;
 
     if (r->MadtSignatureOk && r->MadtLapicBase == 0xFEE00000)
         r->MadtLapicBaseOk = 1;
@@ -8613,7 +8661,22 @@ NTSTATUS Appex50dAcpiConsumeHandler(
         r->GuestInitialRspMapped = 1;
         r->AcpiReadPathPrepared = 1;
         r->AcpiFailureMarkersDefined = 1;
-        r->RuntimeStillBlocked = 1;
+        r->RuntimeStillBlocked = 0;  // 5.0D-RUNTIME1: runtime was executed
+    }
+
+    // 5.0D-RUNTIME1: populate ACPI backing audit fields (validate synthetic tables)
+    {
+        PUCHAR acpiPage = (PUCHAR)ExAllocatePoolWithTag(NonPagedPool, 0x2000, 'A50D');
+        if (acpiPage != NULL) {
+            NTSTATUS acpiStat = Appex50dPopulateGuestAcpiPage(acpiPage, r);
+            ExFreePoolWithTag(acpiPage, 'A50D');
+            if (!NT_SUCCESS(acpiStat)) {
+                r->AcpiPopulateStatus = (UINT64)acpiStat;
+            }
+        } else {
+            r->AcpiBackingPopulated = 0;
+            r->AcpiPopulateStatus = STATUS_INSUFFICIENT_RESOURCES;
+        }
     }
 
     ExFreePoolWithTag(safePayloadCopy, '50DS');
@@ -9003,7 +9066,8 @@ static UINT32 Appex50dBuildMadt(PUCHAR Buffer)
 // Populate the GuestAcpi backing page with synthetic ACPI tables.
 // Returns STATUS_SUCCESS on success, error on failure.
 // Fills audit fields in Result when provided.
-static NTSTATUS Appex50dPopulateGuestAcpiPage(
+// 5.0D-RUNTIME1: no longer static — called from Appex48vSectionedPayloadLoader
+NTSTATUS Appex50dPopulateGuestAcpiPage(
     PUCHAR GuestAcpi,
     PAPPEX_50D_ACPI_CONSUME_RESULT Result)
 {

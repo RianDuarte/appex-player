@@ -3,6 +3,12 @@
 #include "inc/appex_48c_open_source_guided.h"
 #include "inc/appexhyper.h"
 
+// 5.0D-RUNTIME1: Extern from driver.c — called to populate GuestAcpi before VMLAUNCH
+extern volatile UINT64 g_50dPhaseActive;
+extern NTSTATUS Appex50dPopulateGuestAcpiPage(
+    PUCHAR GuestAcpi,
+    PAPPEX_50D_ACPI_CONSUME_RESULT Result);
+
 // 5.0B-CRASH2: Static bounds assertions
 typedef char APPEX_STATIC_ASSERT_MAX_EXITS_32[(APPEX_48R_MAX_EXITS == 32) ? 1 : -1];
 
@@ -8301,6 +8307,13 @@ NTSTATUS Appex48vSectionedPayloadLoader(
         }
 
         Appex48rResetGlobals(pages.VmcsPa);
+
+        // 5.0D-RUNTIME1: Populate GuestAcpi backing page with synthetic ACPI tables
+        // before VMLAUNCH, so the guest can read RSDP/RSDT/MADT at GPA 0xF0000.
+        if (g_50dPhaseActive) {
+            Appex50dPopulateGuestAcpiPage(
+                (PUCHAR)Appex48cAligned(pages.GuestAcpi), NULL);
+        }
 
         Result->VmlaunchExecuted = 1;
 

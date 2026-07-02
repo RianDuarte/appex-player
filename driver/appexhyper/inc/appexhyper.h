@@ -4888,7 +4888,7 @@ typedef APPEX_50C_MEMMAP_AUDIT_RESULT *PAPPEX_50C_MEMMAP_AUDIT_RESULT;
 // 5.0D-CRASH1: Post-BSOD version with kill switch, audit fields, EPT layout audit
 // 5.0D-FIX1: ACPI GPA mapping at 0xF0000 for RSDP/RSDT/MADT
 #define APPEX_50D_ACPI_CONSUME_MAGIC   0x31444E55434F5041ULL  // 'APOCUND1'
-#define APPEX_50D_ACPI_CONSUME_VERSION 6  // 5.0D-FIX3: present bit fix, ACPI checksums, kernel readiness validated
+#define APPEX_50D_ACPI_CONSUME_VERSION 7  // 5.0D-RUNTIME1: runtime re-enabled, Pf/Gp/Df handler hit tracking, CleanSerialMatchesExpected
 #define APPEX_50D_ACPI_CONSUME_MAX_SERIAL 64
 #define APPEX_50D_ACPI_GPA             0x000F0000ULL
 
@@ -4907,6 +4907,10 @@ typedef APPEX_50C_MEMMAP_AUDIT_RESULT *PAPPEX_50C_MEMMAP_AUDIT_RESULT;
 #define APPEX_50D_FAIL_VMXOFF           0x00001000ULL
 #define APPEX_50D_FAIL_EPT_LAYOUT       0x00002000ULL
 #define APPEX_50D_FAIL_GUEST_PT         0x00004000ULL
+#define APPEX_50D_FAIL_PF_HANDLER       0x00008000ULL  // #PF handler was hit (serial 'f')
+#define APPEX_50D_FAIL_GP_HANDLER       0x00010000ULL  // #GP handler was hit (serial 'g')
+#define APPEX_50D_FAIL_DF_HANDLER       0x00020000ULL  // #DF handler was hit (serial 'd')
+#define APPEX_50D_FAIL_SERIAL_MISMATCH  0x00040000ULL  // CleanSerial != "KACPITTTTTDR"
 
 typedef struct _APPEX_50D_ACPI_CONSUME_RESULT {
     UINT32 Size;
@@ -5015,6 +5019,13 @@ typedef struct _APPEX_50D_ACPI_CONSUME_RESULT {
     UINT64 AcpiReadPathPrepared;
     UINT64 AcpiFailureMarkersDefined;
     UINT64 RuntimeStillBlocked;
+    // 5.0D-RUNTIME1: runtime execution fields
+    UINT64 RuntimeExecuted;
+    UINT64 RuntimeBlocked;
+    UINT64 CleanSerialMatchesExpected;
+    UINT64 PfHandlerHit;
+    UINT64 GpHandlerHit;
+    UINT64 DfHandlerHit;
 } APPEX_50D_ACPI_CONSUME_RESULT;
 typedef APPEX_50D_ACPI_CONSUME_RESULT *PAPPEX_50D_ACPI_CONSUME_RESULT;
 
