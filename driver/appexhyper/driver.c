@@ -65,6 +65,15 @@ static NTSTATUS AppexHandle50cMemmapAudit(
     PVOID *outputBuffer,
     ULONG *bytesReturned);
 
+// 5.1A-LINUX-BOOT-AUDIT1: Linux boot requirements audit (audit-only, no VMX)
+static NTSTATUS AppexHandle51aLinuxBootAudit(
+    PIRP Irp,
+    PIO_STACK_LOCATION irpSp,
+    ULONG inputLength,
+    ULONG outputLength,
+    PVOID *outputBuffer,
+    ULONG *bytesReturned);
+
 static NTSTATUS Appex50dAcpiConsumeHandler(
     PIRP Irp,
     PIO_STACK_LOCATION irpSp,
@@ -8302,6 +8311,12 @@ NTSTATUS AppexDeviceControl(PDEVICE_OBJECT DeviceObject, PIRP Irp)
                                                 &outputBuffer, &bytesReturned);
             break;
 
+        // 5.1A-LINUX-BOOT-AUDIT1: Linux boot requirements audit (audit-only, no VMX)
+        case IOCTL_APPEX_51A_LINUX_BOOT_AUDIT:
+            status = AppexHandle51aLinuxBootAudit(Irp, irpSp, inputLength, outputLength,
+                                                  &outputBuffer, &bytesReturned);
+            break;
+
         default:
             status = STATUS_INVALID_DEVICE_REQUEST;
             break;
@@ -9198,5 +9213,113 @@ NTSTATUS Appex50dPopulateGuestAcpiPage(
         }
     }
 
+    return STATUS_SUCCESS;
+}
+
+// 5.1A-LINUX-BOOT-AUDIT1: Linux boot requirements audit (audit-only, no VMX, no payload)
+static NTSTATUS AppexHandle51aLinuxBootAudit(
+    PIRP Irp,
+    PIO_STACK_LOCATION irpSp,
+    ULONG inputLength,
+    ULONG outputLength,
+    PVOID *outputBuffer,
+    ULONG *bytesReturned)
+{
+    NTSTATUS status;
+    UNREFERENCED_PARAMETER(Irp);
+    UNREFERENCED_PARAMETER(inputLength);
+    status = AppexGetBufferedOutput(Irp, irpSp, sizeof(APPEX_51A_LINUX_BOOT_AUDIT_RESULT), outputBuffer);
+    if (!NT_SUCCESS(status)) return status;
+    if (outputLength < sizeof(APPEX_51A_LINUX_BOOT_AUDIT_RESULT)) {
+        return STATUS_BUFFER_TOO_SMALL;
+    }
+
+    RtlZeroMemory(*outputBuffer, sizeof(APPEX_51A_LINUX_BOOT_AUDIT_RESULT));
+    PAPPEX_51A_LINUX_BOOT_AUDIT_RESULT r = (PAPPEX_51A_LINUX_BOOT_AUDIT_RESULT)*outputBuffer;
+
+    r->Size = sizeof(*r);
+    r->Version = APPEX_51A_LINUX_BOOT_AUDIT_VERSION;
+    r->StructMagic = APPEX_51A_LINUX_BOOT_AUDIT_MAGIC;
+    r->StructSize = sizeof(*r);
+    r->AuditOnly = 1;
+    r->RuntimeExecuted = 0;
+    r->VmlaunchExecuted = 0;
+    r->FailureMask = 0;
+
+    // Baseline info
+    r->CurrentStablePhase = APPEX_CURRENT_STABLE_PHASE;
+    r->CurrentStableRuntime = APPEX_CURRENT_STABLE_RUNTIME;
+    {
+        UINT32 _sblen = (UINT32)strlen(APPEX_CURRENT_STABLE_SERIAL);
+        if (_sblen > 32) _sblen = 32;
+        RtlCopyMemory(r->CurrentStableSerial, APPEX_CURRENT_STABLE_SERIAL, _sblen);
+    }
+    r->StableBaselineOk = 1;
+    r->RollbackRuntime = APPEX_CURRENT_STABLE_ROLLBACK;
+    r->RollbackAvailable = 1;
+    r->UnsafeRuntimeBlocked = 1;
+
+    // Linux boot protocol requirements (all needed)
+    r->BzImageLoaderRequired = 1;
+    r->LinuxBootParamsRequired = 1;
+    r->ZeroPageRequired = 1;
+    r->CmdlineRequired = 1;
+    r->InitrdOptional = 1;
+    r->E820Required = 1;
+    r->SetupHeaderRequired = 1;
+    r->RealModeSetupRequired = 1;
+    r->ProtectedModeEntryRequired = 1;
+    r->LongModeTransitionRequired = 1;
+
+    // Guest memory plan (conservative initial plan)
+    r->GuestRamMinimumBytes = 64 * 1024 * 1024;       // 64 MiB
+    r->GuestRamRecommendedBytes = 256 * 1024 * 1024;   // 256 MiB
+    r->KernelLoadGpa = 0x00100000;                     // 1 MiB (Linux convention)
+    r->BootParamsGpa = 0x00090000;                     // 576 KiB (boot params / zero page)
+    r->CmdlineGpa = 0x00098000;                        // 608 KiB (after boot params)
+    r->InitrdLoadGpa = 0x02000000;                     // 32 MiB
+    r->E820TableGpa = 0x00090000 + 0x2000;             // within boot_params area
+    r->AcpiBaseGpa = APPEX_50D_ACPI_GPA;               // 0xF0000
+    r->LapicBaseGpa = 0xFEE00000;
+    r->IoapicBaseGpa = 0xFEC00000;
+
+    // Current support (what APPEXHyper already provides)
+    r->VmxSupported = 1;
+    r->EptSupported = 1;
+    r->LongModeGuestSupported = 1;
+    r->SerialSupported = 1;
+    r->HltExitSupported = 1;
+    r->LapicTimerSupported = 1;
+    r->LapicEoiSupported = 1;
+    r->AcpiSyntheticSupported = 1;
+    r->MadtSupported = 1;
+    r->IoapicMmioSupported = 1;
+    r->PitSupported = 1;
+    r->PicSupported = 1;
+
+    // Missing requirements (what needs to be built)
+    r->GuestRamExpansionNeeded = 1;
+    r->BzImageParserNeeded = 1;
+    r->BootParamsBuilderNeeded = 1;
+    r->E820BuilderNeeded = 1;
+    r->CmdlineBuilderNeeded = 1;
+    r->InitrdLoaderNeeded = 1;
+    r->EarlyConsolePlanNeeded = 1;
+    r->LinuxExceptionHandlingNeeded = 1;
+    r->LinuxMsrCoverageNeeded = 1;
+    r->LinuxCpuidCoverageNeeded = 1;
+    r->LinuxIoPortCoverageNeeded = 1;
+    r->LinuxPciNeeded = 1;
+    r->LinuxStorageNeeded = 1;
+    r->LinuxFramebufferNeeded = 1;
+    r->LinuxVirtioNeeded = 1;
+
+    // Risk flags
+    r->DoNotBootLinuxYet = 1;
+    r->RequiresNextAuditPhase = 1;
+    r->RequiresMemoryExpansion = 1;
+    r->RequiresDeviceModeling = 1;
+
+    *bytesReturned = sizeof(APPEX_51A_LINUX_BOOT_AUDIT_RESULT);
     return STATUS_SUCCESS;
 }

@@ -268,6 +268,8 @@ extern "C" {
 #define IOCTL_APPEX_50C_MEMMAP_AUDIT                              CTL_CODE(FILE_DEVICE_UNKNOWN, 0x8B3, METHOD_BUFFERED, FILE_ANY_ACCESS)
 // Fase 5.0D-ACPI-CONSUME1: Real Kernel ACPI Table Discovery
 #define IOCTL_APPEX_50D_ACPI_CONSUME_RUNTIME                      CTL_CODE(FILE_DEVICE_UNKNOWN, 0x8B4, METHOD_BUFFERED, FILE_ANY_ACCESS)
+// Fase 5.1A-LINUX-BOOT-AUDIT1: Linux bzImage boot requirements audit (audit-only, no VMX)
+#define IOCTL_APPEX_51A_LINUX_BOOT_AUDIT                         CTL_CODE(FILE_DEVICE_UNKNOWN, 0x8B5, METHOD_BUFFERED, FILE_ANY_ACCESS)
 #define IOCTL_APPEX_FREE_GUEST_REGIONS    CTL_CODE(FILE_DEVICE_UNKNOWN, 0x826, METHOD_BUFFERED, FILE_ANY_ACCESS)
 #define IOCTL_APPEX_GET_GUEST_REGIONS     CTL_CODE(FILE_DEVICE_UNKNOWN, 0x827, METHOD_BUFFERED, FILE_ANY_ACCESS)
 
@@ -5041,6 +5043,87 @@ typedef struct _APPEX_50D_ACPI_CONSUME_RESULT {
     UINT64 BaselineRollbackAvailable;
 } APPEX_50D_ACPI_CONSUME_RESULT;
 typedef APPEX_50D_ACPI_CONSUME_RESULT *PAPPEX_50D_ACPI_CONSUME_RESULT;
+
+// 5.1A-LINUX-BOOT-AUDIT1: Linux bzImage boot requirements audit (audit-only)
+#define APPEX_51A_LINUX_BOOT_AUDIT_MAGIC    0x3141495855415041ULL  // 'APAUSIA1'
+#define APPEX_51A_LINUX_BOOT_AUDIT_VERSION  1
+#define APPEX_51A_FAIL_AUDIT                0x00000001ULL
+
+typedef struct _APPEX_51A_LINUX_BOOT_AUDIT_RESULT {
+    UINT32 Size;
+    UINT32 Version;
+    UINT64 StructMagic;
+    UINT64 StructSize;
+    UINT64 AuditOnly;
+    UINT64 RuntimeExecuted;
+    UINT64 VmlaunchExecuted;
+    UINT64 FailureMask;
+    // Baseline info
+    UINT64 CurrentStablePhase;
+    UINT64 CurrentStableRuntime;
+    UINT8  CurrentStableSerial[32];
+    UINT64 StableBaselineOk;
+    UINT64 RollbackRuntime;
+    UINT64 RollbackAvailable;
+    UINT64 UnsafeRuntimeBlocked;
+    // Linux boot protocol requirements
+    UINT64 BzImageLoaderRequired;
+    UINT64 LinuxBootParamsRequired;
+    UINT64 ZeroPageRequired;
+    UINT64 CmdlineRequired;
+    UINT64 InitrdOptional;
+    UINT64 E820Required;
+    UINT64 SetupHeaderRequired;
+    UINT64 RealModeSetupRequired;
+    UINT64 ProtectedModeEntryRequired;
+    UINT64 LongModeTransitionRequired;
+    // Guest memory plan
+    UINT64 GuestRamMinimumBytes;
+    UINT64 GuestRamRecommendedBytes;
+    UINT64 KernelLoadGpa;
+    UINT64 BootParamsGpa;
+    UINT64 CmdlineGpa;
+    UINT64 InitrdLoadGpa;
+    UINT64 E820TableGpa;
+    UINT64 AcpiBaseGpa;
+    UINT64 LapicBaseGpa;
+    UINT64 IoapicBaseGpa;
+    // Current support
+    UINT64 VmxSupported;
+    UINT64 EptSupported;
+    UINT64 LongModeGuestSupported;
+    UINT64 SerialSupported;
+    UINT64 HltExitSupported;
+    UINT64 LapicTimerSupported;
+    UINT64 LapicEoiSupported;
+    UINT64 AcpiSyntheticSupported;
+    UINT64 MadtSupported;
+    UINT64 IoapicMmioSupported;
+    UINT64 PitSupported;
+    UINT64 PicSupported;
+    // Missing requirements
+    UINT64 GuestRamExpansionNeeded;
+    UINT64 BzImageParserNeeded;
+    UINT64 BootParamsBuilderNeeded;
+    UINT64 E820BuilderNeeded;
+    UINT64 CmdlineBuilderNeeded;
+    UINT64 InitrdLoaderNeeded;
+    UINT64 EarlyConsolePlanNeeded;
+    UINT64 LinuxExceptionHandlingNeeded;
+    UINT64 LinuxMsrCoverageNeeded;
+    UINT64 LinuxCpuidCoverageNeeded;
+    UINT64 LinuxIoPortCoverageNeeded;
+    UINT64 LinuxPciNeeded;
+    UINT64 LinuxStorageNeeded;
+    UINT64 LinuxFramebufferNeeded;
+    UINT64 LinuxVirtioNeeded;
+    // Risk flags
+    UINT64 DoNotBootLinuxYet;
+    UINT64 RequiresNextAuditPhase;
+    UINT64 RequiresMemoryExpansion;
+    UINT64 RequiresDeviceModeling;
+} APPEX_51A_LINUX_BOOT_AUDIT_RESULT;
+typedef APPEX_51A_LINUX_BOOT_AUDIT_RESULT *PAPPEX_51A_LINUX_BOOT_AUDIT_RESULT;
 
 typedef struct _APPEX_GUEST_PAYLOAD_HEADER {
     UINT32 Magic;
