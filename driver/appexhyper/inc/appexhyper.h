@@ -272,6 +272,8 @@ extern "C" {
 #define IOCTL_APPEX_51A_LINUX_BOOT_AUDIT                         CTL_CODE(FILE_DEVICE_UNKNOWN, 0x8B5, METHOD_BUFFERED, FILE_ANY_ACCESS)
 // Fase 5.1B-MEMORY-EXPANSION1: Guest RAM expansion audit + EPT layout plan (audit-only)
 #define IOCTL_APPEX_51B_MEMORY_EXPANSION_AUDIT                   CTL_CODE(FILE_DEVICE_UNKNOWN, 0x8B6, METHOD_BUFFERED, FILE_ANY_ACCESS)
+// Fase 5.1C-BOOTPARAMS1: Linux boot_params / zero page builder audit (audit-only)
+#define IOCTL_APPEX_51C_BOOTPARAMS_AUDIT                         CTL_CODE(FILE_DEVICE_UNKNOWN, 0x8B7, METHOD_BUFFERED, FILE_ANY_ACCESS)
 #define IOCTL_APPEX_FREE_GUEST_REGIONS    CTL_CODE(FILE_DEVICE_UNKNOWN, 0x826, METHOD_BUFFERED, FILE_ANY_ACCESS)
 #define IOCTL_APPEX_GET_GUEST_REGIONS     CTL_CODE(FILE_DEVICE_UNKNOWN, 0x827, METHOD_BUFFERED, FILE_ANY_ACCESS)
 
@@ -5204,6 +5206,99 @@ typedef struct _APPEX_51B_MEMORY_EXPANSION_RESULT {
     UINT64 RequiresDeviceModeling;
 } APPEX_51B_MEMORY_EXPANSION_RESULT;
 typedef APPEX_51B_MEMORY_EXPANSION_RESULT *PAPPEX_51B_MEMORY_EXPANSION_RESULT;
+
+// 5.1C-BOOTPARAMS1: Linux boot_params / zero page builder audit (audit-only)
+#define APPEX_51C_BOOTPARAMS_AUDIT_MAGIC    0x3143525450415058ULL  // 'XPATRC1'
+#define APPEX_51C_BOOTPARAMS_AUDIT_VERSION  1
+#define APPEX_51C_FAIL_BOOTPARAMS           0x00000001ULL
+
+typedef struct _APPEX_51C_BOOTPARAMS_AUDIT_RESULT {
+    UINT32 Size;
+    UINT32 Version;
+    UINT64 StructMagic;
+    UINT64 StructSize;
+    UINT64 AuditOnly;
+    UINT64 RuntimeExecuted;
+    UINT64 VmlaunchExecuted;
+    UINT64 FailureMask;
+    // Baseline
+    UINT64 CurrentStablePhase;
+    UINT64 CurrentStableRuntime;
+    UINT64 StableBaselineOk;
+    UINT64 RollbackRuntime;
+    UINT64 RollbackAvailable;
+    UINT64 UnsafeRuntimeBlocked;
+    // Memory plan (inherited from 5.1B)
+    UINT64 GuestRamMinimumBytes;
+    UINT64 GuestRamRecommendedBytes;
+    UINT64 BootParamsGpa;
+    UINT64 CmdlineGpa;
+    UINT64 KernelLoadGpa;
+    UINT64 InitrdLoadGpa;
+    UINT64 AcpiBaseGpa;
+    UINT64 LapicBaseGpa;
+    UINT64 IoapicBaseGpa;
+    // boot_params / zero page
+    UINT64 BootParamsRequired;
+    UINT64 BootParamsBuilt;
+    UINT64 BootParamsGpaOk;
+    UINT64 BootParamsSize;
+    UINT64 ZeroPageCleared;
+    UINT64 SetupHeaderBuilt;
+    UINT64 SetupHeaderOffset;
+    UINT64 SetupHeaderBootFlag;
+    UINT64 SetupHeaderBootFlagOk;
+    UINT64 SetupHeaderMagic;
+    UINT64 SetupHeaderMagicOk;
+    UINT64 SetupHeaderVersion;
+    UINT64 SetupHeaderVersionOk;
+    UINT64 TypeOfLoader;
+    UINT64 LoadFlags;
+    UINT64 Code32Start;
+    UINT64 Code32StartOk;
+    UINT64 CmdLinePtr;
+    UINT64 CmdLinePtrOk;
+    UINT64 CmdlineSizeMax;
+    UINT64 CmdlineSizeOk;
+    UINT64 RamdiskImage;
+    UINT64 RamdiskSize;
+    UINT64 RamdiskPlanned;
+    UINT64 KernelAlignment;
+    UINT64 RelocatableKernelSupported;
+    UINT64 InitSizePlanned;
+    // cmdline
+    UINT64 CmdlineBuilt;
+    UINT64 CmdlineGpaOk;
+    UINT64 CmdlineLength;
+    UINT64 CmdlineNullTerminated;
+    UINT64 CmdlineContainsConsole;
+    UINT64 CmdlineContainsEarlyprintk;
+    UINT64 CmdlineContainsPanic;
+    UINT8  CmdlinePreview[128];
+    // E820
+    UINT64 E820Required;
+    UINT64 E820Built;
+    UINT64 E820EntryCount;
+    UINT64 E820EntryCountOk;
+    UINT64 E820RamEntryFound;
+    UINT64 E820ReservedLowFound;
+    UINT64 E820AcpiRegionFound;
+    UINT64 E820MmioExcluded;
+    UINT64 E820TableFits;
+    UINT64 E820RamStartGpa;
+    UINT64 E820RamEndGpa;
+    UINT64 E820ReservedBaseGpa;
+    UINT64 E820ReservedSize;
+    UINT64 E820AcpiBaseGpa;
+    UINT64 E820AcpiSize;
+    // Risk flags
+    UINT64 DoNotBootLinuxYet;
+    UINT64 RequiresBzImageParserNext;
+    UINT64 RequiresMemoryAllocator;
+    UINT64 RequiresLinuxVmcsProfile;
+    UINT64 RequiresDeviceModeling;
+} APPEX_51C_BOOTPARAMS_AUDIT_RESULT;
+typedef APPEX_51C_BOOTPARAMS_AUDIT_RESULT *PAPPEX_51C_BOOTPARAMS_AUDIT_RESULT;
 
 typedef struct _APPEX_GUEST_PAYLOAD_HEADER {
     UINT32 Magic;

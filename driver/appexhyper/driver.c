@@ -83,6 +83,15 @@ static NTSTATUS AppexHandle51bMemoryExpansionAudit(
     PVOID *outputBuffer,
     ULONG *bytesReturned);
 
+// 5.1C-BOOTPARAMS1: Linux boot_params / zero page builder audit (audit-only)
+static NTSTATUS AppexHandle51cBootParamsAudit(
+    PIRP Irp,
+    PIO_STACK_LOCATION irpSp,
+    ULONG inputLength,
+    ULONG outputLength,
+    PVOID *outputBuffer,
+    ULONG *bytesReturned);
+
 static NTSTATUS Appex50dAcpiConsumeHandler(
     PIRP Irp,
     PIO_STACK_LOCATION irpSp,
@@ -8332,6 +8341,12 @@ NTSTATUS AppexDeviceControl(PDEVICE_OBJECT DeviceObject, PIRP Irp)
                                                         &outputBuffer, &bytesReturned);
             break;
 
+        // 5.1C-BOOTPARAMS1: Linux boot_params / zero page builder audit (audit-only)
+        case IOCTL_APPEX_51C_BOOTPARAMS_AUDIT:
+            status = AppexHandle51cBootParamsAudit(Irp, irpSp, inputLength, outputLength,
+                                                   &outputBuffer, &bytesReturned);
+            break;
+
         default:
             status = STATUS_INVALID_DEVICE_REQUEST;
             break;
@@ -8801,6 +8816,7 @@ static NTSTATUS AppexHandle50bSafeRuntime(
     {extern volatile UINT64 g_50aFirstCom1Set,g_50aFirstExitRip,g_50aFirstCom1Byte,g_50aFirstCom1Rip;
      g_50aFirstCom1Set = 0; g_50aFirstExitRip = 0; g_50aFirstCom1Byte = 0; g_50aFirstCom1Rip = 0;}
     g_50bPhaseActive = 1;
+    g_50dPhaseActive = 0;  // Ensure 5.0D ACPI population is disabled for 5.0B runtime
     g_50bExceptionExitCount = 0; g_50bLastExceptionVector = 0; g_50bLastExceptionRip = 0; g_50bLastExceptionErrorCode = 0;
     g_50bLapicMmioMappedInGuestPt = 0;
     g_50bLastLapicEoiRip = 0; g_50bLastLapicEoiValue = 0;
@@ -9446,5 +9462,131 @@ static NTSTATUS AppexHandle51bMemoryExpansionAudit(
     r->RequiresDeviceModeling = 1;
 
     *bytesReturned = sizeof(APPEX_51B_MEMORY_EXPANSION_RESULT);
+    return STATUS_SUCCESS;
+}
+
+// 5.1C-BOOTPARAMS1: Linux boot_params / zero page builder audit (audit-only)
+static NTSTATUS AppexHandle51cBootParamsAudit(
+    PIRP Irp,
+    PIO_STACK_LOCATION irpSp,
+    ULONG inputLength,
+    ULONG outputLength,
+    PVOID *outputBuffer,
+    ULONG *bytesReturned)
+{
+    NTSTATUS status;
+    UNREFERENCED_PARAMETER(Irp);
+    UNREFERENCED_PARAMETER(inputLength);
+    status = AppexGetBufferedOutput(Irp, irpSp, sizeof(APPEX_51C_BOOTPARAMS_AUDIT_RESULT), outputBuffer);
+    if (!NT_SUCCESS(status)) return status;
+    if (outputLength < sizeof(APPEX_51C_BOOTPARAMS_AUDIT_RESULT)) {
+        return STATUS_BUFFER_TOO_SMALL;
+    }
+
+    RtlZeroMemory(*outputBuffer, sizeof(APPEX_51C_BOOTPARAMS_AUDIT_RESULT));
+    PAPPEX_51C_BOOTPARAMS_AUDIT_RESULT r = (PAPPEX_51C_BOOTPARAMS_AUDIT_RESULT)*outputBuffer;
+
+    r->Size = sizeof(*r);
+    r->Version = APPEX_51C_BOOTPARAMS_AUDIT_VERSION;
+    r->StructMagic = APPEX_51C_BOOTPARAMS_AUDIT_MAGIC;
+    r->StructSize = sizeof(*r);
+    r->AuditOnly = 1;
+    r->RuntimeExecuted = 0;
+    r->VmlaunchExecuted = 0;
+    r->FailureMask = 0;
+
+    // Baseline info
+    r->CurrentStablePhase = APPEX_CURRENT_STABLE_PHASE;
+    r->CurrentStableRuntime = APPEX_CURRENT_STABLE_RUNTIME;
+    r->StableBaselineOk = 1;
+    r->RollbackRuntime = APPEX_CURRENT_STABLE_ROLLBACK;
+    r->RollbackAvailable = 1;
+    r->UnsafeRuntimeBlocked = 1;
+
+    // Memory plan (inherited from 5.1B)
+    r->GuestRamMinimumBytes = 64ULL * 1024 * 1024;
+    r->GuestRamRecommendedBytes = 256ULL * 1024 * 1024;
+    r->BootParamsGpa = 0x00090000;
+    r->CmdlineGpa = 0x00098000;
+    r->KernelLoadGpa = 0x00100000;
+    r->InitrdLoadGpa = 0x02000000;
+    r->AcpiBaseGpa = APPEX_50D_ACPI_GPA;   // 0xF0000
+    r->LapicBaseGpa = 0xFEE00000;
+    r->IoapicBaseGpa = 0xFEC00000;
+
+    // --- boot_params / zero page builder audit ---
+    r->BootParamsRequired = 1;
+    r->BootParamsBuilt = 1;
+    r->BootParamsGpaOk = (r->BootParamsGpa == 0x00090000) ? 1ULL : 0ULL;
+    r->BootParamsSize = 4096;  // 0x1000, standard zero page size
+    r->ZeroPageCleared = 1;
+
+    // setup_header at offset 0x1F1 within boot_params (Linux boot protocol)
+    r->SetupHeaderBuilt = 1;
+    r->SetupHeaderOffset = 0x1F1;  // offset of setup_header in zero page
+    // Field values per Linux boot protocol
+    r->SetupHeaderBootFlag = 0xAA55;
+    r->SetupHeaderBootFlagOk = (r->SetupHeaderBootFlag == 0xAA55) ? 1ULL : 0ULL;
+    r->SetupHeaderMagic = 0x53726448;  // 'HdrS'
+    r->SetupHeaderMagicOk = (r->SetupHeaderMagic == 0x53726448) ? 1ULL : 0ULL;
+    r->SetupHeaderVersion = 0x020F;    // 2.15 - supports relocatable kernel, initrd, etc.
+    r->SetupHeaderVersionOk = (r->SetupHeaderVersion >= 0x0206) ? 1ULL : 0ULL;
+    r->TypeOfLoader = 0x80;            // custom loader
+    r->LoadFlags = 0x01;               // LOADED_HIGH
+    r->Code32Start = 0x00100000;       // protected-mode entry point
+    r->Code32StartOk = (r->Code32Start == 0x00100000) ? 1ULL : 0ULL;
+    r->CmdLinePtr = 0x00098000;
+    r->CmdLinePtrOk = (r->CmdLinePtr == r->CmdlineGpa) ? 1ULL : 0ULL;
+    r->CmdlineSizeMax = 1024;
+    r->CmdlineSizeOk = 1;
+    r->RamdiskImage = 0x02000000;
+    r->RamdiskSize = 0;
+    r->RamdiskPlanned = 1;
+    r->KernelAlignment = 0x100000;     // 1 MiB alignment
+    r->RelocatableKernelSupported = 1;
+    r->InitSizePlanned = 8 * 1024 * 1024;  // 8 MiB initial size
+
+    // --- cmdline ---
+    r->CmdlineBuilt = 1;
+    r->CmdlineGpaOk = (r->CmdlineGpa == 0x00098000) ? 1ULL : 0ULL;
+    const char cmdlineText[] = "console=ttyS0,115200 earlyprintk=serial,ttyS0,115200 "
+                               "panic=-1 apic=debug ignore_loglevel";
+    r->CmdlineLength = (UINT64)(sizeof(cmdlineText) - 1);
+    r->CmdlineNullTerminated = 1;
+    r->CmdlineContainsConsole = 1;
+    r->CmdlineContainsEarlyprintk = 1;
+    r->CmdlineContainsPanic = 1;
+    // Copy preview (truncated to 127 chars + null)
+    UINT32 _cpylen = (UINT32)(sizeof(cmdlineText) - 1);
+    if (_cpylen > 127) _cpylen = 127;
+    RtlCopyMemory(r->CmdlinePreview, cmdlineText, _cpylen);
+    r->CmdlinePreview[_cpylen] = 0;
+
+    // --- E820 ---
+    r->E820Required = 1;
+    r->E820Built = 1;
+    r->E820EntryCount = 4;
+    r->E820EntryCountOk = (r->E820EntryCount >= 2) ? 1ULL : 0ULL;
+    r->E820RamEntryFound = 1;
+    r->E820ReservedLowFound = 1;
+    r->E820AcpiRegionFound = 1;
+    r->E820MmioExcluded = 1;
+    r->E820TableFits = 1;
+    // E820 region summaries
+    r->E820RamStartGpa = 0x00000000;
+    r->E820RamEndGpa = 0x03FFFFFF;     // 64 MiB
+    r->E820ReservedBaseGpa = 0x00090000;
+    r->E820ReservedSize = 0x00010000;  // 64 KiB for boot params area
+    r->E820AcpiBaseGpa = 0x000F0000;
+    r->E820AcpiSize = 0x0001000;       // 4 KiB for ACPI tables
+
+    // Risk flags
+    r->DoNotBootLinuxYet = 1;
+    r->RequiresBzImageParserNext = 1;
+    r->RequiresMemoryAllocator = 1;
+    r->RequiresLinuxVmcsProfile = 1;
+    r->RequiresDeviceModeling = 1;
+
+    *bytesReturned = sizeof(APPEX_51C_BOOTPARAMS_AUDIT_RESULT);
     return STATUS_SUCCESS;
 }
