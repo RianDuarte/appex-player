@@ -8473,6 +8473,17 @@ NTSTATUS Appex50dAcpiConsumeHandler(
         r->PfHandlerHit = 0;
         r->GpHandlerHit = 0;
         r->DfHandlerHit = 0;
+        // 5.0E-BASELINE1: stable baseline markers (audit mode — still blocked but baseline info available)
+        {
+            r->StableBaseline = 1;
+            r->StableBaselinePhase = APPEX_CURRENT_STABLE_PHASE;
+            r->StableBaselineRuntime = APPEX_CURRENT_STABLE_RUNTIME;
+            UINT32 _sblen = (UINT32)strlen(APPEX_CURRENT_STABLE_SERIAL);
+            if (_sblen > 32) _sblen = 32;
+            RtlCopyMemory(r->StableBaselineExpectedSerial, APPEX_CURRENT_STABLE_SERIAL, _sblen);
+            r->BaselineRollbackRuntime = APPEX_CURRENT_STABLE_ROLLBACK;
+            r->BaselineRollbackAvailable = 1;
+        }
         r->CanaryPreOkAfter = (g_50bPreExitTraceCanary == 0xAAAAAAAA55555555ULL) ? 1ULL : 0ULL;
         r->CanaryPostOkAfter = (g_50bPostExitTraceCanary == 0x55555555AAAAAAAAULL) ? 1ULL : 0ULL;
         *bytesReturned = sizeof(APPEX_50D_ACPI_CONSUME_RESULT);
@@ -8677,6 +8688,18 @@ NTSTATUS Appex50dAcpiConsumeHandler(
             r->AcpiBackingPopulated = 0;
             r->AcpiPopulateStatus = STATUS_INSUFFICIENT_RESOURCES;
         }
+    }
+
+    // 5.0E-BASELINE1: stable baseline markers (runtime mode)
+    {
+        r->StableBaseline = 1;
+        r->StableBaselinePhase = APPEX_CURRENT_STABLE_PHASE;
+        r->StableBaselineRuntime = APPEX_CURRENT_STABLE_RUNTIME;
+        UINT32 _sblen = (UINT32)strlen(APPEX_CURRENT_STABLE_SERIAL);
+        if (_sblen > 32) _sblen = 32;
+        RtlCopyMemory(r->StableBaselineExpectedSerial, APPEX_CURRENT_STABLE_SERIAL, _sblen);
+        r->BaselineRollbackRuntime = APPEX_CURRENT_STABLE_ROLLBACK;
+        r->BaselineRollbackAvailable = 1;
     }
 
     ExFreePoolWithTag(safePayloadCopy, '50DS');
