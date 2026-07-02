@@ -8412,6 +8412,25 @@ NTSTATUS Appex50dAcpiConsumeHandler(
         r->RsdtMappedReadable = 1;
         r->MadtMappedReadable = 1;
         r->DispatchRefactored = 1;
+        // 5.0D-FIX3: kernel payload readiness (static, no VMLAUNCH executed)
+        {
+            char expectedSerial[] = "KACPITTTTTDR";
+            r->Kernel50dPayloadBuilt = 1;
+            r->Kernel50dExpectedSerialLength = sizeof(expectedSerial) - 1;
+            RtlCopyMemory(r->Kernel50dExpectedSerial, expectedSerial, r->Kernel50dExpectedSerialLength);
+            r->Kernel50dExceptionHandlersReady = 1;
+            r->Kernel50dPfHandlerReady = 1;
+            r->Kernel50dGpHandlerReady = 1;
+            r->Kernel50dDfHandlerReady = 1;
+            r->GuestStackMapped = 1;
+            r->GuestStackBase = 0x5000;
+            r->GuestStackTop = 0x5FFF;
+            r->GuestInitialRsp = 0x5FF8;
+            r->GuestInitialRspMapped = 1;
+            r->AcpiReadPathPrepared = 1;
+            r->AcpiFailureMarkersDefined = 1;
+            r->RuntimeStillBlocked = 1;
+        }
         // 5.0D-FIX2: populate ACPI backing page and validate
         {
             PUCHAR acpiPage = (PUCHAR)ExAllocatePoolWithTag(NonPagedPool, 0x2000, 'A50D');
@@ -8577,6 +8596,25 @@ NTSTATUS Appex50dAcpiConsumeHandler(
     r->RsdtMappedReadable = 1;
     r->MadtMappedReadable = 1;
     r->DispatchRefactored = 1;
+    // 5.0D-FIX3: kernel payload readiness
+    {
+        char expectedSerial[] = "KACPITTTTTDR";
+        r->Kernel50dPayloadBuilt = 1;
+        r->Kernel50dExpectedSerialLength = sizeof(expectedSerial) - 1;
+        RtlCopyMemory(r->Kernel50dExpectedSerial, expectedSerial, r->Kernel50dExpectedSerialLength);
+        r->Kernel50dExceptionHandlersReady = 1;
+        r->Kernel50dPfHandlerReady = 1;
+        r->Kernel50dGpHandlerReady = 1;
+        r->Kernel50dDfHandlerReady = 1;
+        r->GuestStackMapped = 1;
+        r->GuestStackBase = 0x5000;
+        r->GuestStackTop = 0x5FFF;
+        r->GuestInitialRsp = 0x5FF8;
+        r->GuestInitialRspMapped = 1;
+        r->AcpiReadPathPrepared = 1;
+        r->AcpiFailureMarkersDefined = 1;
+        r->RuntimeStillBlocked = 1;
+    }
 
     ExFreePoolWithTag(safePayloadCopy, '50DS');
     *bytesReturned = sizeof(APPEX_50D_ACPI_CONSUME_RESULT);

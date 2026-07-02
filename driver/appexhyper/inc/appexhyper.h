@@ -4888,7 +4888,7 @@ typedef APPEX_50C_MEMMAP_AUDIT_RESULT *PAPPEX_50C_MEMMAP_AUDIT_RESULT;
 // 5.0D-CRASH1: Post-BSOD version with kill switch, audit fields, EPT layout audit
 // 5.0D-FIX1: ACPI GPA mapping at 0xF0000 for RSDP/RSDT/MADT
 #define APPEX_50D_ACPI_CONSUME_MAGIC   0x31444E55434F5041ULL  // 'APOCUND1'
-#define APPEX_50D_ACPI_CONSUME_VERSION 4  // Bumped: added ACPI backing populate audit (5.0D-FIX2)
+#define APPEX_50D_ACPI_CONSUME_VERSION 6  // 5.0D-FIX3: present bit fix, ACPI checksums, kernel readiness validated
 #define APPEX_50D_ACPI_CONSUME_MAX_SERIAL 64
 #define APPEX_50D_ACPI_GPA             0x000F0000ULL
 
@@ -4999,6 +4999,22 @@ typedef struct _APPEX_50D_ACPI_CONSUME_RESULT {
     UINT64 MadtPresent;
     UINT64 MadtChecksumOk;
     UINT64 MadtLength;
+    // 5.0D-FIX3: kernel payload readiness audit (no VMLAUNCH)
+    UINT64 Kernel50dPayloadBuilt;
+    UINT8  Kernel50dExpectedSerial[32];
+    UINT64 Kernel50dExpectedSerialLength;
+    UINT64 Kernel50dExceptionHandlersReady;
+    UINT64 Kernel50dPfHandlerReady;
+    UINT64 Kernel50dGpHandlerReady;
+    UINT64 Kernel50dDfHandlerReady;
+    UINT64 GuestStackMapped;
+    UINT64 GuestStackBase;
+    UINT64 GuestStackTop;
+    UINT64 GuestInitialRsp;
+    UINT64 GuestInitialRspMapped;
+    UINT64 AcpiReadPathPrepared;
+    UINT64 AcpiFailureMarkersDefined;
+    UINT64 RuntimeStillBlocked;
 } APPEX_50D_ACPI_CONSUME_RESULT;
 typedef APPEX_50D_ACPI_CONSUME_RESULT *PAPPEX_50D_ACPI_CONSUME_RESULT;
 

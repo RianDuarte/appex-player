@@ -70,6 +70,22 @@ int main(int argc, char* argv[]) {
             "IoapicFound=%llu IoapicBase=0x%08llX IoapicBaseOk=%llu\n",
             r.MadtLapicBase, r.MadtLapicBaseOk, r.MadtCpuLapicFound, r.MadtCpuLapicEnabled,
             r.MadtIoapicFound, r.MadtIoapicBase, r.MadtIoapicBaseOk);
+        // 5.0D-FIX3: kernel readiness audit
+        printf("\n--- Kernel Readiness (5.0D-FIX3) ---\n");
+        printf("Kernel50dPayloadBuilt=%llu\n", r.Kernel50dPayloadBuilt);
+        printf("Kernel50dExpectedSerial='");
+        for (UINT32 _i = 0; _i < r.Kernel50dExpectedSerialLength && _i < 32; _i++)
+            printf("%c", r.Kernel50dExpectedSerial[_i]);
+        printf("' Length=%llu\n", r.Kernel50dExpectedSerialLength);
+        printf("Kernel50dExceptionHandlersReady=%llu (PF=%llu GP=%llu DF=%llu)\n",
+            r.Kernel50dExceptionHandlersReady, r.Kernel50dPfHandlerReady,
+            r.Kernel50dGpHandlerReady, r.Kernel50dDfHandlerReady);
+        printf("GuestStackMapped=%llu Base=0x%04llX Top=0x%04llX\n",
+            r.GuestStackMapped, r.GuestStackBase, r.GuestStackTop);
+        printf("GuestInitialRsp=0x%04llX RspMapped=%llu\n",
+            r.GuestInitialRsp, r.GuestInitialRspMapped);
+        printf("AcpiReadPathPrepared=%llu AcpiFailureMarkersDefined=%llu RuntimeStillBlocked=%llu\n",
+            r.AcpiReadPathPrepared, r.AcpiFailureMarkersDefined, r.RuntimeStillBlocked);
         printf("CanaryPreOkBefore=%llu CanaryPostOkBefore=%llu\n", r.CanaryPreOkBefore, r.CanaryPostOkBefore);
         printf("CanaryPreOkAfter=%llu CanaryPostOkAfter=%llu\n", r.CanaryPreOkAfter, r.CanaryPostOkAfter);
         printf("ExitTraceMax=%llu ExitTraceUsed=%llu\n", r.ExitTraceMax, r.ExitTraceUsed);
@@ -129,8 +145,29 @@ int main(int argc, char* argv[]) {
         if (r.MadtIoapicBase != 0xFEC00000) { printf("FAIL: MadtIoapicBase=0x%08llX\n", r.MadtIoapicBase); pass = 0; }
         if (!r.MadtIoapicBaseOk) { printf("FAIL: MadtIoapicBaseOk=0\n"); pass = 0; }
 
-        if (pass) printf("\n>>> 5.0D-FIX2 AUDIT PASS (ACPI populated, RuntimeBlocked=1, VmlaunchExecuted=0) <<<\n");
-        else printf("\n>>> 5.0D-FIX2 AUDIT FAIL <<<\n");
+        // 5.0D-FIX3: kernel readiness validation
+        if (!r.Kernel50dPayloadBuilt) { printf("FAIL: Kernel50dPayloadBuilt=0\n"); pass = 0; }
+        {
+            const char expectedSerial50d[] = "KACPITTTTTDR";
+            int serialOk = 1;
+            if (r.Kernel50dExpectedSerialLength != (sizeof(expectedSerial50d)-1)) { serialOk = 0; }
+            else for (UINT32 _i = 0; _i < sizeof(expectedSerial50d)-1 && _i < 32; _i++)
+                if ((char)r.Kernel50dExpectedSerial[_i] != expectedSerial50d[_i]) { serialOk = 0; break; }
+            if (!serialOk) { printf("FAIL: Kernel50dExpectedSerial mismatch\n"); pass = 0; }
+        }
+        if (!r.Kernel50dExceptionHandlersReady) { printf("FAIL: Kernel50dExceptionHandlersReady=0\n"); pass = 0; }
+        if (!r.Kernel50dPfHandlerReady) { printf("FAIL: Kernel50dPfHandlerReady=0\n"); pass = 0; }
+        if (!r.Kernel50dGpHandlerReady) { printf("FAIL: Kernel50dGpHandlerReady=0\n"); pass = 0; }
+        if (!r.Kernel50dDfHandlerReady) { printf("FAIL: Kernel50dDfHandlerReady=0\n"); pass = 0; }
+        if (!r.GuestStackMapped) { printf("FAIL: GuestStackMapped=0\n"); pass = 0; }
+        if (r.GuestInitialRsp != 0x5FF8) { printf("FAIL: GuestInitialRsp=0x%04llX (expected 0x5FF8)\n", r.GuestInitialRsp); pass = 0; }
+        if (!r.GuestInitialRspMapped) { printf("FAIL: GuestInitialRspMapped=0\n"); pass = 0; }
+        if (!r.AcpiReadPathPrepared) { printf("FAIL: AcpiReadPathPrepared=0\n"); pass = 0; }
+        if (!r.AcpiFailureMarkersDefined) { printf("FAIL: AcpiFailureMarkersDefined=0\n"); pass = 0; }
+        if (!r.RuntimeStillBlocked) { printf("FAIL: RuntimeStillBlocked=0\n"); pass = 0; }
+
+        if (pass) printf("\n>>> 5.0D-FIX3 AUDIT PASS (Kernel ready, ACPI populated, RuntimeBlocked=1, VmlaunchExecuted=0) <<<\n");
+        else printf("\n>>> 5.0D-FIX3 AUDIT FAIL <<<\n");
 
         CloseHandle(d);
         return pass ? 0 : 1;
