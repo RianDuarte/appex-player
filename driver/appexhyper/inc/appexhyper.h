@@ -274,6 +274,8 @@ extern "C" {
 #define IOCTL_APPEX_51B_MEMORY_EXPANSION_AUDIT                   CTL_CODE(FILE_DEVICE_UNKNOWN, 0x8B6, METHOD_BUFFERED, FILE_ANY_ACCESS)
 // Fase 5.1C-BOOTPARAMS1: Linux boot_params / zero page builder audit (audit-only)
 #define IOCTL_APPEX_51C_BOOTPARAMS_AUDIT                         CTL_CODE(FILE_DEVICE_UNKNOWN, 0x8B7, METHOD_BUFFERED, FILE_ANY_ACCESS)
+// Fase 5.1D-BZIMAGE-PARSER1: Linux bzImage parser audit (audit-only, receives bzImage bytes)
+#define IOCTL_APPEX_51D_BZIMAGE_PARSER_AUDIT                     CTL_CODE(FILE_DEVICE_UNKNOWN, 0x8B8, METHOD_BUFFERED, FILE_ANY_ACCESS)
 #define IOCTL_APPEX_FREE_GUEST_REGIONS    CTL_CODE(FILE_DEVICE_UNKNOWN, 0x826, METHOD_BUFFERED, FILE_ANY_ACCESS)
 #define IOCTL_APPEX_GET_GUEST_REGIONS     CTL_CODE(FILE_DEVICE_UNKNOWN, 0x827, METHOD_BUFFERED, FILE_ANY_ACCESS)
 
@@ -5299,6 +5301,119 @@ typedef struct _APPEX_51C_BOOTPARAMS_AUDIT_RESULT {
     UINT64 RequiresDeviceModeling;
 } APPEX_51C_BOOTPARAMS_AUDIT_RESULT;
 typedef APPEX_51C_BOOTPARAMS_AUDIT_RESULT *PAPPEX_51C_BOOTPARAMS_AUDIT_RESULT;
+
+// 5.1D-BZIMAGE-PARSER1: Linux bzImage parser audit
+#define APPEX_51D_BZIMAGE_PARSER_MAGIC    0x3144535A49425058ULL  // 'XPBIZSD1'
+#define APPEX_51D_BZIMAGE_PARSER_VERSION  1
+#define APPEX_51D_FAIL_INVALID_INPUT      0x00000001ULL
+#define APPEX_51D_FAIL_INPUT_TOO_SMALL    0x00000002ULL
+#define APPEX_51D_FAIL_HEADER_NOT_FOUND   0x00000004ULL
+#define APPEX_51D_FAIL_BOOT_FLAG_BAD      0x00000008ULL
+#define APPEX_51D_FAIL_SETUP_MAGIC_BAD    0x00000010ULL
+#define APPEX_51D_FAIL_PROTOCOL_TOO_OLD   0x00000020ULL
+#define APPEX_51D_FAIL_PAYLOAD_TOO_LARGE  0x00000040ULL
+#define APPEX_51D_FAIL_KERNEL_NOT_FIT     0x00000080ULL
+#define APPEX_51D_FAIL_UNSUPPORTED_LAYOUT 0x00000100ULL
+#define APPEX_51D_FAIL_COPY_FAILED        0x00000200ULL
+
+// Input struct — followed by bzImage bytes
+typedef struct _APPEX_51D_BZIMAGE_PARSER_INPUT {
+    UINT32 StructSize;
+    UINT32 Version;
+    UINT64 BzImageSize;
+    UINT64 BzImageBytesProvided;
+    UINT64 BzImageDataOffset;
+    UINT64 Flags;
+} APPEX_51D_BZIMAGE_PARSER_INPUT;
+typedef APPEX_51D_BZIMAGE_PARSER_INPUT *PAPPEX_51D_BZIMAGE_PARSER_INPUT;
+
+typedef struct _APPEX_51D_BZIMAGE_PARSER_RESULT {
+    UINT32 Size;
+    UINT32 Version;
+    UINT64 StructMagic;
+    UINT64 StructSize;
+    UINT64 AuditOnly;
+    UINT64 RuntimeExecuted;
+    UINT64 VmlaunchExecuted;
+    UINT64 FailureMask;
+    // Baseline
+    UINT64 CurrentStablePhase;
+    UINT64 CurrentStableRuntime;
+    UINT64 StableBaselineOk;
+    UINT64 RollbackRuntime;
+    UINT64 RollbackAvailable;
+    UINT64 UnsafeRuntimeBlocked;
+    // Input validation
+    UINT64 InputValid;
+    UINT64 InputStructSize;
+    UINT64 BzImageSize;
+    UINT64 BzImageBytesProvided;
+    UINT64 BzImageEnoughForHeader;
+    UINT64 BzImageDataCopied;
+    UINT64 BzImageCopyBytes;
+    UINT64 BzImageTooSmall;
+    UINT64 BzImageLooksLikeLinux;
+    // Boot sector / setup header
+    UINT64 BootFlag;
+    UINT64 BootFlagOk;
+    UINT64 SetupHeaderOffset;
+    UINT64 SetupHeaderMagic;
+    UINT64 SetupHeaderMagicOk;
+    UINT64 ProtocolVersion;
+    UINT64 ProtocolVersionOk;
+    UINT64 TypeOfLoaderSuggested;
+    UINT64 LoadFlags;
+    UINT64 LoadedHigh;
+    UINT64 CanUseHeap;
+    UINT64 SetupSects;
+    UINT64 SetupSizeBytes;
+    UINT64 SetupSizeOk;
+    // Kernel image
+    UINT64 PayloadOffset;
+    UINT64 PayloadOffsetOk;
+    UINT64 ProtectedModeKernelOffset;
+    UINT64 ProtectedModeKernelSize;
+    UINT64 ProtectedModeKernelSizeOk;
+    UINT64 KernelAlignment;
+    UINT64 KernelAlignmentOk;
+    UINT64 RelocatableKernel;
+    UINT64 InitSize;
+    UINT64 InitSizeOk;
+    UINT64 PreferredLoadAddress;
+    UINT64 KernelLoadGpa;
+    UINT64 KernelLoadGpaOk;
+    UINT64 Code32Start;
+    UINT64 Code32StartOk;
+    // Cmdline / initrd
+    UINT64 CmdlineSupported;
+    UINT64 CmdlineMaxLen;
+    UINT64 CmdlineGpa;
+    UINT64 CmdlineGpaOk;
+    UINT64 InitrdSupported;
+    UINT64 InitrdAddrMax;
+    UINT64 InitrdLoadGpa;
+    UINT64 InitrdLoadGpaOk;
+    // Memory
+    UINT64 GuestRamMinimumBytes;
+    UINT64 GuestRamRecommendedBytes;
+    UINT64 KernelFitsIn64mPlan;
+    UINT64 KernelFitsIn256mPlan;
+    UINT64 BootParamsCompatible;
+    UINT64 E820Compatible;
+    // Risk
+    UINT64 DoNotBootLinuxYet;
+    UINT64 RequiresLoaderNext;
+    UINT64 RequiresGuestRamAllocation;
+    UINT64 RequiresBootParamsIntegration;
+    UINT64 RequiresLinuxVmcsProfile;
+    UINT64 RequiresDeviceModeling;
+    // Diagnostics
+    UINT64 ParserStep;
+    UINT64 ParserSubstep;
+    UINT64 ParserLine;
+    UINT64 ParserStatus;
+} APPEX_51D_BZIMAGE_PARSER_RESULT;
+typedef APPEX_51D_BZIMAGE_PARSER_RESULT *PAPPEX_51D_BZIMAGE_PARSER_RESULT;
 
 typedef struct _APPEX_GUEST_PAYLOAD_HEADER {
     UINT32 Magic;

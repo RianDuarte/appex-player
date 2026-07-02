@@ -92,6 +92,15 @@ static NTSTATUS AppexHandle51cBootParamsAudit(
     PVOID *outputBuffer,
     ULONG *bytesReturned);
 
+// 5.1D-BZIMAGE-PARSER1: bzImage parser audit (receives bzImage bytes via input)
+static NTSTATUS AppexHandle51dBzImageParserAudit(
+    PIRP Irp,
+    PIO_STACK_LOCATION irpSp,
+    ULONG inputLength,
+    ULONG outputLength,
+    PVOID *outputBuffer,
+    ULONG *bytesReturned);
+
 static NTSTATUS Appex50dAcpiConsumeHandler(
     PIRP Irp,
     PIO_STACK_LOCATION irpSp,
@@ -8347,6 +8356,12 @@ NTSTATUS AppexDeviceControl(PDEVICE_OBJECT DeviceObject, PIRP Irp)
                                                    &outputBuffer, &bytesReturned);
             break;
 
+        // 5.1D-BZIMAGE-PARSER1: bzImage parser audit (receives bzImage bytes, no VMX)
+        case IOCTL_APPEX_51D_BZIMAGE_PARSER_AUDIT:
+            status = AppexHandle51dBzImageParserAudit(Irp, irpSp, inputLength, outputLength,
+                                                      &outputBuffer, &bytesReturned);
+            break;
+
         default:
             status = STATUS_INVALID_DEVICE_REQUEST;
             break;
@@ -9588,5 +9603,261 @@ static NTSTATUS AppexHandle51cBootParamsAudit(
     r->RequiresDeviceModeling = 1;
 
     *bytesReturned = sizeof(APPEX_51C_BOOTPARAMS_AUDIT_RESULT);
+    return STATUS_SUCCESS;
+}
+
+// 5.1D-BZIMAGE-PARSER1: bzImage parser audit (receives bzImage bytes, no VMX)
+// Linux boot protocol offsets within the bzImage file (setup_header area)
+#define BZI_SETUP_SECTS         0x1F1   // UINT8
+#define BZI_BOOT_FLAG           0x1FE   // UINT16 (0xAA55)
+#define BZI_HEADER_MAGIC        0x202   // UINT32 ('HdrS')
+#define BZI_PROTO_VERSION       0x206   // UINT16
+#define BZI_TYPE_OF_LOADER      0x20E   // UINT8
+#define BZI_LOADFLAGS           0x20F   // UINT8
+#define BZI_CODE32_START        0x214   // UINT32
+#define BZI_RAMDISK_IMAGE       0x218   // UINT32
+#define BZI_RAMDISK_SIZE        0x21C   // UINT32
+#define BZI_RELOCATABLE_KERNEL  0x224   // UINT8
+#define BZI_KERNEL_ALIGNMENT    0x228   // UINT32
+#define BZI_INIT_SIZE           0x22C   // UINT32
+#define BZI_PAYLOAD_OFFSET      0x248   // UINT32 (protocol >= 2.01)
+#define BZI_PAYLOAD_LENGTH      0x24C   // UINT32 (protocol >= 2.01)
+#define BZI_SETUP_HEADER_LEN    0x250   // usable setup header length
+
+static UINT32 Appex51dReadU16(PUCHAR Base, UINT32 Offset)
+{
+    return (UINT32)Base[Offset] | ((UINT32)Base[Offset + 1] << 8);
+}
+
+static UINT32 Appex51dReadU32(PUCHAR Base, UINT32 Offset)
+{
+    return (UINT32)Base[Offset] | ((UINT32)Base[Offset + 1] << 8) |
+           ((UINT32)Base[Offset + 2] << 16) | ((UINT32)Base[Offset + 3] << 24);
+}
+
+static NTSTATUS AppexHandle51dBzImageParserAudit(
+    PIRP Irp,
+    PIO_STACK_LOCATION irpSp,
+    ULONG inputLength,
+    ULONG outputLength,
+    PVOID *outputBuffer,
+    ULONG *bytesReturned)
+{
+    NTSTATUS status;
+    UNREFERENCED_PARAMETER(Irp);
+    status = AppexGetBufferedOutput(Irp, irpSp, sizeof(APPEX_51D_BZIMAGE_PARSER_RESULT), outputBuffer);
+    if (!NT_SUCCESS(status)) return status;
+    if (outputLength < sizeof(APPEX_51D_BZIMAGE_PARSER_RESULT)) {
+        return STATUS_BUFFER_TOO_SMALL;
+    }
+
+    // Validate input has at least the input header
+    // Input layout: APPEX_51D_BZIMAGE_PARSER_INPUT header + bzImage bytes
+    if (inputLength < sizeof(APPEX_51D_BZIMAGE_PARSER_INPUT)) {
+        return STATUS_INVALID_PARAMETER;
+    }
+
+    // Copy input BEFORE zeroing output (METHOD_BUFFERED shares buffer)
+    PUCHAR inputCopy = (PUCHAR)ExAllocatePoolWithTag(NonPagedPool, inputLength, '51DI');
+    if (inputCopy == NULL) { return STATUS_INSUFFICIENT_RESOURCES; }
+    RtlCopyMemory(inputCopy, Irp->AssociatedIrp.SystemBuffer, inputLength);
+
+    // Now safe to zero/output
+    RtlZeroMemory(*outputBuffer, sizeof(APPEX_51D_BZIMAGE_PARSER_RESULT));
+    PAPPEX_51D_BZIMAGE_PARSER_RESULT r = (PAPPEX_51D_BZIMAGE_PARSER_RESULT)*outputBuffer;
+
+    r->Size = sizeof(*r);
+    r->Version = APPEX_51D_BZIMAGE_PARSER_VERSION;
+    r->StructMagic = APPEX_51D_BZIMAGE_PARSER_MAGIC;
+    r->StructSize = sizeof(*r);
+    r->AuditOnly = 1;
+    r->RuntimeExecuted = 0;
+    r->VmlaunchExecuted = 0;
+    r->FailureMask = 0;
+    r->ParserStep = 0;
+    r->ParserSubstep = 0;
+    r->ParserLine = 0;
+    r->ParserStatus = 0;
+
+    // Baseline
+    r->CurrentStablePhase = APPEX_CURRENT_STABLE_PHASE;
+    r->CurrentStableRuntime = APPEX_CURRENT_STABLE_RUNTIME;
+    r->StableBaselineOk = 1;
+    r->RollbackRuntime = APPEX_CURRENT_STABLE_ROLLBACK;
+    r->RollbackAvailable = 1;
+    r->UnsafeRuntimeBlocked = 1;
+
+    // Parse input header
+    PAPPEX_51D_BZIMAGE_PARSER_INPUT inputHdr = (PAPPEX_51D_BZIMAGE_PARSER_INPUT)inputCopy;
+    r->InputStructSize = inputHdr->StructSize;
+    r->BzImageSize = inputHdr->BzImageSize;
+    r->BzImageBytesProvided = inputHdr->BzImageBytesProvided;
+    r->InputValid = 1;
+    r->ParserStep = 1;
+
+    // Compute where bzImage bytes start after input header
+    UINT32 dataOffset = sizeof(APPEX_51D_BZIMAGE_PARSER_INPUT);
+    UINT32 bytesAvail = inputLength - dataOffset;
+    if (inputHdr->BzImageDataOffset != 0) {
+        dataOffset = (UINT32)inputHdr->BzImageDataOffset;
+    }
+    if (dataOffset > inputLength) {
+        r->FailureMask |= APPEX_51D_FAIL_INVALID_INPUT;
+        r->ParserStep = 2; r->ParserStatus = 1;
+        ExFreePoolWithTag(inputCopy, '51DI');
+        *bytesReturned = sizeof(APPEX_51D_BZIMAGE_PARSER_RESULT);
+        return STATUS_SUCCESS;
+    }
+    bytesAvail = inputLength - dataOffset;
+    r->BzImageDataCopied = (bytesAvail > 0) ? 1ULL : 0ULL;
+    r->BzImageCopyBytes = bytesAvail;
+    r->ParserStep = 2;
+
+    // Check if we have enough for setup_header
+    r->BzImageEnoughForHeader = (bytesAvail >= BZI_SETUP_HEADER_LEN) ? 1ULL : 0ULL;
+    r->BzImageTooSmall = (bytesAvail < BZI_SETUP_HEADER_LEN) ? 1ULL : 0ULL;
+    if (bytesAvail < BZI_SETUP_HEADER_LEN) {
+        r->FailureMask |= APPEX_51D_FAIL_INPUT_TOO_SMALL;
+        r->ParserStep = 3; r->ParserStatus = 2;
+        ExFreePoolWithTag(inputCopy, '51DI');
+        *bytesReturned = sizeof(APPEX_51D_BZIMAGE_PARSER_RESULT);
+        return STATUS_SUCCESS;
+    }
+
+    PUCHAR bzData = inputCopy + dataOffset;
+    r->ParserStep = 3;
+
+    // Read boot_flag at offset 0x1FE
+    r->BootFlag = Appex51dReadU16(bzData, BZI_BOOT_FLAG);
+    r->BootFlagOk = (r->BootFlag == 0xAA55) ? 1ULL : 0ULL;
+    if (!r->BootFlagOk) {
+        r->FailureMask |= APPEX_51D_FAIL_BOOT_FLAG_BAD;
+        r->ParserStep = 4; r->ParserStatus = 3;
+        ExFreePoolWithTag(inputCopy, '51DI');
+        *bytesReturned = sizeof(APPEX_51D_BZIMAGE_PARSER_RESULT);
+        return STATUS_SUCCESS;
+    }
+    r->ParserStep = 4;
+
+    // Read header magic at offset 0x202
+    r->SetupHeaderOffset = BZI_BOOT_FLAG;
+    r->SetupHeaderMagic = Appex51dReadU32(bzData, BZI_HEADER_MAGIC);
+    r->SetupHeaderMagicOk = (r->SetupHeaderMagic == 0x53726448) ? 1ULL : 0ULL;  // 'HdrS'
+    if (!r->SetupHeaderMagicOk) {
+        r->FailureMask |= APPEX_51D_FAIL_SETUP_MAGIC_BAD;
+        r->ParserStep = 5; r->ParserStatus = 4;
+        ExFreePoolWithTag(inputCopy, '51DI');
+        *bytesReturned = sizeof(APPEX_51D_BZIMAGE_PARSER_RESULT);
+        return STATUS_SUCCESS;
+    }
+    r->ParserStep = 5;
+
+    // Protocol version
+    r->ProtocolVersion = Appex51dReadU16(bzData, BZI_PROTO_VERSION);
+    r->ProtocolVersionOk = (r->ProtocolVersion >= 0x0201) ? 1ULL : 0ULL;
+    if (!r->ProtocolVersionOk) {
+        r->FailureMask |= APPEX_51D_FAIL_PROTOCOL_TOO_OLD;
+    }
+    r->ParserStep = 6;
+
+    // setup_sects
+    r->SetupSects = bzData[BZI_SETUP_SECTS];
+    if (r->SetupSects == 0) r->SetupSects = 4; // default 4 sectors
+    r->SetupSizeBytes = (r->SetupSects + 1) * 512;
+    r->SetupSizeOk = (r->SetupSizeBytes >= 1024 && r->SetupSizeBytes <= 65536) ? 1ULL : 0ULL;
+
+    // type_of_loader and loadflags
+    r->TypeOfLoaderSuggested = 0x80;  // custom
+    r->LoadFlags = bzData[BZI_LOADFLAGS];
+    r->LoadedHigh = (r->LoadFlags & 0x01) ? 1ULL : 0ULL;
+    r->CanUseHeap = (r->LoadFlags & 0x80) ? 1ULL : 0ULL;
+
+    // payload_offset and payload_length (protocol >= 2.01)
+    if (r->ProtocolVersion >= 0x0201) {
+        r->PayloadOffset = Appex51dReadU32(bzData, BZI_PAYLOAD_OFFSET);
+        r->PayloadOffsetOk = (r->PayloadOffset > r->SetupSizeBytes) ? 1ULL : 0ULL;
+        r->ProtectedModeKernelSize = Appex51dReadU32(bzData, BZI_PAYLOAD_LENGTH);
+        r->ProtectedModeKernelSizeOk = (r->ProtectedModeKernelSize > 0) ? 1ULL : 0ULL;
+    } else {
+        r->PayloadOffset = r->SetupSizeBytes;
+        r->PayloadOffsetOk = 1;
+        r->ProtectedModeKernelSize = 0;
+        r->ProtectedModeKernelSizeOk = 0;
+    }
+    r->ProtectedModeKernelOffset = r->PayloadOffset;
+    r->ParserStep = 7;
+
+    // Kernel alignment and relocatable
+    if (r->ProtocolVersion >= 0x0205) {
+        r->KernelAlignment = Appex51dReadU32(bzData, BZI_KERNEL_ALIGNMENT);
+        r->RelocatableKernel = bzData[BZI_RELOCATABLE_KERNEL];
+    } else {
+        r->KernelAlignment = 0x10000;  // 64 KiB default
+        r->RelocatableKernel = 0;
+    }
+    r->KernelAlignmentOk = (r->KernelAlignment >= 0x1000 && r->KernelAlignment <= 0x200000) ? 1ULL : 0ULL;
+    r->ParserStep = 8;
+
+    // init_size (protocol >= 2.08)
+    if (r->ProtocolVersion >= 0x0208) {
+        r->InitSize = Appex51dReadU32(bzData, BZI_INIT_SIZE);
+    } else {
+        r->InitSize = r->ProtectedModeKernelSize;
+    }
+    r->InitSizeOk = (r->InitSize > 0) ? 1ULL : 0ULL;
+
+    // code32_start
+    r->Code32Start = Appex51dReadU32(bzData, BZI_CODE32_START);
+    r->Code32StartOk = (r->Code32Start == 0x100000 || r->Code32Start == 0) ? 1ULL : 0ULL;
+    r->ParserStep = 9;
+
+    // Check if kernel looks like Linux
+    r->BzImageLooksLikeLinux = (r->BootFlagOk && r->SetupHeaderMagicOk) ? 1ULL : 0ULL;
+
+    // Memory plan
+    r->GuestRamMinimumBytes = 64ULL * 1024 * 1024;
+    r->GuestRamRecommendedBytes = 256ULL * 1024 * 1024;
+
+    // Calculate if kernel fits in memory plans
+    // Preferred load address: if relocatable, use 0x100000, otherwise code32_start
+    r->PreferredLoadAddress = (r->RelocatableKernel) ? 0x00100000ULL : (UINT64)r->Code32Start;
+    r->KernelLoadGpa = r->PreferredLoadAddress;
+    // Check if kernel + init_size fits in 64 MiB and 256 MiB
+    UINT64 kernelEnd = r->KernelLoadGpa + r->InitSize;
+    r->KernelFitsIn64mPlan = (kernelEnd <= 64ULL * 1024 * 1024) ? 1ULL : 0ULL;
+    r->KernelFitsIn256mPlan = (kernelEnd <= 256ULL * 1024 * 1024) ? 1ULL : 0ULL;
+    r->KernelLoadGpaOk = r->KernelFitsIn256mPlan;
+    if (!r->KernelFitsIn64mPlan && !r->KernelFitsIn256mPlan) {
+        r->FailureMask |= APPEX_51D_FAIL_KERNEL_NOT_FIT;
+    }
+    r->ParserStep = 10;
+
+    // Cmdline/initrd
+    r->CmdlineSupported = 1;
+    r->CmdlineMaxLen = 1024;
+    r->CmdlineGpa = 0x00098000;
+    r->CmdlineGpaOk = 1;
+    r->InitrdSupported = (r->ProtocolVersion >= 0x0200) ? 1ULL : 0ULL;
+    r->InitrdAddrMax = 0xFFFFFFFF;
+    r->InitrdLoadGpa = 0x02000000;
+    r->InitrdLoadGpaOk = (r->InitrdLoadGpa + 32ULL * 1024 * 1024 <= r->GuestRamRecommendedBytes) ? 1ULL : 0ULL;
+
+    // Compatibility with existing plans
+    r->BootParamsCompatible = 1;
+    r->E820Compatible = 1;
+
+    // Risk flags
+    r->DoNotBootLinuxYet = 1;
+    r->RequiresLoaderNext = 1;
+    r->RequiresGuestRamAllocation = 1;
+    r->RequiresBootParamsIntegration = 1;
+    r->RequiresLinuxVmcsProfile = 1;
+    r->RequiresDeviceModeling = 1;
+
+    r->ParserStep = 11;
+    r->ParserStatus = 0;  // success
+
+    ExFreePoolWithTag(inputCopy, '51DI');
+    *bytesReturned = sizeof(APPEX_51D_BZIMAGE_PARSER_RESULT);
     return STATUS_SUCCESS;
 }
