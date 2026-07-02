@@ -270,6 +270,8 @@ extern "C" {
 #define IOCTL_APPEX_50D_ACPI_CONSUME_RUNTIME                      CTL_CODE(FILE_DEVICE_UNKNOWN, 0x8B4, METHOD_BUFFERED, FILE_ANY_ACCESS)
 // Fase 5.1A-LINUX-BOOT-AUDIT1: Linux bzImage boot requirements audit (audit-only, no VMX)
 #define IOCTL_APPEX_51A_LINUX_BOOT_AUDIT                         CTL_CODE(FILE_DEVICE_UNKNOWN, 0x8B5, METHOD_BUFFERED, FILE_ANY_ACCESS)
+// Fase 5.1B-MEMORY-EXPANSION1: Guest RAM expansion audit + EPT layout plan (audit-only)
+#define IOCTL_APPEX_51B_MEMORY_EXPANSION_AUDIT                   CTL_CODE(FILE_DEVICE_UNKNOWN, 0x8B6, METHOD_BUFFERED, FILE_ANY_ACCESS)
 #define IOCTL_APPEX_FREE_GUEST_REGIONS    CTL_CODE(FILE_DEVICE_UNKNOWN, 0x826, METHOD_BUFFERED, FILE_ANY_ACCESS)
 #define IOCTL_APPEX_GET_GUEST_REGIONS     CTL_CODE(FILE_DEVICE_UNKNOWN, 0x827, METHOD_BUFFERED, FILE_ANY_ACCESS)
 
@@ -5124,6 +5126,84 @@ typedef struct _APPEX_51A_LINUX_BOOT_AUDIT_RESULT {
     UINT64 RequiresDeviceModeling;
 } APPEX_51A_LINUX_BOOT_AUDIT_RESULT;
 typedef APPEX_51A_LINUX_BOOT_AUDIT_RESULT *PAPPEX_51A_LINUX_BOOT_AUDIT_RESULT;
+
+// 5.1B-MEMORY-EXPANSION1: Guest RAM expansion audit + EPT layout plan
+#define APPEX_51B_MEMORY_EXPANSION_MAGIC   0x3142535850455041ULL  // 'APEXSB1'
+#define APPEX_51B_MEMORY_EXPANSION_VERSION 1
+
+typedef struct _APPEX_51B_MEMORY_EXPANSION_RESULT {
+    UINT32 Size;
+    UINT32 Version;
+    UINT64 StructMagic;
+    UINT64 StructSize;
+    UINT64 AuditOnly;
+    UINT64 RuntimeExecuted;
+    UINT64 VmlaunchExecuted;
+    UINT64 FailureMask;
+    // Baseline
+    UINT64 CurrentStablePhase;
+    UINT64 CurrentStableRuntime;
+    UINT64 StableBaselineOk;
+    UINT64 RollbackRuntime;
+    UINT64 RollbackAvailable;
+    UINT64 UnsafeRuntimeBlocked;
+    // RAM plan
+    UINT64 GuestRamMinimumBytes;
+    UINT64 GuestRamRecommendedBytes;
+    UINT64 GuestRamAuditBytes;
+    UINT64 GuestRamAuditBaseGpa;
+    UINT64 GuestRamAuditEndGpa;
+    UINT64 GuestRamBelow4g;
+    UINT64 GuestRamContiguousRequired;
+    UINT64 GuestRamExpansionNeeded;
+    // EPT plan
+    UINT64 EptSupported;
+    UINT64 EptLargePages2mSupported;
+    UINT64 EptUse2mPagesPreferred;
+    UINT64 EptUse4kFallbackAvailable;
+    UINT64 Ept2mPageCountFor64m;
+    UINT64 Ept4kPageCountFor64m;
+    UINT64 Ept2mPageCountFor256m;
+    UINT64 Ept4kPageCountFor256m;
+    UINT64 EptPml4EntriesNeeded;
+    UINT64 EptPdptEntriesNeeded;
+    UINT64 EptPdEntriesNeededFor64m;
+    UINT64 EptPtEntriesNeededFor4kFallback;
+    // Memory regions
+    UINT64 LowMemoryStartGpa;
+    UINT64 LowMemoryEndGpa;
+    UINT64 BootParamsGpa;
+    UINT64 CmdlineGpa;
+    UINT64 AcpiBaseGpa;
+    UINT64 KernelLoadGpa;
+    UINT64 InitrdLoadGpa;
+    UINT64 LapicBaseGpa;
+    UINT64 IoapicBaseGpa;
+    // Overlap checks
+    UINT64 LayoutValidationPassed;
+    UINT64 BootParamsInsideRam;
+    UINT64 CmdlineInsideRam;
+    UINT64 AcpiInsideRamOrReserved;
+    UINT64 KernelLoadInsideRam;
+    UINT64 InitrdInsideRamForRecommendedRam;
+    UINT64 LapicOutsideRam;
+    UINT64 IoapicOutsideRam;
+    UINT64 NoReservedOverlap;
+    // Allocation dry-run
+    UINT64 DryRunOnly;
+    UINT64 AllocationAttempted;
+    UINT64 AllocationSucceeded;
+    UINT64 AllocationBytes;
+    UINT64 AllocationTag;
+    UINT64 AllocationFreed;
+    // Risk flags
+    UINT64 DoNotBootLinuxYet;
+    UINT64 RequiresBootParamsNext;
+    UINT64 RequiresBzImageParser;
+    UINT64 RequiresE820Builder;
+    UINT64 RequiresDeviceModeling;
+} APPEX_51B_MEMORY_EXPANSION_RESULT;
+typedef APPEX_51B_MEMORY_EXPANSION_RESULT *PAPPEX_51B_MEMORY_EXPANSION_RESULT;
 
 typedef struct _APPEX_GUEST_PAYLOAD_HEADER {
     UINT32 Magic;

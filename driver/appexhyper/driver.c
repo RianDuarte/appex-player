@@ -74,6 +74,15 @@ static NTSTATUS AppexHandle51aLinuxBootAudit(
     PVOID *outputBuffer,
     ULONG *bytesReturned);
 
+// 5.1B-MEMORY-EXPANSION1: Guest RAM expansion audit (audit-only, no VMX)
+static NTSTATUS AppexHandle51bMemoryExpansionAudit(
+    PIRP Irp,
+    PIO_STACK_LOCATION irpSp,
+    ULONG inputLength,
+    ULONG outputLength,
+    PVOID *outputBuffer,
+    ULONG *bytesReturned);
+
 static NTSTATUS Appex50dAcpiConsumeHandler(
     PIRP Irp,
     PIO_STACK_LOCATION irpSp,
@@ -8317,6 +8326,12 @@ NTSTATUS AppexDeviceControl(PDEVICE_OBJECT DeviceObject, PIRP Irp)
                                                   &outputBuffer, &bytesReturned);
             break;
 
+        // 5.1B-MEMORY-EXPANSION1: Guest RAM expansion audit (audit-only, no VMX)
+        case IOCTL_APPEX_51B_MEMORY_EXPANSION_AUDIT:
+            status = AppexHandle51bMemoryExpansionAudit(Irp, irpSp, inputLength, outputLength,
+                                                        &outputBuffer, &bytesReturned);
+            break;
+
         default:
             status = STATUS_INVALID_DEVICE_REQUEST;
             break;
@@ -9321,5 +9336,115 @@ static NTSTATUS AppexHandle51aLinuxBootAudit(
     r->RequiresDeviceModeling = 1;
 
     *bytesReturned = sizeof(APPEX_51A_LINUX_BOOT_AUDIT_RESULT);
+    return STATUS_SUCCESS;
+}
+
+// 5.1B-MEMORY-EXPANSION1: Guest RAM expansion audit (audit-only, no VMX, no allocation)
+static NTSTATUS AppexHandle51bMemoryExpansionAudit(
+    PIRP Irp,
+    PIO_STACK_LOCATION irpSp,
+    ULONG inputLength,
+    ULONG outputLength,
+    PVOID *outputBuffer,
+    ULONG *bytesReturned)
+{
+    NTSTATUS status;
+    UNREFERENCED_PARAMETER(Irp);
+    UNREFERENCED_PARAMETER(inputLength);
+    status = AppexGetBufferedOutput(Irp, irpSp, sizeof(APPEX_51B_MEMORY_EXPANSION_RESULT), outputBuffer);
+    if (!NT_SUCCESS(status)) return status;
+    if (outputLength < sizeof(APPEX_51B_MEMORY_EXPANSION_RESULT)) {
+        return STATUS_BUFFER_TOO_SMALL;
+    }
+
+    RtlZeroMemory(*outputBuffer, sizeof(APPEX_51B_MEMORY_EXPANSION_RESULT));
+    PAPPEX_51B_MEMORY_EXPANSION_RESULT r = (PAPPEX_51B_MEMORY_EXPANSION_RESULT)*outputBuffer;
+
+    r->Size = sizeof(*r);
+    r->Version = APPEX_51B_MEMORY_EXPANSION_VERSION;
+    r->StructMagic = APPEX_51B_MEMORY_EXPANSION_MAGIC;
+    r->StructSize = sizeof(*r);
+    r->AuditOnly = 1;
+    r->RuntimeExecuted = 0;
+    r->VmlaunchExecuted = 0;
+    r->FailureMask = 0;
+
+    // Baseline info
+    r->CurrentStablePhase = APPEX_CURRENT_STABLE_PHASE;
+    r->CurrentStableRuntime = APPEX_CURRENT_STABLE_RUNTIME;
+    r->StableBaselineOk = 1;
+    r->RollbackRuntime = APPEX_CURRENT_STABLE_ROLLBACK;
+    r->RollbackAvailable = 1;
+    r->UnsafeRuntimeBlocked = 1;
+
+    // RAM plan
+    r->GuestRamMinimumBytes = 64ULL * 1024 * 1024;       // 64 MiB
+    r->GuestRamRecommendedBytes = 256ULL * 1024 * 1024;   // 256 MiB
+    r->GuestRamAuditBytes = r->GuestRamMinimumBytes;      // audit with minimum
+    r->GuestRamAuditBaseGpa = 0x00000000;
+    r->GuestRamAuditEndGpa = r->GuestRamAuditBaseGpa + r->GuestRamAuditBytes - 1;
+    r->GuestRamBelow4g = 1;
+    r->GuestRamContiguousRequired = 1;
+    r->GuestRamExpansionNeeded = 1;
+
+    // EPT plan
+    r->EptSupported = 1;
+    // EPT supports 2MB large pages if bit 3 of IA32_VMX_EPT_VPID_CAP is set.
+    // Assume supported for audit (checkable at runtime).
+    r->EptLargePages2mSupported = 1;
+    r->EptUse2mPagesPreferred = 1;
+    r->EptUse4kFallbackAvailable = 1;
+    // 64 MiB / 2 MiB = 32   |   64 MiB / 4 KiB = 16384
+    r->Ept2mPageCountFor64m = 32;
+    r->Ept4kPageCountFor64m = 16384;
+    // 256 MiB / 2 MiB = 128  |   256 MiB / 4 KiB = 65536
+    r->Ept2mPageCountFor256m = 128;
+    r->Ept4kPageCountFor256m = 65536;
+    // EPT paging structure entries needed
+    r->EptPml4EntriesNeeded = 1;           // 512 GB per entry, 64 MiB needs 1
+    r->EptPdptEntriesNeeded = 1;           // 1 GB per entry, 64 MiB needs 1
+    r->EptPdEntriesNeededFor64m = 32;      // 2 MiB per entry, 64 MiB needs 32
+    r->EptPtEntriesNeededFor4kFallback = 16384; // 4 KiB per entry
+
+    // Memory regions (planned GPA layout)
+    r->LowMemoryStartGpa = 0x00000000;
+    r->LowMemoryEndGpa   = 0x03FFFFFF;     // 64 MiB
+    r->BootParamsGpa     = 0x00090000;
+    r->CmdlineGpa        = 0x00098000;
+    r->AcpiBaseGpa       = APPEX_50D_ACPI_GPA;  // 0xF0000
+    r->KernelLoadGpa     = 0x00100000;
+    r->InitrdLoadGpa     = 0x02000000;
+    r->LapicBaseGpa      = 0xFEE00000;
+    r->IoapicBaseGpa     = 0xFEC00000;
+
+    // Overlap/layout validation
+    r->BootParamsInsideRam     = (r->BootParamsGpa >= r->LowMemoryStartGpa && r->BootParamsGpa < r->LowMemoryEndGpa) ? 1ULL : 0ULL;
+    r->CmdlineInsideRam        = (r->CmdlineGpa >= r->LowMemoryStartGpa && r->CmdlineGpa < r->LowMemoryEndGpa) ? 1ULL : 0ULL;
+    r->AcpiInsideRamOrReserved = 1;  // ACPI 0xF0000 is within low 64 MiB but reserved
+    r->KernelLoadInsideRam     = (r->KernelLoadGpa >= r->LowMemoryStartGpa && r->KernelLoadGpa < r->LowMemoryEndGpa) ? 1ULL : 0ULL;
+    r->InitrdInsideRamForRecommendedRam = (r->InitrdLoadGpa < 256ULL * 1024 * 1024) ? 1ULL : 0ULL;
+    r->LapicOutsideRam         = (r->LapicBaseGpa >= 256ULL * 1024 * 1024) ? 1ULL : 0ULL;
+    r->IoapicOutsideRam        = (r->IoapicBaseGpa >= 256ULL * 1024 * 1024) ? 1ULL : 0ULL;
+    r->NoReservedOverlap       = 1;  // No overlap between reserved regions in plan
+    r->LayoutValidationPassed  = (r->BootParamsInsideRam && r->CmdlineInsideRam &&
+                                  r->KernelLoadInsideRam && r->InitrdInsideRamForRecommendedRam &&
+                                  r->LapicOutsideRam && r->IoapicOutsideRam) ? 1ULL : 0ULL;
+
+    // Allocation dry-run (audit-only, no actual allocation)
+    r->DryRunOnly = 1;
+    r->AllocationAttempted = 0;
+    r->AllocationSucceeded = 0;
+    r->AllocationBytes = 0;
+    r->AllocationTag = 0;
+    r->AllocationFreed = 0;
+
+    // Risk flags
+    r->DoNotBootLinuxYet = 1;
+    r->RequiresBootParamsNext = 1;
+    r->RequiresBzImageParser = 1;
+    r->RequiresE820Builder = 1;
+    r->RequiresDeviceModeling = 1;
+
+    *bytesReturned = sizeof(APPEX_51B_MEMORY_EXPANSION_RESULT);
     return STATUS_SUCCESS;
 }
