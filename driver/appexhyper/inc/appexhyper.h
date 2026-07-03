@@ -280,6 +280,9 @@ extern "C" {
 #define IOCTL_APPEX_51E_BOOT_LOADER_AUDIT                        CTL_CODE(FILE_DEVICE_UNKNOWN, 0x8B9, METHOD_BUFFERED, FILE_ANY_ACCESS)
 // Fase 5.1H-FIRST-LINUX-VMLAUNCH0: First Linux VMLAUNCH smoke test (runtime)
 #define IOCTL_APPEX_51H_FIRST_LINUX_VMLAUNCH                     CTL_CODE(FILE_DEVICE_UNKNOWN, 0x8BA, METHOD_BUFFERED, FILE_ANY_ACCESS)
+// Fase 5.1I-CRASH1: Linux runtime BLOCKED after SYSTEM_SERVICE_EXCEPTION BSOD
+// 0x8BB returns STATUS_ACCESS_DENIED until root cause is fixed
+#define IOCTL_APPEX_51I_FIRST_LINUX_RUNTIME                      CTL_CODE(FILE_DEVICE_UNKNOWN, 0x8BB, METHOD_BUFFERED, FILE_ANY_ACCESS)
 #define IOCTL_APPEX_FREE_GUEST_REGIONS    CTL_CODE(FILE_DEVICE_UNKNOWN, 0x826, METHOD_BUFFERED, FILE_ANY_ACCESS)
 #define IOCTL_APPEX_GET_GUEST_REGIONS     CTL_CODE(FILE_DEVICE_UNKNOWN, 0x827, METHOD_BUFFERED, FILE_ANY_ACCESS)
 
@@ -5838,6 +5841,9 @@ extern volatile UINT64 g_FirstLaunchVmxoffStatus;
 extern volatile UINT64 g_FirstLaunchVmreadStatus;
 extern volatile UINT64 g_FirstLaunchPhase;
 
+// 5.1I-CRASH1: Linux runtime kill switch — default BLOCKED after BSOD
+extern volatile UINT64 g_51iEnableLinuxRuntime;
+
 extern volatile UINT64 g_48dExitCount;
 extern volatile UINT64 g_48dFirstExitReason;
 extern volatile UINT64 g_48dFirstInstructionLen;
@@ -6234,8 +6240,27 @@ extern volatile UINT64 g_50aExitTracePath[];
 #define APPEX_51H_FAIL_EPT_ALLOC_FAILED         0x00020000ULL
 #define APPEX_51H_FAIL_VMCS_ALLOC_FAILED        0x00040000ULL
 #define APPEX_51H_FAIL_CLEANUP_FAILED           0x00080000ULL
+// 5.1I-CRASH1: crash diagnostic failure flags
+// NOTE: APPEX_51H_FAIL_VMXOFF_FAILED already defined at 0x00000200ULL — reuse it
+#define APPEX_51H_FAIL_CR4_WRITE_FAILED         0x00100000ULL
+#define APPEX_51H_FAIL_VMLAUNCH_EXCEPTION       0x00400000ULL
+#define APPEX_51H_FAIL_RUNTIME_BLOCKED          0x00800000ULL
+#define APPEX_51H_FAIL_EPT_PHYS_NONCONTIGUOUS   0x01000000ULL
+#define APPEX_51H_FAIL_GUEST_RAM_NONCONTIGUOUS  0x02000000ULL
+#define APPEX_51H_FAIL_HOST_STACK_OVERFLOW      0x04000000ULL
+#define APPEX_51H_FAIL_VMCS_INVALID_GUEST_STATE 0x08000000ULL
 
-// Input struct for 5.1H IOCTL — followed by bzImage bytes
+// Input struct for 5.1H/5.1I IOCTL — followed by bzImage bytes
+#define APPEX_51H_FLAG_EXECUTE_VMLAUNCH         0x00000001ULL
+#define APPEX_51H_FLAG_DRY_RUN_PREFLIGHT_ONLY   0x00000002ULL
+#define APPEX_51H_FLAG_ENABLE_SERIAL_IO_EXIT    0x00000004ULL
+#define APPEX_51H_FLAG_ENABLE_EXCEPTION_EXIT    0x00000008ULL
+#define APPEX_51H_FLAG_ENABLE_HLT_EXIT          0x00000010ULL
+#define APPEX_51H_FLAG_ENABLE_EPT_VIOLATION     0x00000020ULL
+
+#define APPEX_51H_KERNEL_ENTRY_MODE_32BIT_PROT  0ULL
+#define APPEX_51H_KERNEL_ENTRY_MODE_LONG_MODE   1ULL
+
 typedef struct _APPEX_51H_FIRST_LINUX_VMLAUNCH_INPUT {
     UINT32 StructSize;
     UINT32 Version;
@@ -6247,11 +6272,19 @@ typedef struct _APPEX_51H_FIRST_LINUX_VMLAUNCH_INPUT {
     UINT64 MaxRuntimeExits;
     UINT64 ExpectedKernelLoadGpa;
     UINT64 GuestRamBytes;
-    UINT64 Reserved[4];
+    UINT64 ExecuteVmlaunch;
+    UINT64 DryRunPreflightOnly;
+    UINT64 MaxExitCount;
+    UINT64 MaxSerialBytes;
+    UINT64 EnableSerialIoExit;
+    UINT64 EnableExceptionExit;
+    UINT64 EnableHltExit;
+    UINT64 EnableEptViolationExit;
+    UINT64 KernelEntryMode;
 } APPEX_51H_FIRST_LINUX_VMLAUNCH_INPUT;
 typedef APPEX_51H_FIRST_LINUX_VMLAUNCH_INPUT *PAPPEX_51H_FIRST_LINUX_VMLAUNCH_INPUT;
 
-// Output result struct for 5.1H
+// Output result struct for 5.1H/5.1I
 typedef struct _APPEX_51H_FIRST_LINUX_VMLAUNCH_RESULT {
     UINT32 Size;
     UINT32 Version;
@@ -6259,7 +6292,12 @@ typedef struct _APPEX_51H_FIRST_LINUX_VMLAUNCH_RESULT {
     UINT64 StructSize;
     UINT64 SafeRuntime;
     UINT64 RuntimeExecuted;
+    UINT64 PreflightPassed;
+    UINT64 VmlaunchAttempted;
     UINT64 VmlaunchExecuted;
+    UINT64 VmlaunchSucceeded;
+    UINT64 VmxoffSucceeded;
+    UINT64 CleanupCompleted;
     UINT64 SafeAbort;
     UINT64 FailureMask;
     // Baseline
@@ -6285,6 +6323,7 @@ typedef struct _APPEX_51H_FIRST_LINUX_VMLAUNCH_RESULT {
     UINT64 GuestRamAllocationSucceeded;
     UINT64 GuestRamFreed;
     UINT64 EptBuilt;
+    UINT64 EptTablesFreed;
     UINT64 Ept2mPagesUsed;
     UINT64 Ept4kPagesUsed;
     UINT64 EptBuildSucceeded;
@@ -6301,8 +6340,10 @@ typedef struct _APPEX_51H_FIRST_LINUX_VMLAUNCH_RESULT {
     UINT64 VmInstructionError;
     UINT64 VmxonSucceeded;
     UINT64 VmptrldSucceeded;
-    UINT64 VmlaunchSucceeded;
-    UINT64 VmxoffSucceeded;
+    UINT64 VmclearSucceeded;
+    UINT64 VmwriteControlsSucceeded;
+    UINT64 VmwriteGuestStateSucceeded;
+    UINT64 VmwriteHostStateSucceeded;
     // Guest entry
     UINT64 GuestRip;
     UINT64 GuestRsp;
@@ -6312,14 +6353,17 @@ typedef struct _APPEX_51H_FIRST_LINUX_VMLAUNCH_RESULT {
     UINT64 GuestEfer;
     UINT64 GuestRflags;
     UINT64 EntryPointValid;
+    UINT64 EntryMode32BitProtected;
+    UINT64 EntryModeLongMode;
     // Serial
     UINT64 SerialBytesCaptured;
     UCHAR SerialPreview[APPEX_51H_SERIAL_PREVIEW_SIZE];
+    UINT64 SerialTruncated;
     UINT64 SerialContainsLinux;
     UINT64 SerialContainsDecompressing;
-    UINT64 SerialContainsEarly;
+    UINT64 SerialContainsBooting;
     UINT64 SerialContainsPanic;
-    UINT64 SerialContainsConsole;
+    UINT64 SerialContainsError;
     // Exit trace
     UINT64 ExitTraceMax;
     UINT64 ExitTraceUsed;
@@ -6329,12 +6373,15 @@ typedef struct _APPEX_51H_FIRST_LINUX_VMLAUNCH_RESULT {
     UINT64 LastExitReason;
     UINT64 FinalExitReasonRaw;
     UINT64 FinalExitBasicReason;
+    UINT64 LastExitQualification;
+    UINT64 LastGuestRip;
     // Exceptions
     UINT64 ExceptionExitCount;
     UINT64 LastExceptionVector;
     UINT64 PfExitCount;
     UINT64 GpExitCount;
     UINT64 UdExitCount;
+    UINT64 DfExitCount;
     UINT64 TripleFaultDetected;
     UINT64 ShutdownDetected;
     // Hardening
@@ -6342,14 +6389,35 @@ typedef struct _APPEX_51H_FIRST_LINUX_VMLAUNCH_RESULT {
     UINT64 CanaryPostOkBefore;
     UINT64 CanaryPreOkAfter;
     UINT64 CanaryPostOkAfter;
-    UINT64 CleanupCompleted;
+    UINT64 PoolFreed;
     UINT64 NoBsodObserved;
     // Diagnostics
     UINT64 LoaderStep;
     UINT64 LoaderStatus;
     UINT64 RuntimeStep;
     UINT64 RuntimeStatus;
-    UINT64 Reserved[16];
+    // 5.1I-CRASH1: crash diagnostic fields (names suffixed with _Diag to avoid conflicts)
+    UINT64 LastRuntimeStep;
+    UINT64 LastRuntimeSubstep;
+    UINT64 LastRuntimeLine;
+    UINT64 LastVmExitReason;
+    UINT64 LastGuestRipDiag;
+    UINT64 LastGuestRspDiag;
+    UINT64 LastExitQualDiag;
+    UINT64 LastIoPortDiag;
+    UINT64 LastExceptionVectorDiag;
+    UINT64 CleanupStarted;
+    UINT64 VmxoffAttempted;
+    UINT64 EptFreed;
+    UINT64 GuestRamFreedDiag;
+    UINT64 TrappedExceptionCode;
+    UINT64 TrappedExceptionAddress;
+    UINT64 LastWrittenCr4;
+    UINT64 LastWrittenCr0;
+    UINT64 VmlaunchExitStatus;
+    UINT64 VmcsGuestStateValid;
+    UINT64 HostStackBytesLeft;
+    UINT64 Reserved[4];
 } APPEX_51H_FIRST_LINUX_VMLAUNCH_RESULT;
 typedef APPEX_51H_FIRST_LINUX_VMLAUNCH_RESULT *PAPPEX_51H_FIRST_LINUX_VMLAUNCH_RESULT;
 

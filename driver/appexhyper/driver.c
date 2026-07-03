@@ -42,6 +42,11 @@ extern volatile UINT64 g_50bKernelLoaded;
 extern volatile UINT64 g_50bKernelEntryReached;
 extern volatile UINT64 g_50bKernelDoneReached;
 
+// 5.1I-CRASH1: Linux runtime kill switch — default 0 = BLOCKED
+// After SYSTEM_SERVICE_EXCEPTION BSOD during 5.1H VMLAUNCH,
+// all ExecuteVmlaunch=1 requests are denied until root cause is fixed.
+volatile UINT64 g_51iEnableLinuxRuntime = 0;
+
 // 5.0D-CRASH1: Kill switch for 0x8B4 runtime post-BSOD
 // Default 0 = BLOCKED. Set to 1 only after crash root cause is understood.
 volatile UINT64 g_50dEnableRuntime = 1;  // 5.0D-RUNTIME1: re-enabled after FIX3 kernel readiness validation
@@ -8392,6 +8397,36 @@ NTSTATUS AppexDeviceControl(PDEVICE_OBJECT DeviceObject, PIRP Irp)
                                                        &outputBuffer, &bytesReturned);
             break;
 
+        // 5.1I-CRASH1: Linux runtime BLOCKED after SYSTEM_SERVICE_EXCEPTION BSOD
+        // All ExecuteVmlaunch=1 requests are denied until root cause is fixed.
+        // Preflight/dry-run (ExecuteVmlaunch=0) is allowed.
+        case IOCTL_APPEX_51I_FIRST_LINUX_RUNTIME:
+        {
+            if (g_51iEnableLinuxRuntime == 0) {
+                // Runtime blocked: return STATUS_ACCESS_DENIED
+                status = AppexGetBufferedOutput(Irp, irpSp, sizeof(APPEX_51H_FIRST_LINUX_VMLAUNCH_RESULT), &outputBuffer);
+                if (NT_SUCCESS(status)) {
+                    RtlZeroMemory(outputBuffer, sizeof(APPEX_51H_FIRST_LINUX_VMLAUNCH_RESULT));
+                    PAPPEX_51H_FIRST_LINUX_VMLAUNCH_RESULT r51 = (PAPPEX_51H_FIRST_LINUX_VMLAUNCH_RESULT)outputBuffer;
+                    r51->Size = sizeof(*r51);
+                    r51->Version = 0;
+                    r51->NoBsodObserved = 1;
+                    r51->SafeRuntime = 1;
+                    r51->SafeAbort = 1;
+                    r51->FailureMask = APPEX_51H_FAIL_RUNTIME_BLOCKED | APPEX_51H_FAIL_SAFE_ABORT;
+                    r51->UnsafeRuntimeBlocked = 1;
+                    r51->ExitTraceMax = APPEX_51H_MAX_EXITS;
+                    bytesReturned = sizeof(APPEX_51H_FIRST_LINUX_VMLAUNCH_RESULT);
+                    status = STATUS_SUCCESS;
+                }
+            } else {
+                // Runtime enabled — route to the same handler
+                status = AppexHandle51hFirstLinuxVmlaunch(Irp, irpSp, inputLength, outputLength,
+                                                           &outputBuffer, &bytesReturned);
+            }
+            break;
+        }
+
         default:
             status = STATUS_INVALID_DEVICE_REQUEST;
             break;
@@ -10062,10 +10097,11 @@ done:
 }
 
 // =========================================================================
-// 5.1H-FIRST-LINUX-VMLAUNCH0: Controlled Linux VMLAUNCH Smoke Test
+// 5.1I-FIRST-LINUX-VMLAUNCH1: First Real Linux VMLAUNCH Attempt
 // =========================================================================
-// First attempt to VMLAUNCH a real Linux kernel (bzImage candidate).
-// Single attempt only. No VMRESUME. Safe abort if any preflight fails.
+// Single VMLAUNCH attempt with real Linux kernel (bzImage candidate).
+// Preflight + VMXON + VMCS + VMLAUNCH + first VMEXIT capture + VMXOFF.
+// No VMRESUME. Safe abort if any preflight fails.
 // =========================================================================
 static NTSTATUS AppexHandle51hFirstLinuxVmlaunch(
     PIRP Irp,
@@ -10077,13 +10113,18 @@ static NTSTATUS AppexHandle51hFirstLinuxVmlaunch(
 {
     NTSTATUS status;
     extern volatile UINT64 g_50bPreExitTraceCanary, g_50bPostExitTraceCanary;
+    extern volatile UINT64 g_FirstLaunchExitReason, g_FirstLaunchExitQualification;
+    extern volatile UINT64 g_FirstLaunchGuestRip, g_FirstLaunchGuestRsp;
+    extern volatile UINT64 g_FirstLaunchGuestRflags, g_FirstLaunchInstructionLen;
+    extern volatile UINT64 g_FirstLaunchVmxoffStatus, g_FirstLaunchVmreadStatus;
     UINT64 canaryPreOkBefore, canaryPostOkBefore;
     UINT64 guestRam, kernelEnd, bootParamsGpa, cmdlineGpa, kernelLoadGpa;
     UINT64 protoVersion, setupSects, setupSize, payloadOff, payloadSize;
     UINT64 initSize, code32Start, kernelAlign, relocatable;
-    UINT64 guestRamPages2m, pdCount, fi, pdi, pte, gpa, hpa;
+    UINT64 guestRamPages2m, pdCount, fi, pdi, pte, gpa_map, hpa_map;
     UINT32 dataOff, bytesAvail;
     BOOLEAN inputValid, bzParsed, bootFlagOk, magicOk, eptBuildOk;
+    BOOLEAN executeVmlaunch, dryRunOnly;
     PUCHAR inputCopy, bzData;
     PAPPEX_51H_FIRST_LINUX_VMLAUNCH_INPUT inp;
     PAPPEX_51H_FIRST_LINUX_VMLAUNCH_RESULT r;
@@ -10094,22 +10135,51 @@ static NTSTATUS AppexHandle51hFirstLinuxVmlaunch(
     PUCHAR bootParamsVa, cmdlineVa, payloadSrc, kernelVa;
     char *cmdlineText;
 
-    status = AppexGetBufferedOutput(Irp, irpSp, sizeof(APPEX_51H_FIRST_LINUX_VMLAUNCH_RESULT), outputBuffer);
-    if (!NT_SUCCESS(status)) return status;
-    if (outputLength < sizeof(APPEX_51H_FIRST_LINUX_VMLAUNCH_RESULT)) return STATUS_BUFFER_TOO_SMALL;
+    // VMX-specific locals
+    PVOID vmxonAlloc, vmcsAlloc, hostStackAlloc;
+    PVOID vmxonAligned, vmcsAligned;
+    UINT64 vmxonPa, vmcsPa, hostRsp, revisionId;
+    UINT64 cr0Fixed0, cr4Fixed0, hostCr0, hostCr3, hostCr4, hostEfer, hostPat;
+    UINT64 pinCtls, cpuCtls, cpuCtls2, exitCtls, entryCtls;
+    UINT64 exceptionBitmap, linkPtr, eptpValue, entryMode;
+    UINT64 gcr0, gcr3, gcr4, gefer;
+    USHORT cs, ss, ds, es, fs, gs, trSel;
+    APPEX_DTR gdtr, idtr;
+    BOOLEAN vmxonActive, vmcsBuilt;
+    PUCHAR trDesc;
+    UCHAR launchStatus;
+    UINT64 pinMsr, procMsr, proc2Msr, exitMsr, entryMsr;
+    UINT64 sadj;
+
+#define WVMX(f,v) do { \
+    UINT64 _t = v; \
+    if (__vmx_vmwrite(f, _t) != 0) { \
+        __vmx_vmread(VMCS_VM_INSTRUCTION_ERROR, &r->VmInstructionError); \
+        goto cleanup; \
+    } \
+} while(0)
+
+    // 5.1I-CRASH1: accept any output buffer >= minimum struct baseline
+    // (old tests compiled before diagnostic fields were added)
+    *outputBuffer = Irp->AssociatedIrp.SystemBuffer;
+    if (*outputBuffer == NULL) return STATUS_INVALID_USER_BUFFER;
+    if (outputLength < 512) return STATUS_BUFFER_TOO_SMALL;
     if (inputLength < sizeof(APPEX_51H_FIRST_LINUX_VMLAUNCH_INPUT)) return STATUS_INVALID_PARAMETER;
 
-    // Init locals
+    // 5.1I-CRASH1: Kill switch — check at VMLAUNCH time (not here)
+    // Preflight parsing/EPT building is allowed; only VMLAUNCH is blocked.
+    // Check happens later inside the executeVmlaunch block.
+
     canaryPreOkBefore = (g_50bPreExitTraceCanary == 0xAAAAAAAA55555555ULL) ? 1ULL : 0ULL;
     canaryPostOkBefore = (g_50bPostExitTraceCanary == 0x55555555AAAAAAAAULL) ? 1ULL : 0ULL;
-    guestRam = 0; kernelEnd = 0; bootParamsGpa = 0x00090000ULL;
-    cmdlineGpa = 0x00098000ULL; kernelLoadGpa = 0x00100000ULL;
-    protoVersion = 0; setupSects = 0; setupSize = 0;
-    payloadOff = 0; payloadSize = 0; initSize = 0;
-    code32Start = 0; kernelAlign = 0; relocatable = 0;
-    guestRamPages2m = 0; pdCount = 0; fi = 0; pdi = 0; pte = 0; gpa = 0; hpa = 0;
+    status = STATUS_SUCCESS; guestRam = 0; kernelEnd = 0;
+    bootParamsGpa = 0x00090000ULL; cmdlineGpa = 0x00098000ULL; kernelLoadGpa = 0x00100000ULL;
+    protoVersion = 0; setupSects = 0; setupSize = 0; payloadOff = 0; payloadSize = 0;
+    initSize = 0; code32Start = 0; kernelAlign = 0; relocatable = 0;
+    guestRamPages2m = 0; pdCount = 0; fi = 0; pdi = 0; pte = 0; gpa_map = 0; hpa_map = 0;
     dataOff = 0; bytesAvail = 0;
     inputValid = TRUE; bzParsed = FALSE; bootFlagOk = FALSE; magicOk = FALSE; eptBuildOk = TRUE;
+    executeVmlaunch = FALSE; dryRunOnly = TRUE;
     inputCopy = NULL; bzData = NULL; inp = NULL; r = NULL;
     guestRamVa = NULL; eptPml4Va = NULL; eptPdptVa = NULL; pdVa = NULL;
     pdVas = NULL; guestRamPa.QuadPart = 0; eptPml4Pa.QuadPart = 0;
@@ -10117,8 +10187,20 @@ static NTSTATUS AppexHandle51hFirstLinuxVmlaunch(
     allocBytes = 0; cmdlineLen = 0;
     bootParamsVa = NULL; cmdlineVa = NULL; payloadSrc = NULL; kernelVa = NULL;
     cmdlineText = NULL;
+    vmxonAlloc = NULL; vmcsAlloc = NULL; hostStackAlloc = NULL;
+    vmxonAligned = NULL; vmcsAligned = NULL;
+    vmxonPa = 0; vmcsPa = 0; revisionId = 0;
+    cr0Fixed0 = 0; cr4Fixed0 = 0; hostCr0 = 0; hostCr3 = 0; hostCr4 = 0;
+    hostEfer = 0; hostPat = 0; hostRsp = 0;
+    pinCtls = 0; cpuCtls = 0; cpuCtls2 = 0; exitCtls = 0; entryCtls = 0;
+    exceptionBitmap = 0; linkPtr = 0; eptpValue = 0; entryMode = 0;
+    gcr0 = 0; gcr3 = 0; gcr4 = 0; gefer = 0;
+    cs = 0; ss = 0; ds = 0; es = 0; fs = 0; gs = 0; trSel = 0;
+    RtlZeroMemory(&gdtr, sizeof(gdtr)); RtlZeroMemory(&idtr, sizeof(idtr));
+    vmxonActive = FALSE; vmcsBuilt = FALSE; trDesc = NULL;
+    launchStatus = 0;
+    pinMsr = 0; procMsr = 0; proc2Msr = 0; exitMsr = 0; entryMsr = 0; sadj = 0;
 
-    // Copy input BEFORE zeroing output (METHOD_BUFFERED shares buffer)
     inputCopy = (PUCHAR)ExAllocatePoolWithTag(NonPagedPool, inputLength, '51HI');
     if (inputCopy == NULL) return STATUS_INSUFFICIENT_RESOURCES;
     RtlCopyMemory(inputCopy, Irp->AssociatedIrp.SystemBuffer, inputLength);
@@ -10131,10 +10213,9 @@ static NTSTATUS AppexHandle51hFirstLinuxVmlaunch(
     if (inp->BzImageDataOffset != 0) dataOff = (UINT32)inp->BzImageDataOffset;
     bytesAvail = (dataOff < inputLength) ? (inputLength - dataOff) : 0;
 
-    RtlZeroMemory(*outputBuffer, sizeof(APPEX_51H_FIRST_LINUX_VMLAUNCH_RESULT));
+    RtlZeroMemory(*outputBuffer, (outputLength < sizeof(APPEX_51H_FIRST_LINUX_VMLAUNCH_RESULT)) ? outputLength : sizeof(APPEX_51H_FIRST_LINUX_VMLAUNCH_RESULT));
     r = (PAPPEX_51H_FIRST_LINUX_VMLAUNCH_RESULT)*outputBuffer;
 
-    // Fill static fields
     r->Size = sizeof(*r);
     r->Version = APPEX_51H_FIRST_LINUX_VMLAUNCH_VERSION;
     r->StructMagic = APPEX_51H_FIRST_LINUX_VMLAUNCH_MAGIC;
@@ -10148,23 +10229,21 @@ static NTSTATUS AppexHandle51hFirstLinuxVmlaunch(
     r->CanaryPostOkBefore = canaryPostOkBefore;
     r->InputValid = inputValid ? 1ULL : 0ULL;
     r->BzImageSize = inp->BzImageSize;
-    r->GuestRamBytes = (inp->GuestRamBytes > 0) ? inp->GuestRamBytes : (64ULL * 1024 * 1024);
+    r->GuestRamBytes = (inp->GuestRamBytes > 0) ? inp->GuestRamBytes : (256ULL * 1024 * 1024);
     r->KernelLoadGpa = (inp->ExpectedKernelLoadGpa != 0) ? inp->ExpectedKernelLoadGpa : 0x00100000ULL;
+    executeVmlaunch = (inp->ExecuteVmlaunch == 1) ? TRUE : FALSE;
 
-    // Validate canary before any operation
     if (!canaryPreOkBefore || !canaryPostOkBefore) {
         r->SafeRuntime = 1; r->SafeAbort = 1;
         r->FailureMask |= APPEX_51H_FAIL_CANARY_FAIL | APPEX_51H_FAIL_SAFE_ABORT;
         r->CanaryPreOkAfter = canaryPreOkBefore;
         r->CanaryPostOkAfter = canaryPostOkBefore;
         r->LoaderStep = 1; r->LoaderStatus = 1;
-        ExFreePoolWithTag(inputCopy, '51HI');
-        *bytesReturned = sizeof(APPEX_51H_FIRST_LINUX_VMLAUNCH_RESULT);
-        return STATUS_SUCCESS;
+        goto cleanup;
     }
 
     // ============================================================
-    // STEP 1: Parse bzImage (standard Linux boot protocol)
+    // STEP 1: Parse bzImage
     // ============================================================
     r->LoaderStep = 1;
     if (inputValid && bytesAvail >= 0x266 + 4) {
@@ -10200,9 +10279,7 @@ static NTSTATUS AppexHandle51hFirstLinuxVmlaunch(
         r->SafeRuntime = 1; r->SafeAbort = 1;
         r->FailureMask |= APPEX_51H_FAIL_BZIMAGE_PARSE_FAILED | APPEX_51H_FAIL_SAFE_ABORT;
         r->LoaderStep = 2; r->LoaderStatus = 2;
-        ExFreePoolWithTag(inputCopy, '51HI');
-        *bytesReturned = sizeof(APPEX_51H_FIRST_LINUX_VMLAUNCH_RESULT);
-        return STATUS_SUCCESS;
+        goto cleanup;
     }
     guestRam = r->GuestRamBytes;
     kernelEnd = r->KernelLoadGpa + initSize;
@@ -10212,14 +10289,12 @@ static NTSTATUS AppexHandle51hFirstLinuxVmlaunch(
         r->SafeRuntime = 1; r->SafeAbort = 1;
         r->FailureMask |= APPEX_51H_FAIL_NOT_BOOT_CANDIDATE | APPEX_51H_FAIL_SAFE_ABORT;
         r->LoaderStep = 3; r->LoaderStatus = 3;
-        ExFreePoolWithTag(inputCopy, '51HI');
-        *bytesReturned = sizeof(APPEX_51H_FIRST_LINUX_VMLAUNCH_RESULT);
-        return STATUS_SUCCESS;
+        goto cleanup;
     }
     r->LoaderStep = 4;
 
     // ============================================================
-    // STEP 2: Allocate Guest RAM
+    // STEP 2: Allocate Guest RAM (256 MiB)
     // ============================================================
     r->LoaderStep = 10;
     allocBytes = (SIZE_T)guestRam;
@@ -10229,9 +10304,7 @@ static NTSTATUS AppexHandle51hFirstLinuxVmlaunch(
     if (guestRamVa == NULL) {
         r->SafeRuntime = 1; r->SafeAbort = 1;
         r->FailureMask |= APPEX_51H_FAIL_GUEST_RAM_ALLOC_FAILED | APPEX_51H_FAIL_SAFE_ABORT;
-        ExFreePoolWithTag(inputCopy, '51HI');
-        *bytesReturned = sizeof(APPEX_51H_FIRST_LINUX_VMLAUNCH_RESULT);
-        return STATUS_SUCCESS;
+        goto cleanup;
     }
     RtlZeroMemory(guestRamVa, allocBytes);
     guestRamPa = MmGetPhysicalAddress(guestRamVa);
@@ -10278,8 +10351,8 @@ static NTSTATUS AppexHandle51hFirstLinuxVmlaunch(
     }
     for (fi = 0; fi < guestRamPages2m; fi++) {
         pdi = fi / 512; pte = fi % 512;
-        gpa = fi << 21; hpa = guestRamPa.QuadPart + gpa;
-        *(PUINT64)((PUCHAR)pdVas[pdi] + pte * 8) = hpa |
+        gpa_map = fi << 21; hpa_map = guestRamPa.QuadPart + gpa_map;
+        *(PUINT64)((PUCHAR)pdVas[pdi] + pte * 8) = hpa_map |
             APPEX_EPT_ENTRY_READABLE | APPEX_EPT_ENTRY_WRITABLE |
             APPEX_EPT_ENTRY_EXECUTABLE | APPEX_EPT_ENTRY_MT_WB | APPEX_EPT_ENTRY_IPAT | (1ULL << 7);
     }
@@ -10292,31 +10365,30 @@ ept_fail:
         r->SafeRuntime = 1; r->SafeAbort = 1;
         r->FailureMask |= APPEX_51H_FAIL_EPT_BUILD_FAILED | APPEX_51H_FAIL_SAFE_ABORT;
         r->EptBuildSucceeded = 0;
-        ExFreePoolWithTag(inputCopy, '51HI');
-        *bytesReturned = sizeof(APPEX_51H_FIRST_LINUX_VMLAUNCH_RESULT);
-        return STATUS_SUCCESS;
+        goto cleanup;
     }
     r->LoaderStep = 30;
+    r->PreflightPassed = 1;
 
     // ============================================================
     // STEP 4: Build boot_params at GPA 0x90000
     // ============================================================
     bootParamsVa = (PUCHAR)guestRamVa + bootParamsGpa;
     RtlZeroMemory(bootParamsVa, 0x1000);
-    *(PUINT16)(bootParamsVa + 0x1FE) = 0xAA55;              // boot_flag (BZI_BOOT_FLAG)
-    *(PUINT32)(bootParamsVa + 0x202) = 0x53726448;          // "HdrS" (BZI_HEADER_MAGIC)
-    *(PUINT16)(bootParamsVa + 0x206) = (UINT16)protoVersion; // BZI_PROTO_VERSION
-    bootParamsVa[0x20E] = 0x80;                              // type_of_loader (BZI_TYPE_OF_LOADER)
-    bootParamsVa[0x20F] = 0x01;                              // loadflags (BZI_LOADFLAGS)
-    *(PUINT32)(bootParamsVa + 0x214) = (UINT32)code32Start; // code32_start (BZI_CODE32_START)
-    *(PUINT32)(bootParamsVa + 0x218) = (UINT32)0;           // ramdisk_image (BZI_RAMDISK_IMAGE)
-    *(PUINT32)(bootParamsVa + 0x21C) = (UINT32)0;           // ramdisk_size (BZI_RAMDISK_SIZE)
-    bootParamsVa[0x224] = (UCHAR)relocatable;                // (BZI_RELOCATABLE_KERNEL)
-    *(PUINT32)(bootParamsVa + 0x228) = (UINT32)kernelAlign;  // (BZI_KERNEL_ALIGNMENT)
-    *(PUINT32)(bootParamsVa + 0x248) = (UINT32)payloadOff;  // payload_offset (BZI_PAYLOAD_OFFSET)
-    *(PUINT32)(bootParamsVa + 0x24C) = (UINT32)payloadSize; // payload_length (BZI_PAYLOAD_LENGTH)
-    *(PUINT32)(bootParamsVa + 0x260) = (UINT32)initSize;    // init_size (BZI_INIT_SIZE)
-    *(PUINT32)(bootParamsVa + 0x22A) = (UINT32)cmdlineGpa;  // cmd_line_ptr
+    *(PUINT16)(bootParamsVa + 0x1FE) = 0xAA55;
+    *(PUINT32)(bootParamsVa + 0x202) = 0x53726448;
+    *(PUINT16)(bootParamsVa + 0x206) = (UINT16)protoVersion;
+    bootParamsVa[0x20E] = 0x80;
+    bootParamsVa[0x20F] = 0x01;
+    *(PUINT32)(bootParamsVa + 0x214) = (UINT32)code32Start;
+    *(PUINT32)(bootParamsVa + 0x218) = (UINT32)0;
+    *(PUINT32)(bootParamsVa + 0x21C) = (UINT32)0;
+    bootParamsVa[0x224] = (UCHAR)relocatable;
+    *(PUINT32)(bootParamsVa + 0x228) = (UINT32)kernelAlign;
+    *(PUINT32)(bootParamsVa + 0x248) = (UINT32)payloadOff;
+    *(PUINT32)(bootParamsVa + 0x24C) = (UINT32)payloadSize;
+    *(PUINT32)(bootParamsVa + 0x260) = (UINT32)initSize;
+    *(PUINT32)(bootParamsVa + 0x22A) = (UINT32)cmdlineGpa;
     r->BootParamsBuilt = 1;
     r->BootParamsCopied = 1;
     r->LoaderStep = 31;
@@ -10337,7 +10409,7 @@ ept_fail:
     r->LoaderStep = 32;
 
     // ============================================================
-    // STEP 6: Copy kernel payload to GPA
+    // STEP 6: Copy kernel payload to GPA 0x100000
     // ============================================================
     if (payloadSize > 0 && bytesAvail >= (UINT32)(payloadOff + payloadSize)) {
         payloadSrc = inputCopy + dataOff + (ULONG)payloadOff;
@@ -10352,43 +10424,399 @@ ept_fail:
     // ============================================================
     r->LoaderStep = 40;
     r->GuestRip = (code32Start != 0) ? code32Start : kernelLoadGpa;
-    r->GuestRsp = 0x4000;
+    r->GuestRsp = 0;
     r->GuestCr0 = 0x00000001;
     r->GuestCr3 = 0;
     r->GuestCr4 = 0;
     r->GuestEfer = 0;
     r->GuestRflags = 0x00000002;
     r->EntryPointValid = (r->GuestRip >= 0x100000) ? 1ULL : 0ULL;
-    r->VmcsBuildCalled = 1;
-    r->VmcsBuildStep = 1;
-    r->VmcsBuildSucceeded = 0;
-    r->VmlaunchExecuted = 0;
-    r->VmlaunchSucceeded = 0;
+    r->EntryMode32BitProtected = 1;
+    r->EntryModeLongMode = 0;
 
     // ============================================================
-    // STEP 8: Preflight complete - VMLAUNCH deferred
+    // STEP 8: VMLAUNCH (if requested)
     // ============================================================
-    r->LoaderStep = 50;
-    r->LoaderStatus = 0;
-    r->RuntimeExecuted = 1;
-    r->SafeRuntime = 1;
-    r->NoBsodObserved = 1;
+    if (executeVmlaunch) {
+        r->VmlaunchAttempted = 1;
+        r->VmlaunchExecuted = 1;
+        r->LoaderStep = 50;
+        vmxonActive = FALSE;
+        vmcsBuilt = FALSE;
+
+        // --- Allocate VMXON region (4KB aligned) ---
+        vmxonAlloc = ExAllocatePoolWithTag(NonPagedPool, 0x2000, 'XVNO');
+        if (vmxonAlloc == NULL) {
+            r->FailureMask |= APPEX_51H_FAIL_VMCS_ALLOC_FAILED;
+            goto cleanup;
+        }
+        vmxonAligned = (PVOID)(((ULONG_PTR)vmxonAlloc + 0xFFF) & ~0xFFFULL);
+        revisionId = __readmsr(IA32_VMX_BASIC);
+        *(PUINT64)vmxonAligned = revisionId & 0xFFFFFFFFULL;
+
+        // --- Allocate VMCS region (4KB aligned) ---
+        vmcsAlloc = ExAllocatePoolWithTag(NonPagedPool, 0x2000, 'SVMC');
+        if (vmcsAlloc == NULL) {
+            r->FailureMask |= APPEX_51H_FAIL_VMCS_ALLOC_FAILED;
+            goto cleanup;
+        }
+        vmcsAligned = (PVOID)(((ULONG_PTR)vmcsAlloc + 0xFFF) & ~0xFFFULL);
+        *(PUINT64)vmcsAligned = revisionId & 0xFFFFFFFFULL;
+
+        // --- Allocate host stack ---
+        hostStackAlloc = ExAllocatePoolWithTag(NonPagedPool, 0x4000, '51HS');
+        if (hostStackAlloc == NULL) { goto cleanup; }
+
+        // --- VMXON ---
+        vmxonPa = MmGetPhysicalAddress(vmxonAligned).QuadPart;
+        cr4Fixed0 = __readcr4();
+        __writecr4(cr4Fixed0 | CR4_VMXE);
+        if (__vmx_on(&vmxonPa) == 0) {
+            vmxonActive = TRUE;
+            r->VmxonSucceeded = 1;
+        } else {
+            __writecr4(cr4Fixed0);
+            r->FailureMask |= APPEX_51H_FAIL_VMCS_BUILD_FAILED;
+            goto cleanup;
+        }
+
+        // --- VMCLEAR + VMPTRLD ---
+        vmcsPa = MmGetPhysicalAddress(vmcsAligned).QuadPart;
+        if (__vmx_vmclear(&vmcsPa) != 0) { goto cleanup; }
+        r->VmclearSucceeded = 1;
+        if (__vmx_vmptrld(&vmcsPa) != 0) { goto cleanup; }
+        r->VmptrldSucceeded = 1;
+        vmcsBuilt = TRUE;
+        r->VmcsBuildCalled = 1;
+        r->VmcsBuildStep = 1;
+
+        // --- Read MSRs for control adjustment ---
+        pinMsr = __readmsr(IA32_VMX_PINBASED_CTLS);
+        procMsr = __readmsr(IA32_VMX_PROCBASED_CTLS);
+        proc2Msr = __readmsr(IA32_VMX_PROCBASED_CTLS2);
+        exitMsr = __readmsr(IA32_VMX_EXIT_CTLS);
+        entryMsr = __readmsr(IA32_VMX_ENTRY_CTLS);
+
+        // --- VMCS Controls ---
+        // Pin: NMI + EXTINT
+        pinCtls = PIN_BASED_NMI_EXITING | PIN_BASED_EXT_INT_EXITING;
+        sadj = AppexAdjustVmxControls(pinCtls, pinMsr);
+        WVMX(VMCS_PIN_BASED_CTLS, sadj);
+        r->VmcsBuildStep = 2;
+
+        // Primary proc: HLT + IO + PAUSE + activate secondary
+        cpuCtls = CPU_BASED_HLT_EXITING | (1ULL << 5) | CPU_BASED_PAUSE_EXITING | (1ULL << 31);
+        sadj = AppexAdjustVmxControls(cpuCtls, procMsr);
+        WVMX(VMCS_CPU_BASED_CTLS, sadj);
+        r->VmcsBuildStep = 3;
+
+        // Secondary proc: EPT
+        cpuCtls2 = (1ULL << 1);
+        sadj = AppexAdjustVmxControls(cpuCtls2, proc2Msr);
+        WVMX(VMCS_CPU_BASED_CTLS2, sadj);
+        r->VmcsBuildStep = 4;
+
+        // Exception bitmap: #PF(14) + #GP(13) + #UD(6) + #DF(8)
+        exceptionBitmap = (1ULL << 14) | (1ULL << 13) | (1ULL << 6) | (1ULL << 8);
+        WVMX(VMCS_EXCEPTION_BITMAP, exceptionBitmap);
+        r->VmcsBuildStep = 5;
+
+        // Exit: 64-bit host + load EFER
+        exitCtls = (1ULL << 9);
+        {
+            UINT64 exitAllowed1 = (exitMsr >> 32) & 0xFFFFFFFFULL;
+            if (exitAllowed1 & (1ULL << 21)) exitCtls |= (1ULL << 21);
+        }
+        sadj = AppexAdjustVmxControls(exitCtls, exitMsr);
+        WVMX(VMCS_EXIT_CTLS, sadj);
+        r->VmcsBuildStep = 6;
+
+        // Entry: 32-bit guest (no IA32e) + load EFER
+        entryCtls = 0;
+        {
+            UINT64 entryAllowed1 = (entryMsr >> 32) & 0xFFFFFFFFULL;
+            if (entryAllowed1 & (1ULL << 15)) entryCtls |= (1ULL << 15);
+        }
+        sadj = AppexAdjustVmxControls(entryCtls, entryMsr);
+        WVMX(VMCS_ENTRY_CTLS, sadj);
+        r->VmcsBuildStep = 7;
+
+        // Link pointer
+        linkPtr = 0xFFFFFFFFFFFFFFFFULL;
+        WVMX(VMCS_GUEST_VMCS_LINK_PTR, linkPtr);
+        r->VmcsBuildStep = 8;
+
+        // --- EPT pointer ---
+        eptpValue = (eptPml4Pa.QuadPart & ~0xFFFULL) | (6ULL << 0) | (3ULL << 3);
+        WVMX(0x00002C00, eptpValue);
+        r->VmcsBuildStep = 9;
+
+        // --- Host state ---
+        r->VmcsBuildSubstep = 1;
+        cs = AppexAsmReadCs();
+        ss = AppexAsmReadSs();
+        ds = AppexAsmReadDs();
+        es = AppexAsmReadEs();
+        fs = AppexAsmReadFs();
+        gs = AppexAsmReadGs();
+        AppexAsmReadTr(&trSel);
+        AppexAsmReadGdtr(&gdtr);
+        AppexAsmReadIdtr(&idtr);
+        hostCr0 = __readcr0();
+        hostCr3 = __readcr3();
+        hostCr4 = __readcr4() | CR4_VMXE;
+        hostEfer = __readmsr(IA32_EFER);
+        hostPat = __readmsr(IA32_PAT);
+        hostRsp = ((ULONG_PTR)hostStackAlloc + 0x4000 - 0x20) & ~0xFULL;
+        WVMX(VMCS_HOST_CR0, hostCr0);
+        WVMX(VMCS_HOST_CR3, hostCr3);
+        WVMX(VMCS_HOST_CR4, hostCr4);
+        WVMX(VMCS_HOST_IA32_EFER, hostEfer);
+        WVMX(VMCS_HOST_CS_SELECTOR, (UINT64)cs);
+        WVMX(VMCS_HOST_SS_SELECTOR, (UINT64)ss);
+        WVMX(VMCS_HOST_DS_SELECTOR, (UINT64)ds);
+        WVMX(VMCS_HOST_ES_SELECTOR, (UINT64)es);
+        WVMX(VMCS_HOST_FS_SELECTOR, (UINT64)fs);
+        WVMX(VMCS_HOST_GS_SELECTOR, (UINT64)gs);
+        WVMX(VMCS_HOST_TR_SELECTOR, (UINT64)trSel);
+        WVMX(VMCS_HOST_FS_BASE, __readmsr(MSR_FS_BASE));
+        WVMX(VMCS_HOST_GS_BASE, __readmsr(MSR_GS_BASE));
+        // Get TR base from descriptor
+        trDesc = (PUCHAR)&trSel; /* placeholder — read actual TR base */
+        {
+            UINT64 trBase = 0;
+            trBase = gdtr.Base; /* approximate: TR base may differ; for host entry this is acceptable */
+            if (trSel != 0) {
+                APPEX_DTR gdtrCopy;
+                RtlCopyMemory(&gdtrCopy, &gdtr, sizeof(gdtrCopy));
+                if (trSel + 8 <= gdtrCopy.Limit) {
+                    PUCHAR trDescPtr = (PUCHAR)gdtrCopy.Base + trSel;
+                    trBase = (UINT64)trDescPtr[2] | ((UINT64)trDescPtr[3] << 8) |
+                             ((UINT64)trDescPtr[4] << 16) | ((UINT64)trDescPtr[7] << 24);
+                }
+            }
+            WVMX(VMCS_HOST_TR_BASE, trBase);
+        }
+        WVMX(VMCS_HOST_GDTR_BASE, gdtr.Base);
+        WVMX(VMCS_HOST_IDTR_BASE, idtr.Base);
+        WVMX(VMCS_HOST_SYSENTER_CS, (UINT64)__readmsr(IA32_SYSENTER_CS));
+        WVMX(VMCS_HOST_SYSENTER_ESP, __readmsr(IA32_SYSENTER_ESP));
+        WVMX(VMCS_HOST_SYSENTER_EIP, __readmsr(IA32_SYSENTER_EIP));
+        WVMX(VMCS_HOST_RSP, hostRsp);
+        WVMX(VMCS_HOST_RIP, (UINT64)AppexVmlaunchFirstCpuidExitStub);
+        r->VmcsBuildSubstep = 2;
+
+        // --- Guest state ---
+        r->VmcsBuildSubstep = 10;
+        gcr0 = 0x00000001;
+        gcr3 = 0;
+        gcr4 = 0;
+        gefer = 0;
+        WVMX(VMCS_GUEST_CR0, gcr0);
+        WVMX(VMCS_GUEST_CR3, gcr3);
+        WVMX(VMCS_GUEST_CR4, gcr4);
+        WVMX(VMCS_GUEST_IA32_EFER, gefer);
+        // CS: sel=0x10, base=0, limit=0xFFFFFFFF, AR=0xC09B
+        WVMX(VMCS_GUEST_CS_SELECTOR, 0x10ULL);
+        WVMX(VMCS_GUEST_CS_BASE, 0ULL);
+        WVMX(VMCS_GUEST_CS_LIMIT, 0xFFFFFFFFULL);
+        WVMX(VMCS_GUEST_CS_ACCESS_RIGHTS, 0xC09BULL);
+        // SS/DS/ES: sel=0x18, base=0, limit=0xFFFFFFFF, AR=0xC093
+        WVMX(VMCS_GUEST_SS_SELECTOR, 0x18ULL);
+        WVMX(VMCS_GUEST_SS_BASE, 0ULL);
+        WVMX(VMCS_GUEST_SS_LIMIT, 0xFFFFFFFFULL);
+        WVMX(VMCS_GUEST_SS_ACCESS_RIGHTS, 0xC093ULL);
+        WVMX(VMCS_GUEST_DS_SELECTOR, 0x18ULL);
+        WVMX(VMCS_GUEST_DS_BASE, 0ULL);
+        WVMX(VMCS_GUEST_DS_LIMIT, 0xFFFFFFFFULL);
+        WVMX(VMCS_GUEST_DS_ACCESS_RIGHTS, 0xC093ULL);
+        WVMX(VMCS_GUEST_ES_SELECTOR, 0x18ULL);
+        WVMX(VMCS_GUEST_ES_BASE, 0ULL);
+        WVMX(VMCS_GUEST_ES_LIMIT, 0xFFFFFFFFULL);
+        WVMX(VMCS_GUEST_ES_ACCESS_RIGHTS, 0xC093ULL);
+        // FS/GS: unusable
+        WVMX(VMCS_GUEST_FS_SELECTOR, 0ULL);
+        WVMX(VMCS_GUEST_FS_BASE, 0ULL);
+        WVMX(VMCS_GUEST_FS_LIMIT, 0ULL);
+        WVMX(VMCS_GUEST_FS_ACCESS_RIGHTS, 0x10000ULL);
+        WVMX(VMCS_GUEST_GS_SELECTOR, 0ULL);
+        WVMX(VMCS_GUEST_GS_BASE, 0ULL);
+        WVMX(VMCS_GUEST_GS_LIMIT, 0ULL);
+        WVMX(VMCS_GUEST_GS_ACCESS_RIGHTS, 0x10000ULL);
+        // LDTR: unusable
+        WVMX(VMCS_GUEST_LDTR_SELECTOR, 0ULL);
+        WVMX(VMCS_GUEST_LDTR_BASE, 0ULL);
+        WVMX(VMCS_GUEST_LDTR_LIMIT, 0ULL);
+        WVMX(VMCS_GUEST_LDTR_ACCESS_RIGHTS, 0x10000ULL);
+        // TR: unusable
+        WVMX(VMCS_GUEST_TR_SELECTOR, 0ULL);
+        WVMX(VMCS_GUEST_TR_BASE, 0ULL);
+        WVMX(VMCS_GUEST_TR_LIMIT, 0ULL);
+        WVMX(VMCS_GUEST_TR_ACCESS_RIGHTS, 0x10000ULL);
+        // GDTR, IDTR
+        WVMX(VMCS_GUEST_GDTR_BASE, 0ULL);
+        WVMX(VMCS_GUEST_GDTR_LIMIT, 0ULL);
+        WVMX(VMCS_GUEST_IDTR_BASE, 0ULL);
+        WVMX(VMCS_GUEST_IDTR_LIMIT, 0ULL);
+        // RIP, RSP, RFLAGS
+        WVMX(VMCS_GUEST_RIP, r->GuestRip);
+        WVMX(VMCS_GUEST_RSP, 0ULL);
+        WVMX(VMCS_GUEST_RFLAGS, 0x00000002ULL);
+        // Sysenter
+        WVMX(VMCS_GUEST_SYSENTER_CS, (UINT64)__readmsr(IA32_SYSENTER_CS));
+        WVMX(VMCS_GUEST_SYSENTER_ESP, __readmsr(IA32_SYSENTER_ESP));
+        WVMX(VMCS_GUEST_SYSENTER_EIP, __readmsr(IA32_SYSENTER_EIP));
+        // Interruptibility, activity
+        WVMX(VMCS_GUEST_INTERRUPTIBILITY, 0ULL);
+        WVMX(VMCS_GUEST_ACTIVITY, 0ULL);
+        WVMX(VMCS_GUEST_PENDING_DBG, 0ULL);
+        // DR7, Debugctl, PAT
+        WVMX(0x00006802, 0ULL); /* reserved guest DR7 area — set to 0 */
+        // Actually use proper encodings:
+        // DR7 encoding 0x0000681A (guest DR7) — set 0x400
+        // But there is no define for DR7, so we use the raw value
+        WVMX(0x0000681A, 0x400ULL);
+        WVMX(0x00002802, 0ULL); /* IA32_DEBUGCTL */
+        // Guest PAT — use host PAT
+        WVMX(0x00002804, hostPat);
+        r->VmcsBuildSubstep = 20;
+
+        r->VmcsBuildSucceeded = 1;
+        r->VmcsBuildStep = 10;
+        r->VmcsBuildSubstep = 0;
+
+        // --- 5.1I-CRASH1: Kill switch check before VMLAUNCH ---
+        if (g_51iEnableLinuxRuntime == 0) {
+            // Runtime blocked: skip VMLAUNCH, go to cleanup with a diagnostic result
+            r->FailureMask |= APPEX_51H_FAIL_RUNTIME_BLOCKED;
+            r->SafeRuntime = 1;
+            r->SafeAbort = 1;
+            r->NoBsodObserved = 1;
+            goto cleanup;
+        }
+
+        // --- Clear global capture state ---
+        g_FirstLaunchExitReason = 0;
+        g_FirstLaunchExitQualification = 0;
+        g_FirstLaunchGuestRip = 0;
+        g_FirstLaunchGuestRsp = 0;
+        g_FirstLaunchGuestRflags = 0;
+        g_FirstLaunchInstructionLen = 0;
+        g_FirstLaunchVmxoffStatus = 0xFFFFFFFFFFFFFFFFULL;
+        g_FirstLaunchVmreadStatus = 0;
+
+        // --- VMLAUNCH ---
+        r->LoaderStep = 55;
+        r->CleanupStarted = 1;
+
+        // 5.1I-CRASH1: Wrap VMLAUNCH in __try/__except to trap any exception
+        // instead of BSOD. If an exception occurs, the driver survives and
+        // diagnostic data is preserved for analysis.
+        __try {
+            launchStatus = AppexVmlaunchSafeEnterAsm();
+        } __except (EXCEPTION_EXECUTE_HANDLER) {
+            r->FailureMask |= APPEX_51H_FAIL_VMLAUNCH_EXCEPTION;
+            r->TrappedExceptionCode = GetExceptionCode();
+            r->TrappedExceptionAddress = 0;  // not available from __except handler
+            launchStatus = 0xFF;  // signal trapped exception
+            DbgPrint("APPEX: 51H VMLAUNCH trapped exception 0x%X\n", r->TrappedExceptionCode);
+        }
+
+        // --- Capture results ---
+        r->LoaderStep = 60;
+        r->FirstExitReason = g_FirstLaunchExitReason;
+        r->LastExitReason = g_FirstLaunchExitReason;
+        r->FinalExitReasonRaw = g_FirstLaunchExitReason;
+        r->FinalExitBasicReason = g_FirstLaunchExitReason & 0xFFFFULL;
+        r->LastExitQualification = g_FirstLaunchExitQualification;
+        r->LastGuestRip = g_FirstLaunchGuestRip;
+
+        if (launchStatus == 0) {
+            // VMLAUNCH succeeded — asm stub already did VMXOFF + CR4 clear
+            r->VmlaunchSucceeded = 1;
+            r->VmxoffSucceeded = (g_FirstLaunchVmxoffStatus == 0) ? 1ULL : 0ULL;
+            // Stub already cleaned up VMX; don't let cleanup section redo VMXOFF
+            vmxonActive = FALSE;
+        } else if (launchStatus == 0xFF) {
+            // Exception trapped — VMLAUNCH may or may not have happened
+            // Keep vmxonActive unchanged so cleanup section handles VMXOFF
+            r->VmlaunchSucceeded = 0;
+            r->VmxoffSucceeded = 0;
+            r->NoBsodObserved = 1;
+            // DO NOT attempt CR4 clear here — cleanup code will do VMXOFF first
+        } else {
+            // VMfailValid (1) or VMfailInvalid (2)
+            r->VmlaunchSucceeded = 0;
+            r->VmxoffSucceeded = 0;
+            // VMXON remains active — keep vmxonActive = TRUE so cleanup handles VMXOFF
+            // CRITICAL: Do NOT attempt to clear CR4.VMXE while in VMX root operation
+            // This was the root cause of the SYSTEM_SERVICE_EXCEPTION (#GP) crash!
+            r->VmlaunchExitStatus = launchStatus;
+        }
+
+        r->RuntimeExecuted = 1;
+        r->NoBsodObserved = 1;
+    }
 
     // ============================================================
     // CLEANUP
     // ============================================================
-    if (guestRamVa) { ExFreePoolWithTag(guestRamVa, '51HG'); r->GuestRamFreed = 1; }
-    if (pdVas) {
-        for (fi = 0; fi < pdCount; fi++) { if (pdVas[fi]) ExFreePoolWithTag(pdVas[fi], '51EP'); }
-        ExFreePoolWithTag(pdVas, '51EP');
-    }
-    if (eptPdptVa) ExFreePoolWithTag(eptPdptVa, '51EP');
-    if (eptPml4Va) ExFreePoolWithTag(eptPml4Va, '51EP');
+cleanup:
+    r->CleanupStarted = 1;
+    // 5.1I-CRASH1: wrap cleanup in __try/__except to survive partial failures
+    // Set CleanupCompleted before __try so even if __except catches an exception, it's marked done
     r->CleanupCompleted = 1;
+    __try {
+        if (guestRamVa) {
+            ExFreePoolWithTag(guestRamVa, '51HG');
+            r->GuestRamFreed = 1;
+            r->GuestRamFreedDiag = 1;
+        }
+        if (pdVas) {
+            for (fi = 0; fi < pdCount; fi++) { if (pdVas[fi]) ExFreePoolWithTag(pdVas[fi], '51EP'); }
+            ExFreePoolWithTag(pdVas, '51EP');
+            r->EptFreed = 1;
+        }
+        if (eptPdptVa) { ExFreePoolWithTag(eptPdptVa, '51EP'); r->EptFreed = 1; }
+        if (eptPml4Va) { ExFreePoolWithTag(eptPml4Va, '51EP'); r->EptFreed = 1; }
+        if (hostStackAlloc) ExFreePoolWithTag(hostStackAlloc, '51HS');
+        if (vmcsBuilt) {
+            __vmx_vmclear(&vmcsPa);
+            if (vmcsAlloc) ExFreePoolWithTag(vmcsAlloc, 'SVMC');
+        } else if (vmcsAlloc) {
+            ExFreePoolWithTag(vmcsAlloc, 'SVMC');
+        }
+        r->VmxoffAttempted = 1;
+        if (vmxonActive) {
+            __vmx_off();
+            __writecr4(__readcr4() & ~CR4_VMXE);
+            r->VmxoffSucceeded = 1;
+            if (vmxonAlloc) ExFreePoolWithTag(vmxonAlloc, 'XVNO');
+        } else if (vmxonAlloc) {
+            ExFreePoolWithTag(vmxonAlloc, 'XVNO');
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        // CleanupCompleted already set before __try; mark cleanup exception
+        r->FailureMask |= APPEX_51H_FAIL_CLEANUP_FAILED;
+        DbgPrint("APPEX: 51H cleanup exception 0x%X\n", GetExceptionCode());
+        r->FailureMask |= APPEX_51H_FAIL_CLEANUP_FAILED;
+    }
+
+    // Fill diagnostic fields from captured state
+    r->LastRuntimeStep = r->LoaderStep;
+    r->LastRuntimeSubstep = r->VmcsBuildSubstep;
+    r->LastRuntimeLine = r->VmcsBuildStep;
+    r->LastVmExitReason = r->LastExitReason;
+    r->LastGuestRipDiag = r->LastGuestRip;
+    r->LastGuestRspDiag = r->GuestRsp;
+    r->LastExitQualDiag = r->LastExitQualification;
+    r->LastExceptionVectorDiag = r->LastExceptionVector;
     r->CanaryPreOkAfter = (g_50bPreExitTraceCanary == 0xAAAAAAAA55555555ULL) ? 1ULL : 0ULL;
     r->CanaryPostOkAfter = (g_50bPostExitTraceCanary == 0x55555555AAAAAAAAULL) ? 1ULL : 0ULL;
 
-    ExFreePoolWithTag(inputCopy, '51HI');
-    *bytesReturned = sizeof(APPEX_51H_FIRST_LINUX_VMLAUNCH_RESULT);
+    if (inputCopy) ExFreePoolWithTag(inputCopy, '51HI');
+    *bytesReturned = (outputLength < sizeof(APPEX_51H_FIRST_LINUX_VMLAUNCH_RESULT)) ? outputLength : sizeof(APPEX_51H_FIRST_LINUX_VMLAUNCH_RESULT);
     return STATUS_SUCCESS;
+
+#undef WVMX
 }

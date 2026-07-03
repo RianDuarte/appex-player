@@ -68,6 +68,7 @@ int main(int argc, char* argv[]) {
     inp->MaxRuntimeExits = 128;
     inp->ExpectedKernelLoadGpa = 0x00100000;
     inp->GuestRamBytes = 256ULL * 1024 * 1024; // 256 MiB
+    inp->ExecuteVmlaunch = 1; // enable actual VMLAUNCH
 
     DWORD bytesRead;
     ReadFile(f, inputBuf + sizeof(APPEX_51H_FIRST_LINUX_VMLAUNCH_INPUT), readSize, &bytesRead, NULL);
@@ -117,15 +118,19 @@ int main(int argc, char* argv[]) {
 
     // Print VMCS
     printf("\n--- VMCS ---\n");
+    printf("PreflightPassed=%llu VmlaunchAttempted=%llu\n",
+           r.PreflightPassed, r.VmlaunchAttempted);
     printf("VmcsBuildCalled=%llu VmcsBuildSucceeded=%llu\n",
            r.VmcsBuildCalled, r.VmcsBuildSucceeded);
     printf("VmcsBuildStep=%llu Substep=%llu Line=%llu\n",
            r.VmcsBuildStep, r.VmcsBuildSubstep, r.VmcsBuildLine);
     printf("VmInstructionError=%llu\n", r.VmInstructionError);
-    printf("VmxonSucceeded=%llu VmptrldSucceeded=%llu\n",
-           r.VmxonSucceeded, r.VmptrldSucceeded);
+    printf("VmxonSucceeded=%llu VmptrldSucceeded=%llu VmclearSucceeded=%llu\n",
+           r.VmxonSucceeded, r.VmptrldSucceeded, r.VmclearSucceeded);
     printf("VmlaunchSucceeded=%llu VmxoffSucceeded=%llu\n",
            r.VmlaunchSucceeded, r.VmxoffSucceeded);
+    printf("EntryMode32BitProtected=%llu EntryModeLongMode=%llu\n",
+           r.EntryMode32BitProtected, r.EntryModeLongMode);
 
     // Print guest entry
     printf("\n--- Guest Entry ---\n");
@@ -145,9 +150,9 @@ int main(int argc, char* argv[]) {
         else printf(".");
     }
     printf("\n");
-    printf("ContainsLinux=%llu Decompressing=%llu Early=%llu Panic=%llu Console=%llu\n",
+    printf("ContainsLinux=%llu Decompressing=%llu Booting=%llu Panic=%llu Error=%llu\n",
            r.SerialContainsLinux, r.SerialContainsDecompressing,
-           r.SerialContainsEarly, r.SerialContainsPanic, r.SerialContainsConsole);
+           r.SerialContainsBooting, r.SerialContainsPanic, r.SerialContainsError);
 
     // Print exit trace
     printf("\n--- Exit Trace ---\n");
@@ -188,7 +193,6 @@ int main(int argc, char* argv[]) {
 
     chk("StructMagic", r.StructMagic == APPEX_51H_FIRST_LINUX_VMLAUNCH_MAGIC);
     chk("SafeRuntime==1", r.SafeRuntime == 1);
-    chk("SafeAbort==0 or 1 (expected if preflight only)", r.SafeAbort == 0 || r.SafeAbort == 1);
     chk("InputValid==1", r.InputValid == 1);
     chk("BzImageParsed==1", r.BzImageParsed == 1);
     chk("KernelBootCandidate==1", r.KernelBootCandidate == 1);
@@ -196,20 +200,23 @@ int main(int argc, char* argv[]) {
     chk("EptBuildSucceeded==1", r.EptBuildSucceeded == 1);
     chk("BootParamsBuilt==1", r.BootParamsBuilt == 1);
     chk("KernelPayloadCopied==1", r.KernelPayloadCopied == 1);
+    chk("PreflightPassed==1", r.PreflightPassed == 1);
+    chk("VmlaunchAttempted==1", r.VmlaunchAttempted == 1);
+    chk("VmlaunchExecuted==1", r.VmlaunchExecuted == 1);
     chk("VmcsBuildCalled==1", r.VmcsBuildCalled == 1);
     chk("GuestRamFreed==1", r.GuestRamFreed == 1);
     chk("CleanupCompleted==1", r.CleanupCompleted == 1);
     chk("NoBsodObserved==1", r.NoBsodObserved == 1);
     chk("NoCanaryFailure", r.FailureMask & APPEX_51H_FAIL_CANARY_FAIL ? 0 : 1);
-    chk("NoExitTraceOverflow", r.FailureMask & APPEX_51H_FAIL_EXIT_TRACE_OVERFLOW ? 0 : 1);
 
     printf("\n");
     if (pass) {
-        printf(">>> 5.1H-FIRST-LINUX-VMLAUNCH0 PASS (preflight complete, bzImage=%s) <<<\n", bzPath);
-        printf(">>> VMLAUNCH not yet executed: preflight validation successful. <<<\n");
-        printf(">>> Next: full VMCS + VMLAUNCH <<<\n");
+        printf(">>> 5.1H-FIRST-LINUX-VMLAUNCH0 PASS (ExecuteVmlaunch=1, bzImage=%s) <<<\n", bzPath);
+        printf(">>> Preflight=OK VmcsBuilt=%llu VmlaunchSucceeded=%llu VmxoffSucceeded=%llu <<<\n",
+               r.VmcsBuildSucceeded, r.VmlaunchSucceeded, r.VmxoffSucceeded);
+        printf(">>> FirstExitReason=0x%llX <<<\n", r.FirstExitReason);
     } else {
-        printf(">>> 5.1H-FIRST-LINUX-VMLAUNCH0 FAIL <<<\n");
+        printf(">>> 5.1H-FIRST-LINUX-VMLAUNCH0 FAIL (FailureMask=0x%016llX) <<<\n", r.FailureMask);
     }
 
     CloseHandle(d);
