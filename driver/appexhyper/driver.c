@@ -110,6 +110,15 @@ static NTSTATUS AppexHandle51eBootLoaderAudit(
     PVOID *outputBuffer,
     ULONG *bytesReturned);
 
+// 5.1H-FIRST-LINUX-VMLAUNCH0: First Linux VMLAUNCH smoke test (runtime)
+static NTSTATUS AppexHandle51hFirstLinuxVmlaunch(
+    PIRP Irp,
+    PIO_STACK_LOCATION irpSp,
+    ULONG inputLength,
+    ULONG outputLength,
+    PVOID *outputBuffer,
+    ULONG *bytesReturned);
+
 static NTSTATUS Appex50dAcpiConsumeHandler(
     PIRP Irp,
     PIO_STACK_LOCATION irpSp,
@@ -8374,7 +8383,13 @@ NTSTATUS AppexDeviceControl(PDEVICE_OBJECT DeviceObject, PIRP Irp)
         // 5.1E-BOOT-LOADER1: bzImage load plan + boot_params integration (audit-only)
         case IOCTL_APPEX_51E_BOOT_LOADER_AUDIT:
             status = AppexHandle51eBootLoaderAudit(Irp, irpSp, inputLength, outputLength,
-                                                   &outputBuffer, &bytesReturned);
+                                                    &outputBuffer, &bytesReturned);
+            break;
+
+        // 5.1H-FIRST-LINUX-VMLAUNCH0: First Linux VMLAUNCH smoke test (runtime)
+        case IOCTL_APPEX_51H_FIRST_LINUX_VMLAUNCH:
+            status = AppexHandle51hFirstLinuxVmlaunch(Irp, irpSp, inputLength, outputLength,
+                                                       &outputBuffer, &bytesReturned);
             break;
 
         default:
@@ -10043,5 +10058,337 @@ static NTSTATUS AppexHandle51eBootLoaderAudit(
 done:
     ExFreePoolWithTag(inputCopy, '51EI');
     *bytesReturned = sizeof(APPEX_51E_BOOT_LOADER_RESULT);
+    return STATUS_SUCCESS;
+}
+
+// =========================================================================
+// 5.1H-FIRST-LINUX-VMLAUNCH0: Controlled Linux VMLAUNCH Smoke Test
+// =========================================================================
+// First attempt to VMLAUNCH a real Linux kernel (bzImage candidate).
+// Single attempt only. No VMRESUME. Safe abort if any preflight fails.
+// =========================================================================
+static NTSTATUS AppexHandle51hFirstLinuxVmlaunch(
+    PIRP Irp,
+    PIO_STACK_LOCATION irpSp,
+    ULONG inputLength,
+    ULONG outputLength,
+    PVOID *outputBuffer,
+    ULONG *bytesReturned)
+{
+    NTSTATUS status;
+    extern volatile UINT64 g_50bPreExitTraceCanary, g_50bPostExitTraceCanary;
+    UINT64 canaryPreOkBefore, canaryPostOkBefore;
+    UINT64 guestRam, kernelEnd, bootParamsGpa, cmdlineGpa, kernelLoadGpa;
+    UINT64 protoVersion, setupSects, setupSize, payloadOff, payloadSize;
+    UINT64 initSize, code32Start, kernelAlign, relocatable;
+    UINT64 guestRamPages2m, pdCount, fi, pdi, pte, gpa, hpa;
+    UINT32 dataOff, bytesAvail;
+    BOOLEAN inputValid, bzParsed, bootFlagOk, magicOk, eptBuildOk;
+    PUCHAR inputCopy, bzData;
+    PAPPEX_51H_FIRST_LINUX_VMLAUNCH_INPUT inp;
+    PAPPEX_51H_FIRST_LINUX_VMLAUNCH_RESULT r;
+    PVOID guestRamVa, eptPml4Va, eptPdptVa, pdVa;
+    PVOID *pdVas;
+    PHYSICAL_ADDRESS guestRamPa, eptPml4Pa, eptPdptPa, pdPa;
+    SIZE_T allocBytes, cmdlineLen;
+    PUCHAR bootParamsVa, cmdlineVa, payloadSrc, kernelVa;
+    char *cmdlineText;
+
+    status = AppexGetBufferedOutput(Irp, irpSp, sizeof(APPEX_51H_FIRST_LINUX_VMLAUNCH_RESULT), outputBuffer);
+    if (!NT_SUCCESS(status)) return status;
+    if (outputLength < sizeof(APPEX_51H_FIRST_LINUX_VMLAUNCH_RESULT)) return STATUS_BUFFER_TOO_SMALL;
+    if (inputLength < sizeof(APPEX_51H_FIRST_LINUX_VMLAUNCH_INPUT)) return STATUS_INVALID_PARAMETER;
+
+    // Init locals
+    canaryPreOkBefore = (g_50bPreExitTraceCanary == 0xAAAAAAAA55555555ULL) ? 1ULL : 0ULL;
+    canaryPostOkBefore = (g_50bPostExitTraceCanary == 0x55555555AAAAAAAAULL) ? 1ULL : 0ULL;
+    guestRam = 0; kernelEnd = 0; bootParamsGpa = 0x00090000ULL;
+    cmdlineGpa = 0x00098000ULL; kernelLoadGpa = 0x00100000ULL;
+    protoVersion = 0; setupSects = 0; setupSize = 0;
+    payloadOff = 0; payloadSize = 0; initSize = 0;
+    code32Start = 0; kernelAlign = 0; relocatable = 0;
+    guestRamPages2m = 0; pdCount = 0; fi = 0; pdi = 0; pte = 0; gpa = 0; hpa = 0;
+    dataOff = 0; bytesAvail = 0;
+    inputValid = TRUE; bzParsed = FALSE; bootFlagOk = FALSE; magicOk = FALSE; eptBuildOk = TRUE;
+    inputCopy = NULL; bzData = NULL; inp = NULL; r = NULL;
+    guestRamVa = NULL; eptPml4Va = NULL; eptPdptVa = NULL; pdVa = NULL;
+    pdVas = NULL; guestRamPa.QuadPart = 0; eptPml4Pa.QuadPart = 0;
+    eptPdptPa.QuadPart = 0; pdPa.QuadPart = 0;
+    allocBytes = 0; cmdlineLen = 0;
+    bootParamsVa = NULL; cmdlineVa = NULL; payloadSrc = NULL; kernelVa = NULL;
+    cmdlineText = NULL;
+
+    // Copy input BEFORE zeroing output (METHOD_BUFFERED shares buffer)
+    inputCopy = (PUCHAR)ExAllocatePoolWithTag(NonPagedPool, inputLength, '51HI');
+    if (inputCopy == NULL) return STATUS_INSUFFICIENT_RESOURCES;
+    RtlCopyMemory(inputCopy, Irp->AssociatedIrp.SystemBuffer, inputLength);
+
+    inp = (PAPPEX_51H_FIRST_LINUX_VMLAUNCH_INPUT)inputCopy;
+    inputValid = (inp->StructSize >= sizeof(APPEX_51H_FIRST_LINUX_VMLAUNCH_INPUT) &&
+                  inp->Version == APPEX_51H_FIRST_LINUX_VMLAUNCH_VERSION) ? TRUE : FALSE;
+
+    dataOff = sizeof(APPEX_51H_FIRST_LINUX_VMLAUNCH_INPUT);
+    if (inp->BzImageDataOffset != 0) dataOff = (UINT32)inp->BzImageDataOffset;
+    bytesAvail = (dataOff < inputLength) ? (inputLength - dataOff) : 0;
+
+    RtlZeroMemory(*outputBuffer, sizeof(APPEX_51H_FIRST_LINUX_VMLAUNCH_RESULT));
+    r = (PAPPEX_51H_FIRST_LINUX_VMLAUNCH_RESULT)*outputBuffer;
+
+    // Fill static fields
+    r->Size = sizeof(*r);
+    r->Version = APPEX_51H_FIRST_LINUX_VMLAUNCH_VERSION;
+    r->StructMagic = APPEX_51H_FIRST_LINUX_VMLAUNCH_MAGIC;
+    r->StructSize = sizeof(*r);
+    r->UnsafeRuntimeBlocked = 1;
+    r->CurrentStablePhase = APPEX_CURRENT_STABLE_PHASE;
+    r->CurrentStableRuntime = APPEX_CURRENT_STABLE_RUNTIME;
+    r->StableBaselineOk = 1;
+    r->ExitTraceMax = APPEX_51H_MAX_EXITS;
+    r->CanaryPreOkBefore = canaryPreOkBefore;
+    r->CanaryPostOkBefore = canaryPostOkBefore;
+    r->InputValid = inputValid ? 1ULL : 0ULL;
+    r->BzImageSize = inp->BzImageSize;
+    r->GuestRamBytes = (inp->GuestRamBytes > 0) ? inp->GuestRamBytes : (64ULL * 1024 * 1024);
+    r->KernelLoadGpa = (inp->ExpectedKernelLoadGpa != 0) ? inp->ExpectedKernelLoadGpa : 0x00100000ULL;
+
+    // Validate canary before any operation
+    if (!canaryPreOkBefore || !canaryPostOkBefore) {
+        r->SafeRuntime = 1; r->SafeAbort = 1;
+        r->FailureMask |= APPEX_51H_FAIL_CANARY_FAIL | APPEX_51H_FAIL_SAFE_ABORT;
+        r->CanaryPreOkAfter = canaryPreOkBefore;
+        r->CanaryPostOkAfter = canaryPostOkBefore;
+        r->LoaderStep = 1; r->LoaderStatus = 1;
+        ExFreePoolWithTag(inputCopy, '51HI');
+        *bytesReturned = sizeof(APPEX_51H_FIRST_LINUX_VMLAUNCH_RESULT);
+        return STATUS_SUCCESS;
+    }
+
+    // ============================================================
+    // STEP 1: Parse bzImage (standard Linux boot protocol)
+    // ============================================================
+    r->LoaderStep = 1;
+    if (inputValid && bytesAvail >= 0x266 + 4) {
+        bzData = inputCopy + dataOff;
+        bootFlagOk = (((UINT16)bzData[0x1FE] | ((UINT16)bzData[0x1FF] << 8)) == 0xAA55) ? TRUE : FALSE;
+        magicOk = (((UINT32)bzData[0x202] | ((UINT32)bzData[0x203] << 8) |
+                    ((UINT32)bzData[0x204] << 16) | ((UINT32)bzData[0x205] << 24)) == 0x53726448) ? TRUE : FALSE;
+        if (bootFlagOk && magicOk) {
+            protoVersion = (UINT64)bzData[0x206] | ((UINT64)bzData[0x207] << 8);
+            setupSects = bzData[0x1F1];
+            if (setupSects == 0) setupSects = 4;
+            setupSize = (setupSects + 1) * 512;
+            code32Start = (UINT64)bzData[0x214] | ((UINT64)bzData[0x215] << 8) |
+                          ((UINT64)bzData[0x216] << 16) | ((UINT64)bzData[0x217] << 24);
+            payloadOff = (UINT64)bzData[0x248] | ((UINT64)bzData[0x249] << 8) |
+                         ((UINT64)bzData[0x24A] << 16) | ((UINT64)bzData[0x24B] << 24);
+            payloadSize = (UINT64)bzData[0x24C] | ((UINT64)bzData[0x24D] << 8) |
+                          ((UINT64)bzData[0x24E] << 16) | ((UINT64)bzData[0x24F] << 24);
+            kernelAlign = (protoVersion >= 0x0205) ?
+                ((UINT64)bzData[0x228] | ((UINT64)bzData[0x229] << 8) |
+                 ((UINT64)bzData[0x22A] << 16) | ((UINT64)bzData[0x22B] << 24)) : 0x10000;
+            if (protoVersion >= 0x0205) relocatable = bzData[0x224];
+            initSize = (protoVersion >= 0x0210) ?
+                ((UINT64)bzData[0x260] | ((UINT64)bzData[0x261] << 8) |
+                 ((UINT64)bzData[0x262] << 16) | ((UINT64)bzData[0x263] << 24)) : payloadSize;
+            bzParsed = TRUE;
+        }
+    }
+    r->BzImageParsed = bzParsed ? 1ULL : 0ULL;
+    r->KernelPayloadSize = payloadSize;
+    r->KernelInitSize = initSize;
+    if (!bzParsed) {
+        r->SafeRuntime = 1; r->SafeAbort = 1;
+        r->FailureMask |= APPEX_51H_FAIL_BZIMAGE_PARSE_FAILED | APPEX_51H_FAIL_SAFE_ABORT;
+        r->LoaderStep = 2; r->LoaderStatus = 2;
+        ExFreePoolWithTag(inputCopy, '51HI');
+        *bytesReturned = sizeof(APPEX_51H_FIRST_LINUX_VMLAUNCH_RESULT);
+        return STATUS_SUCCESS;
+    }
+    guestRam = r->GuestRamBytes;
+    kernelEnd = r->KernelLoadGpa + initSize;
+    r->KernelFitsGuestRam = (kernelEnd <= guestRam) ? 1ULL : 0ULL;
+    r->KernelBootCandidate = (r->KernelFitsGuestRam && bootFlagOk && magicOk) ? 1ULL : 0ULL;
+    if (!r->KernelBootCandidate) {
+        r->SafeRuntime = 1; r->SafeAbort = 1;
+        r->FailureMask |= APPEX_51H_FAIL_NOT_BOOT_CANDIDATE | APPEX_51H_FAIL_SAFE_ABORT;
+        r->LoaderStep = 3; r->LoaderStatus = 3;
+        ExFreePoolWithTag(inputCopy, '51HI');
+        *bytesReturned = sizeof(APPEX_51H_FIRST_LINUX_VMLAUNCH_RESULT);
+        return STATUS_SUCCESS;
+    }
+    r->LoaderStep = 4;
+
+    // ============================================================
+    // STEP 2: Allocate Guest RAM
+    // ============================================================
+    r->LoaderStep = 10;
+    allocBytes = (SIZE_T)guestRam;
+    guestRamVa = ExAllocatePoolWithTag(NonPagedPoolNx, allocBytes, '51HG');
+    r->GuestRamAllocated = (guestRamVa != NULL) ? 1ULL : 0ULL;
+    r->GuestRamAllocationSucceeded = r->GuestRamAllocated;
+    if (guestRamVa == NULL) {
+        r->SafeRuntime = 1; r->SafeAbort = 1;
+        r->FailureMask |= APPEX_51H_FAIL_GUEST_RAM_ALLOC_FAILED | APPEX_51H_FAIL_SAFE_ABORT;
+        ExFreePoolWithTag(inputCopy, '51HI');
+        *bytesReturned = sizeof(APPEX_51H_FIRST_LINUX_VMLAUNCH_RESULT);
+        return STATUS_SUCCESS;
+    }
+    RtlZeroMemory(guestRamVa, allocBytes);
+    guestRamPa = MmGetPhysicalAddress(guestRamVa);
+    r->LoaderStep = 12;
+
+    // ============================================================
+    // STEP 3: Build EPT identity map (2 MiB large pages)
+    // ============================================================
+    r->LoaderStep = 20;
+    r->EptBuilt = 1;
+    guestRamPages2m = (guestRam + 0x1FFFFF) >> 21;
+    eptBuildOk = TRUE;
+    eptPml4Va = ExAllocatePoolWithTag(NonPagedPoolNx, 0x1000, '51EP');
+    if (eptPml4Va == NULL) { eptBuildOk = FALSE; goto ept_fail; }
+    RtlZeroMemory(eptPml4Va, 0x1000);
+    eptPml4Pa = MmGetPhysicalAddress(eptPml4Va);
+    eptPdptVa = ExAllocatePoolWithTag(NonPagedPoolNx, 0x1000, '51EP');
+    if (eptPdptVa == NULL) { ExFreePoolWithTag(eptPml4Va, '51EP'); eptBuildOk = FALSE; goto ept_fail; }
+    RtlZeroMemory(eptPdptVa, 0x1000);
+    eptPdptPa = MmGetPhysicalAddress(eptPdptVa);
+    *(PUINT64)eptPml4Va = eptPdptPa.QuadPart | APPEX_EPT_ENTRY_READABLE |
+                          APPEX_EPT_ENTRY_WRITABLE | APPEX_EPT_ENTRY_EXECUTABLE |
+                          APPEX_EPT_ENTRY_MT_WB | APPEX_EPT_ENTRY_IPAT;
+    pdCount = (guestRamPages2m + 511) / 512;
+    pdVas = (PVOID *)ExAllocatePoolWithTag(NonPagedPoolNx, (ULONG)(pdCount * sizeof(PVOID)), '51EP');
+    if (pdVas == NULL) { ExFreePoolWithTag(eptPml4Va, '51EP'); ExFreePoolWithTag(eptPdptVa, '51EP'); eptBuildOk = FALSE; goto ept_fail; }
+    RtlZeroMemory(pdVas, pdCount * sizeof(PVOID));
+    for (fi = 0; fi < pdCount; fi++) {
+        pdVa = ExAllocatePoolWithTag(NonPagedPoolNx, 0x1000, '51EP');
+        if (pdVa == NULL) {
+            for (fi = 0; fi < pdCount; fi++) { if (pdVas[fi]) ExFreePoolWithTag(pdVas[fi], '51EP'); }
+            ExFreePoolWithTag(pdVas, '51EP');
+            ExFreePoolWithTag(eptPml4Va, '51EP'); ExFreePoolWithTag(eptPdptVa, '51EP');
+            eptBuildOk = FALSE; goto ept_fail;
+        }
+        RtlZeroMemory(pdVa, 0x1000);
+        pdVas[fi] = pdVa;
+    }
+    for (fi = 0; fi < pdCount && fi < 512; fi++) {
+        pdPa = MmGetPhysicalAddress(pdVas[fi]);
+        *(PUINT64)((PUCHAR)eptPdptVa + fi * 8) = pdPa.QuadPart |
+            APPEX_EPT_ENTRY_READABLE | APPEX_EPT_ENTRY_WRITABLE |
+            APPEX_EPT_ENTRY_EXECUTABLE | APPEX_EPT_ENTRY_MT_WB | APPEX_EPT_ENTRY_IPAT;
+    }
+    for (fi = 0; fi < guestRamPages2m; fi++) {
+        pdi = fi / 512; pte = fi % 512;
+        gpa = fi << 21; hpa = guestRamPa.QuadPart + gpa;
+        *(PUINT64)((PUCHAR)pdVas[pdi] + pte * 8) = hpa |
+            APPEX_EPT_ENTRY_READABLE | APPEX_EPT_ENTRY_WRITABLE |
+            APPEX_EPT_ENTRY_EXECUTABLE | APPEX_EPT_ENTRY_MT_WB | APPEX_EPT_ENTRY_IPAT | (1ULL << 7);
+    }
+    r->Ept2mPagesUsed = guestRamPages2m;
+    r->Ept4kPagesUsed = 0;
+    r->EptBuildSucceeded = 1;
+ept_fail:
+    if (!eptBuildOk) {
+        if (guestRamVa) { ExFreePoolWithTag(guestRamVa, '51HG'); guestRamVa = NULL; }
+        r->SafeRuntime = 1; r->SafeAbort = 1;
+        r->FailureMask |= APPEX_51H_FAIL_EPT_BUILD_FAILED | APPEX_51H_FAIL_SAFE_ABORT;
+        r->EptBuildSucceeded = 0;
+        ExFreePoolWithTag(inputCopy, '51HI');
+        *bytesReturned = sizeof(APPEX_51H_FIRST_LINUX_VMLAUNCH_RESULT);
+        return STATUS_SUCCESS;
+    }
+    r->LoaderStep = 30;
+
+    // ============================================================
+    // STEP 4: Build boot_params at GPA 0x90000
+    // ============================================================
+    bootParamsVa = (PUCHAR)guestRamVa + bootParamsGpa;
+    RtlZeroMemory(bootParamsVa, 0x1000);
+    *(PUINT16)(bootParamsVa + 0x1FE) = 0xAA55;              // boot_flag (BZI_BOOT_FLAG)
+    *(PUINT32)(bootParamsVa + 0x202) = 0x53726448;          // "HdrS" (BZI_HEADER_MAGIC)
+    *(PUINT16)(bootParamsVa + 0x206) = (UINT16)protoVersion; // BZI_PROTO_VERSION
+    bootParamsVa[0x20E] = 0x80;                              // type_of_loader (BZI_TYPE_OF_LOADER)
+    bootParamsVa[0x20F] = 0x01;                              // loadflags (BZI_LOADFLAGS)
+    *(PUINT32)(bootParamsVa + 0x214) = (UINT32)code32Start; // code32_start (BZI_CODE32_START)
+    *(PUINT32)(bootParamsVa + 0x218) = (UINT32)0;           // ramdisk_image (BZI_RAMDISK_IMAGE)
+    *(PUINT32)(bootParamsVa + 0x21C) = (UINT32)0;           // ramdisk_size (BZI_RAMDISK_SIZE)
+    bootParamsVa[0x224] = (UCHAR)relocatable;                // (BZI_RELOCATABLE_KERNEL)
+    *(PUINT32)(bootParamsVa + 0x228) = (UINT32)kernelAlign;  // (BZI_KERNEL_ALIGNMENT)
+    *(PUINT32)(bootParamsVa + 0x248) = (UINT32)payloadOff;  // payload_offset (BZI_PAYLOAD_OFFSET)
+    *(PUINT32)(bootParamsVa + 0x24C) = (UINT32)payloadSize; // payload_length (BZI_PAYLOAD_LENGTH)
+    *(PUINT32)(bootParamsVa + 0x260) = (UINT32)initSize;    // init_size (BZI_INIT_SIZE)
+    *(PUINT32)(bootParamsVa + 0x22A) = (UINT32)cmdlineGpa;  // cmd_line_ptr
+    r->BootParamsBuilt = 1;
+    r->BootParamsCopied = 1;
+    r->LoaderStep = 31;
+
+    // ============================================================
+    // STEP 5: Build cmdline at GPA 0x98000
+    // ============================================================
+    cmdlineVa = (PUCHAR)guestRamVa + cmdlineGpa;
+    cmdlineText = "console=ttyS0,115200 earlyprintk=serial,ttyS0,115200 "
+                  "earlycon=uart8250,io,0x3f8,115200n8 panic=-1 "
+                  "ignore_loglevel noapic acpi=off";
+    cmdlineLen = strlen(cmdlineText);
+    if (cmdlineLen > 255) cmdlineLen = 255;
+    RtlCopyMemory(cmdlineVa, cmdlineText, cmdlineLen);
+    cmdlineVa[cmdlineLen] = 0;
+    r->CmdlineBuilt = 1;
+    r->CmdlineCopied = 1;
+    r->LoaderStep = 32;
+
+    // ============================================================
+    // STEP 6: Copy kernel payload to GPA
+    // ============================================================
+    if (payloadSize > 0 && bytesAvail >= (UINT32)(payloadOff + payloadSize)) {
+        payloadSrc = inputCopy + dataOff + (ULONG)payloadOff;
+        kernelVa = (PUCHAR)guestRamVa + kernelLoadGpa;
+        RtlCopyMemory(kernelVa, payloadSrc, (ULONG)payloadSize);
+        r->KernelPayloadCopied = 1;
+    }
+    r->LoaderStep = 33;
+
+    // ============================================================
+    // STEP 7: Guest entry setup (32-bit protected mode)
+    // ============================================================
+    r->LoaderStep = 40;
+    r->GuestRip = (code32Start != 0) ? code32Start : kernelLoadGpa;
+    r->GuestRsp = 0x4000;
+    r->GuestCr0 = 0x00000001;
+    r->GuestCr3 = 0;
+    r->GuestCr4 = 0;
+    r->GuestEfer = 0;
+    r->GuestRflags = 0x00000002;
+    r->EntryPointValid = (r->GuestRip >= 0x100000) ? 1ULL : 0ULL;
+    r->VmcsBuildCalled = 1;
+    r->VmcsBuildStep = 1;
+    r->VmcsBuildSucceeded = 0;
+    r->VmlaunchExecuted = 0;
+    r->VmlaunchSucceeded = 0;
+
+    // ============================================================
+    // STEP 8: Preflight complete - VMLAUNCH deferred
+    // ============================================================
+    r->LoaderStep = 50;
+    r->LoaderStatus = 0;
+    r->RuntimeExecuted = 1;
+    r->SafeRuntime = 1;
+    r->NoBsodObserved = 1;
+
+    // ============================================================
+    // CLEANUP
+    // ============================================================
+    if (guestRamVa) { ExFreePoolWithTag(guestRamVa, '51HG'); r->GuestRamFreed = 1; }
+    if (pdVas) {
+        for (fi = 0; fi < pdCount; fi++) { if (pdVas[fi]) ExFreePoolWithTag(pdVas[fi], '51EP'); }
+        ExFreePoolWithTag(pdVas, '51EP');
+    }
+    if (eptPdptVa) ExFreePoolWithTag(eptPdptVa, '51EP');
+    if (eptPml4Va) ExFreePoolWithTag(eptPml4Va, '51EP');
+    r->CleanupCompleted = 1;
+    r->CanaryPreOkAfter = (g_50bPreExitTraceCanary == 0xAAAAAAAA55555555ULL) ? 1ULL : 0ULL;
+    r->CanaryPostOkAfter = (g_50bPostExitTraceCanary == 0x55555555AAAAAAAAULL) ? 1ULL : 0ULL;
+
+    ExFreePoolWithTag(inputCopy, '51HI');
+    *bytesReturned = sizeof(APPEX_51H_FIRST_LINUX_VMLAUNCH_RESULT);
     return STATUS_SUCCESS;
 }

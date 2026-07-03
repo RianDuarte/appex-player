@@ -278,6 +278,8 @@ extern "C" {
 #define IOCTL_APPEX_51D_BZIMAGE_PARSER_AUDIT                     CTL_CODE(FILE_DEVICE_UNKNOWN, 0x8B8, METHOD_BUFFERED, FILE_ANY_ACCESS)
 // Fase 5.1E-BOOT-LOADER1: bzImage load plan + boot_params integration audit (audit-only)
 #define IOCTL_APPEX_51E_BOOT_LOADER_AUDIT                        CTL_CODE(FILE_DEVICE_UNKNOWN, 0x8B9, METHOD_BUFFERED, FILE_ANY_ACCESS)
+// Fase 5.1H-FIRST-LINUX-VMLAUNCH0: First Linux VMLAUNCH smoke test (runtime)
+#define IOCTL_APPEX_51H_FIRST_LINUX_VMLAUNCH                     CTL_CODE(FILE_DEVICE_UNKNOWN, 0x8BA, METHOD_BUFFERED, FILE_ANY_ACCESS)
 #define IOCTL_APPEX_FREE_GUEST_REGIONS    CTL_CODE(FILE_DEVICE_UNKNOWN, 0x826, METHOD_BUFFERED, FILE_ANY_ACCESS)
 #define IOCTL_APPEX_GET_GUEST_REGIONS     CTL_CODE(FILE_DEVICE_UNKNOWN, 0x827, METHOD_BUFFERED, FILE_ANY_ACCESS)
 
@@ -6199,6 +6201,157 @@ extern volatile UINT64 g_50aExitTraceRip[];
 extern volatile UINT64 g_50aExitTracePort[];
 extern volatile UINT64 g_50aExitTraceValue8[];
 extern volatile UINT64 g_50aExitTracePath[];
+
+// =========================================================================
+// Fase 5.1H-FIRST-LINUX-VMLAUNCH0: First Linux VMLAUNCH Smoke Test
+// =========================================================================
+#define APPEX_51H_FIRST_LINUX_VMLAUNCH_MAGIC    0x3148543158584550ULL  // 'PEXX1TH1'
+#define APPEX_51H_FIRST_LINUX_VMLAUNCH_VERSION  1
+
+#define APPEX_51H_MAX_SERIAL_BYTES              256
+#define APPEX_51H_SERIAL_PREVIEW_SIZE           256
+#define APPEX_51H_MAX_EXITS                     256
+#define APPEX_51H_CMDLINE_MAX                   256
+
+// Failure mask flags for 5.1H
+#define APPEX_51H_FAIL_INVALID_INPUT            0x00000001ULL
+#define APPEX_51H_FAIL_BZIMAGE_PARSE_FAILED     0x00000002ULL
+#define APPEX_51H_FAIL_NOT_BOOT_CANDIDATE       0x00000004ULL
+#define APPEX_51H_FAIL_GUEST_RAM_ALLOC_FAILED   0x00000008ULL
+#define APPEX_51H_FAIL_EPT_BUILD_FAILED         0x00000010ULL
+#define APPEX_51H_FAIL_BOOTPARAMS_BUILD_FAILED  0x00000020ULL
+#define APPEX_51H_FAIL_KERNEL_COPY_FAILED       0x00000040ULL
+#define APPEX_51H_FAIL_VMCS_BUILD_FAILED        0x00000080ULL
+#define APPEX_51H_FAIL_VMLAUNCH_FAILED          0x00000100ULL
+#define APPEX_51H_FAIL_VMXOFF_FAILED            0x00000200ULL
+#define APPEX_51H_FAIL_EXIT_TRACE_OVERFLOW      0x00000400ULL
+#define APPEX_51H_FAIL_CANARY_FAIL              0x00000800ULL
+#define APPEX_51H_FAIL_SERIAL_EMPTY             0x00001000ULL
+#define APPEX_51H_FAIL_UNEXPECTED_EXCEPTION     0x00002000ULL
+#define APPEX_51H_FAIL_TRIPLE_FAULT             0x00004000ULL
+#define APPEX_51H_FAIL_SAFE_ABORT               0x00008000ULL
+#define APPEX_51H_FAIL_GUEST_RAM_FREE_FAILED    0x00010000ULL
+#define APPEX_51H_FAIL_EPT_ALLOC_FAILED         0x00020000ULL
+#define APPEX_51H_FAIL_VMCS_ALLOC_FAILED        0x00040000ULL
+#define APPEX_51H_FAIL_CLEANUP_FAILED           0x00080000ULL
+
+// Input struct for 5.1H IOCTL — followed by bzImage bytes
+typedef struct _APPEX_51H_FIRST_LINUX_VMLAUNCH_INPUT {
+    UINT32 StructSize;
+    UINT32 Version;
+    UINT64 Magic;
+    UINT64 BzImageSize;
+    UINT64 BzImageDataOffset;
+    UINT64 BzImageBytesProvided;
+    UINT64 Flags;
+    UINT64 MaxRuntimeExits;
+    UINT64 ExpectedKernelLoadGpa;
+    UINT64 GuestRamBytes;
+    UINT64 Reserved[4];
+} APPEX_51H_FIRST_LINUX_VMLAUNCH_INPUT;
+typedef APPEX_51H_FIRST_LINUX_VMLAUNCH_INPUT *PAPPEX_51H_FIRST_LINUX_VMLAUNCH_INPUT;
+
+// Output result struct for 5.1H
+typedef struct _APPEX_51H_FIRST_LINUX_VMLAUNCH_RESULT {
+    UINT32 Size;
+    UINT32 Version;
+    UINT64 StructMagic;
+    UINT64 StructSize;
+    UINT64 SafeRuntime;
+    UINT64 RuntimeExecuted;
+    UINT64 VmlaunchExecuted;
+    UINT64 SafeAbort;
+    UINT64 FailureMask;
+    // Baseline
+    UINT64 CurrentStablePhase;
+    UINT64 CurrentStableRuntime;
+    UINT64 StableBaselineOk;
+    UINT64 UnsafeRuntimeBlocked;
+    // Input/kernel
+    UINT64 InputValid;
+    UINT64 BzImageParsed;
+    UINT64 BzImageSize;
+    UINT64 KernelBootCandidate;
+    UINT64 KernelLoadGpa;
+    UINT64 KernelPayloadSize;
+    UINT64 KernelInitSize;
+    UINT64 KernelFitsGuestRam;
+    UINT64 BootParamsBuilt;
+    UINT64 CmdlineBuilt;
+    UINT64 E820Built;
+    // Guest memory
+    UINT64 GuestRamBytes;
+    UINT64 GuestRamAllocated;
+    UINT64 GuestRamAllocationSucceeded;
+    UINT64 GuestRamFreed;
+    UINT64 EptBuilt;
+    UINT64 Ept2mPagesUsed;
+    UINT64 Ept4kPagesUsed;
+    UINT64 EptBuildSucceeded;
+    UINT64 BootParamsCopied;
+    UINT64 CmdlineCopied;
+    UINT64 AcpiCopied;
+    UINT64 KernelPayloadCopied;
+    // VMCS
+    UINT64 VmcsBuildCalled;
+    UINT64 VmcsBuildSucceeded;
+    UINT64 VmcsBuildStep;
+    UINT64 VmcsBuildSubstep;
+    UINT64 VmcsBuildLine;
+    UINT64 VmInstructionError;
+    UINT64 VmxonSucceeded;
+    UINT64 VmptrldSucceeded;
+    UINT64 VmlaunchSucceeded;
+    UINT64 VmxoffSucceeded;
+    // Guest entry
+    UINT64 GuestRip;
+    UINT64 GuestRsp;
+    UINT64 GuestCr0;
+    UINT64 GuestCr3;
+    UINT64 GuestCr4;
+    UINT64 GuestEfer;
+    UINT64 GuestRflags;
+    UINT64 EntryPointValid;
+    // Serial
+    UINT64 SerialBytesCaptured;
+    UCHAR SerialPreview[APPEX_51H_SERIAL_PREVIEW_SIZE];
+    UINT64 SerialContainsLinux;
+    UINT64 SerialContainsDecompressing;
+    UINT64 SerialContainsEarly;
+    UINT64 SerialContainsPanic;
+    UINT64 SerialContainsConsole;
+    // Exit trace
+    UINT64 ExitTraceMax;
+    UINT64 ExitTraceUsed;
+    UINT64 ExitTraceOverflowCount;
+    UINT64 ExitTraceTruncated;
+    UINT64 FirstExitReason;
+    UINT64 LastExitReason;
+    UINT64 FinalExitReasonRaw;
+    UINT64 FinalExitBasicReason;
+    // Exceptions
+    UINT64 ExceptionExitCount;
+    UINT64 LastExceptionVector;
+    UINT64 PfExitCount;
+    UINT64 GpExitCount;
+    UINT64 UdExitCount;
+    UINT64 TripleFaultDetected;
+    UINT64 ShutdownDetected;
+    // Hardening
+    UINT64 CanaryPreOkBefore;
+    UINT64 CanaryPostOkBefore;
+    UINT64 CanaryPreOkAfter;
+    UINT64 CanaryPostOkAfter;
+    UINT64 CleanupCompleted;
+    UINT64 NoBsodObserved;
+    // Diagnostics
+    UINT64 LoaderStep;
+    UINT64 LoaderStatus;
+    UINT64 RuntimeStep;
+    UINT64 RuntimeStatus;
+    UINT64 Reserved[16];
+} APPEX_51H_FIRST_LINUX_VMLAUNCH_RESULT;
+typedef APPEX_51H_FIRST_LINUX_VMLAUNCH_RESULT *PAPPEX_51H_FIRST_LINUX_VMLAUNCH_RESULT;
 
 #ifdef __cplusplus
 }
