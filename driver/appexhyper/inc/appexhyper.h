@@ -287,6 +287,8 @@ extern "C" {
 #define IOCTL_APPEX_GET_GUEST_REGIONS     CTL_CODE(FILE_DEVICE_UNKNOWN, 0x827, METHOD_BUFFERED, FILE_ANY_ACCESS)
 // Fase 5.1K: VMX lifecycle audit-only
 #define IOCTL_APPEX_51K_VMX_LIFECYCLE_AUDIT CTL_CODE(FILE_DEVICE_UNKNOWN, 0x8BC, METHOD_BUFFERED, FILE_ANY_ACCESS)
+// Fase 5.1L: VMCS host/guest state audit-only
+#define IOCTL_APPEX_51L_VMCS_STATE_AUDIT     CTL_CODE(FILE_DEVICE_UNKNOWN, 0x8BD, METHOD_BUFFERED, FILE_ANY_ACCESS)
 
 // Driver version
 #define APPEX_DRIVER_VERSION_MAJOR 0
@@ -6780,6 +6782,153 @@ typedef struct _APPEX_51K_VMX_LIFECYCLE_AUDIT_RESULT {
     UINT64  EntryCtls;
 } APPEX_51K_VMX_LIFECYCLE_AUDIT_RESULT;
 typedef APPEX_51K_VMX_LIFECYCLE_AUDIT_RESULT *PAPPEX_51K_VMX_LIFECYCLE_AUDIT_RESULT;
+
+// Fase 5.1L: VMCS State Audit Result
+#define APPEX_51L_MAGIC                     0x4C353150
+#define APPEX_51L_VERSION                   1
+
+#define APPEX_51L_FAIL_CR_FIXED_BITS        0x00000001ULL
+#define APPEX_51L_FAIL_HOST_SEGMENTS        0x00000002ULL
+#define APPEX_51L_FAIL_GUEST_SEGMENTS       0x00000004ULL
+#define APPEX_51L_FAIL_GDTR_INVALID         0x00000008ULL
+#define APPEX_51L_FAIL_IDTR_INVALID         0x00000010ULL
+#define APPEX_51L_FAIL_TR_INVALID           0x00000020ULL
+#define APPEX_51L_FAIL_VM_ENTRY_INCONSISTENT 0x00000040ULL
+#define APPEX_51L_FAIL_HOST_CR3_RISK        0x00000080ULL
+#define APPEX_51L_FAIL_UNIMPLEMENTED_SYSTEM_CR3 0x00000100ULL
+
+typedef struct _APPEX_51L_SEGMENT_AUDIT {
+    UINT32  Selector;
+    UINT32  Reserved0;
+    UINT64  Base;
+    UINT64  Limit;
+    UINT64  AccessRights;
+    UINT64  Unusable;
+    UINT64  Present;
+    UINT64  TypeOk;
+    UINT64  Dpl;
+    UINT64  LongModeBit;
+    UINT64  DefaultBigBit;
+    UINT64  Granularity;
+    UINT64  AuditOk;
+} APPEX_51L_SEGMENT_AUDIT;
+typedef APPEX_51L_SEGMENT_AUDIT *PAPPEX_51L_SEGMENT_AUDIT;
+
+typedef struct _APPEX_51L_VMCS_STATE_AUDIT_RESULT {
+    // Identification
+    UINT32  Magic;
+    UINT32  StructSize;
+    UINT32  Version;
+    UINT32  AuditOnly;
+    UINT64  RuntimeExecuted;
+    UINT64  VmlaunchExecuted;
+    UINT64  FailureMask;
+    UINT64  WarningMask;
+
+    // Safety
+    UINT64  UnsafeRuntimeBlocked;
+    UINT64  LinuxSparseBlocked;
+    UINT64  LinuxVmcsDryRunBlocked;
+    UINT64  LinuxRuntimeBlocked;
+
+    // CR fixed bits
+    UINT64  Cr0Fixed0;
+    UINT64  Cr0Fixed1;
+    UINT64  Cr4Fixed0;
+    UINT64  Cr4Fixed1;
+    UINT64  HostCr0Raw;
+    UINT64  HostCr0Adjusted;
+    UINT64  HostCr0FixedBitsOk;
+    UINT64  HostCr4Raw;
+    UINT64  HostCr4Adjusted;
+    UINT64  HostCr4FixedBitsOk;
+    UINT64  GuestCr0Raw;
+    UINT64  GuestCr0Adjusted;
+    UINT64  GuestCr0FixedBitsOk;
+    UINT64  GuestCr4Raw;
+    UINT64  GuestCr4Adjusted;
+    UINT64  GuestCr4FixedBitsOk;
+
+    // Host state
+    UINT64  HostCr3;
+    UINT64  HostCr3NonZero;
+    UINT64  HostCr3SystemStrategyPlanned;
+    UINT64  HostCr3CurrentProcessRisk;
+    UINT64  HostRspPlanned;
+    UINT64  HostRspCanonical;
+    UINT64  HostRspAlignmentOk;
+    UINT64  HostRipPlanned;
+    UINT64  HostRipCanonical;
+    UINT64  HostRipInsideDriverImage;
+    UINT64  HostCsSelector;
+    UINT64  HostSsSelector;
+    UINT64  HostDsSelector;
+    UINT64  HostEsSelector;
+    UINT64  HostFsSelector;
+    UINT64  HostGsSelector;
+    UINT64  HostTrSelector;
+    UINT64  HostSelectorsValid;
+    UINT64  HostStateAuditPassed;
+
+    // Guest segments
+    APPEX_51L_SEGMENT_AUDIT  GuestCs;
+    APPEX_51L_SEGMENT_AUDIT  GuestSs;
+    APPEX_51L_SEGMENT_AUDIT  GuestDs;
+    APPEX_51L_SEGMENT_AUDIT  GuestEs;
+    APPEX_51L_SEGMENT_AUDIT  GuestFs;
+    APPEX_51L_SEGMENT_AUDIT  GuestGs;
+    APPEX_51L_SEGMENT_AUDIT  GuestTr;
+    APPEX_51L_SEGMENT_AUDIT  GuestLdtr;
+
+    UINT64  GuestCsOk;
+    UINT64  GuestSsOk;
+    UINT64  GuestDsOk;
+    UINT64  GuestEsOk;
+    UINT64  GuestFsOk;
+    UINT64  GuestGsOk;
+    UINT64  GuestTrOk;
+    UINT64  GuestLdtrOk;
+    UINT64  GuestSegmentsAuditPassed;
+
+    // Guest state
+    UINT64  GuestRip;
+    UINT64  GuestRsp;
+    UINT64  GuestRflags;
+    UINT64  GuestCr3;
+    UINT64  GuestEfer;
+    UINT64  GuestEntryMode32BitProtected;
+    UINT64  GuestEntryModeLongMode;
+    UINT64  GuestStateAuditPassed;
+
+    // Tables
+    UINT64  GuestGdtrBase;
+    UINT64  GuestGdtrLimit;
+    UINT64  GuestGdtrValid;
+    UINT64  GuestIdtrBase;
+    UINT64  GuestIdtrLimit;
+    UINT64  GuestIdtrValid;
+    UINT64  HostGdtrBase;
+    UINT64  HostGdtrLimit;
+    UINT64  HostIdtrBase;
+    UINT64  HostIdtrLimit;
+    UINT64  TablesAuditPassed;
+
+    // VM-entry consistency
+    UINT64  VmEntryIa32eModePlanned;
+    UINT64  VmEntryIa32eMatchesGuestEfer;
+    UINT64  VmEntryGuestStateConsistent;
+    UINT64  VmEntryControlsAuditPassed;
+
+    // Diagnostics
+    UINT64  AuditStep;
+    UINT64  AuditSubstep;
+    UINT64  AuditLine;
+    UINT64  FailureDetail;
+
+    // Baseline
+    UINT64  StableBaselinePhase;
+} APPEX_51L_VMCS_STATE_AUDIT_RESULT;
+typedef APPEX_51L_VMCS_STATE_AUDIT_RESULT *PAPPEX_51L_VMCS_STATE_AUDIT_RESULT;
 
 #ifdef __cplusplus
 }
