@@ -7082,6 +7082,29 @@ typedef struct _APPEX_51M_PER_CPU_VMX_STATE_AUDIT_RESULT {
     UINT64  AnyOwnershipConflict;
     UINT64  OwnershipConflictFatal;
 
+    // Legacy encapsulation audit (5.1M-FIX4)
+    UINT64  LegacyVmxStateReferenceCount;
+    UINT64  LegacyVmxCoreReferenceCount;
+    UINT64  LegacyReferencesMapped;
+    UINT64  LegacyReferencesClassified;
+    UINT64  LegacyRequiredForBaseline;
+    UINT64  LegacyRequiredForBlockedPaths;
+    UINT64  LegacyObsoleteReferencesFound;
+    UINT64  LegacyEncapsulationPlanned;
+    UINT64  LegacyEncapsulationImplemented;
+    UINT64  LegacyAllocationsBlockedForNewPhases;
+    UINT64  NewPhasesUsePerCpuState;
+    UINT64  LegacyMutationStillNeededForBaseline;
+    UINT64  LegacyDirectAccessRemaining;
+    UINT64  LegacyDirectAccessRisk;
+
+    // Accessor audit (5.1M-FIX4)
+    UINT64  CpuStateAccessorsImplemented;
+    UINT64  CpuStateAccessorValidationPassed;
+    UINT64  InvalidCpuIndexRejected;
+    UINT64  CurrentCpuIndexResolved;
+    UINT64  AccessorNullSafetyPassed;
+
     // Diagnostics
     UINT64  AuditStep;
     UINT64  AuditSubstep;

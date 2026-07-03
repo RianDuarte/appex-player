@@ -83,6 +83,18 @@ typedef struct _APPEX_VMX_CPU_STATE {
 } APPEX_VMX_CPU_STATE;
 typedef APPEX_VMX_CPU_STATE *PAPPEX_VMX_CPU_STATE;
 
+// Accessor functions (5.1M-FIX4)
+PAPPEX_VMX_CPU_STATE AppexGetCpuStateByIndex(ULONG CpuIndex);
+PAPPEX_VMX_CPU_STATE AppexGetCurrentCpuState(void);
+ULONG AppexGetCpuStateCount(void);
+BOOLEAN AppexIsCpuStateInitialized(void);
+
+NTSTATUS AppexGetPerCpuVmxonRegion(ULONG CpuIndex, PUINT64 AlignedVa, PUINT64 Pa);
+NTSTATUS AppexGetPerCpuVmcsRegion(ULONG CpuIndex, PUINT64 AlignedVa, PUINT64 Pa);
+NTSTATUS AppexGetPerCpuHostStack(ULONG CpuIndex, PUINT64 AlignedVa, PUINT64 Top, PUINT64 Size);
+NTSTATUS AppexGetPerCpuMsrBitmap(ULONG CpuIndex, PUINT64 AlignedVa, PUINT64 Pa);
+NTSTATUS AppexGetPerCpuEptPml4(ULONG CpuIndex, PUINT64 AlignedVa, PUINT64 Pa);
+
 // Audit functions
 NTSTATUS Appex51mPerCpuVmxStateAudit(APPEX_DEVICE_EXTENSION* DevExt,
                                       PAPPEX_51M_PER_CPU_VMX_STATE_AUDIT_RESULT Result);

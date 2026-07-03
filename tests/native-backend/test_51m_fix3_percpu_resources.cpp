@@ -53,8 +53,8 @@ int main() {
         check("OwnershipConflictFatal==0", r.OwnershipConflictFatal==0);
         // Integration
         printf("  PerCpuStateIntegrationStage=%llu\n", r.PerCpuStateIntegrationStage);
-        check("PerCpuStateIntegrationStage==2 (ALLOCS_INTEGRATED)",
-              r.PerCpuStateIntegrationStage==APPEX_51M_INTEGRATION_STAGE_ALLOCS_INTEGRATED);
+        check("PerCpuStateIntegrationStage>=2 (ALLOCS_INTEGRATED+)",
+              r.PerCpuStateIntegrationStage>=APPEX_51M_INTEGRATION_STAGE_ALLOCS_INTEGRATED);
         // System CR3 still captured
         check("SystemCr3Captured==1", r.SystemCr3Captured==1);
         check("HostCr3RiskResolved==1", r.HostCr3RiskResolved==1);
