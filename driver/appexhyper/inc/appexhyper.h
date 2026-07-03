@@ -293,6 +293,8 @@ extern "C" {
 #define IOCTL_APPEX_51M_PER_CPU_VMX_STATE_AUDIT CTL_CODE(FILE_DEVICE_UNKNOWN, 0x8BE, METHOD_BUFFERED, FILE_ANY_ACCESS)
 // Fase 5.1N: EPT builder audit-only
 #define IOCTL_APPEX_51N_EPT_BUILDER_AUDIT    CTL_CODE(FILE_DEVICE_UNKNOWN, 0x8BF, METHOD_BUFFERED, FILE_ANY_ACCESS)
+// Fase 5.1N-FIX1: EPT split/MTRR/controls advanced audit
+#define IOCTL_APPEX_51N_FIX1_EPT_ADVANCED_AUDIT CTL_CODE(FILE_DEVICE_UNKNOWN, 0x8C0, METHOD_BUFFERED, FILE_ANY_ACCESS)
 
 // Driver version
 #define APPEX_DRIVER_VERSION_MAJOR 0
@@ -7217,6 +7219,42 @@ typedef struct _APPEX_51N_EPT_BUILDER_AUDIT_RESULT {
     UINT64  FailureDetail;
 } APPEX_51N_EPT_BUILDER_AUDIT_RESULT;
 typedef APPEX_51N_EPT_BUILDER_AUDIT_RESULT *PAPPEX_51N_EPT_BUILDER_AUDIT_RESULT;
+
+// Fase 5.1N-CRASH1: IRQL_NOT_LESS_OR_EQUAL after EPT advanced audit (BLOCKED)
+#define APPEX_51N_FIX1_MAGIC                   0x314E353150ULL
+#define APPEX_51N_FIX1_VERSION                 1
+
+typedef struct _APPEX_51N_FIX1_EPT_ADVANCED_AUDIT_RESULT {
+    UINT32  Magic;
+    UINT32  StructSize;
+    UINT32  Version;
+    UINT32  Reserved;
+
+    // Kill switch: all paths blocked
+    UINT64  Crash1Blocked;
+    UINT64  EptAdvancedAuditBlocked;
+    UINT64  SplitBlocked;
+    UINT64  MtrrAdvancedBlocked;
+    UINT64  EptControlsAdvancedBlocked;
+    UINT64  VmxInstructionExecuted;
+    UINT64  VmcsWriteExecuted;
+    UINT64  InveptExecuted;
+
+    // Forensics tracking
+    UINT64  LastStep;
+    UINT64  LastSubstep;
+    UINT64  LastLine;
+    UINT64  LastAllocationTag;
+    UINT64  LastAllocationBytes;
+    UINT64  LastCpuIndex;
+    UINT64  LastRawVa;
+    UINT64  LastAlignedVa;
+    UINT64  LastPa;
+    UINT64  CleanupStarted;
+    UINT64  CleanupCompleted;
+    UINT64  CleanupDoubleFreeDetected;
+} APPEX_51N_FIX1_EPT_ADVANCED_AUDIT_RESULT;
+typedef APPEX_51N_FIX1_EPT_ADVANCED_AUDIT_RESULT *PAPPEX_51N_FIX1_EPT_ADVANCED_AUDIT_RESULT;
 
 #ifdef __cplusplus
 }

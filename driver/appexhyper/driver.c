@@ -8464,6 +8464,37 @@ NTSTATUS AppexDeviceControl(PDEVICE_OBJECT DeviceObject, PIRP Irp)
             break;
         }
 
+        // 5.1N-CRASH1 / FIX1: EPT advanced audit BLOCKED (BSOD IRQL_NOT_LESS_OR_EQUAL forensics)
+        case IOCTL_APPEX_51N_FIX1_EPT_ADVANCED_AUDIT:
+        {
+            status = AppexGetBufferedOutput(Irp, irpSp, sizeof(APPEX_51N_FIX1_EPT_ADVANCED_AUDIT_RESULT), &outputBuffer);
+            if (NT_SUCCESS(status)) {
+                RtlZeroMemory(outputBuffer, sizeof(APPEX_51N_FIX1_EPT_ADVANCED_AUDIT_RESULT));
+                PAPPEX_51N_FIX1_EPT_ADVANCED_AUDIT_RESULT fix1Result = (PAPPEX_51N_FIX1_EPT_ADVANCED_AUDIT_RESULT)outputBuffer;
+                fix1Result->Magic = APPEX_51N_FIX1_MAGIC;
+                fix1Result->StructSize = sizeof(*fix1Result);
+                fix1Result->Version = APPEX_51N_FIX1_VERSION;
+                fix1Result->Crash1Blocked = 1;
+                fix1Result->EptAdvancedAuditBlocked = 1;
+                fix1Result->SplitBlocked = 1;
+                fix1Result->MtrrAdvancedBlocked = 1;
+                fix1Result->EptControlsAdvancedBlocked = 1;
+                fix1Result->VmxInstructionExecuted = 0;
+                fix1Result->VmcsWriteExecuted = 0;
+                fix1Result->InveptExecuted = 0;
+                fix1Result->LastStep = 0;
+                fix1Result->LastSubstep = 0;
+                fix1Result->LastLine = __LINE__;
+                fix1Result->LastAllocationTag = 0;
+                fix1Result->LastAllocationBytes = 0;
+                fix1Result->CleanupStarted = 0;
+                fix1Result->CleanupCompleted = 0;
+                fix1Result->CleanupDoubleFreeDetected = 0;
+                bytesReturned = sizeof(APPEX_51N_FIX1_EPT_ADVANCED_AUDIT_RESULT);
+            }
+            break;
+        }
+
         // 5.1L-VMCS-STATE-AUDIT1: VMCS host/guest state audit (audit-only)
         case IOCTL_APPEX_51L_VMCS_STATE_AUDIT:
         {
