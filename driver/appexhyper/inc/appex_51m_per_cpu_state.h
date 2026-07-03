@@ -39,20 +39,45 @@ typedef struct _APPEX_VMX_CPU_STATE {
     UINT64  VmxonInstructionExecuted;
     UINT64  VmptrldInstructionExecuted;
     UINT64  VmclearInstructionExecuted;
-    // Legacy
-    UINT64  HostStackVa;
+    // Host stack per-CPU (5.1M-FIX3)
+    UINT64  HostStackRawVa;
+    UINT64  HostStackAlignedVa;
+    UINT64  HostStackPa;
     UINT64  HostStackSize;
     UINT64  HostStackTop;
     UINT64  HostStackAllocated;
+    UINT64  HostStackAligned;
+    UINT64  HostStackCanaryLow;
+    UINT64  HostStackCanaryHigh;
+    UINT64  HostStackCanaryLowOk;
+    UINT64  HostStackCanaryHighOk;
+    UINT64  HostStackFreed;
+    UINT64  HostStackAuditPassed;
+    // MSR bitmap per-CPU (5.1M-FIX3)
+    UINT64  MsrBitmapRawVa;
+    UINT64  MsrBitmapAlignedVa;
+    UINT64  MsrBitmapPa;
+    UINT64  MsrBitmapSize;
+    UINT64  MsrBitmapAllocated;
+    UINT64  MsrBitmapAligned;
+    UINT64  MsrBitmapInitialized;
+    UINT64  MsrBitmapFreed;
+    UINT64  MsrBitmapAuditPassed;
+    // EPT pointer per-CPU (5.1M-FIX3, audit-only placeholder)
+    UINT64  EptPml4RawVa;
+    UINT64  EptPml4AlignedVa;
+    UINT64  EptPml4Pa;
+    UINT64  EptPml4Allocated;
+    UINT64  EptPml4Aligned;
+    UINT64  EptPml4Freed;
+    UINT64  EptPointerAuditPassed;
+    UINT64  EptOwnershipPlanned;
+    UINT64  EptPerCpuPlanned;
+    UINT64  EptBuilderRewriteRequired;
+    // Legacy / common
     UINT64  HostCr3;
     UINT64  HostCr3Source;
     UINT64  HostCr3Valid;
-    UINT64  EptPml4Va;
-    UINT64  EptPml4Pa;
-    UINT64  EptAssigned;
-    UINT64  MsrBitmapVa;
-    UINT64  MsrBitmapPa;
-    UINT64  MsrBitmapAssigned;
     UINT64  CleanupState;
     UINT64  InUse;
 } APPEX_VMX_CPU_STATE;

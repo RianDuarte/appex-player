@@ -7055,6 +7055,33 @@ typedef struct _APPEX_51M_PER_CPU_VMX_STATE_AUDIT_RESULT {
     UINT64  OwnershipConflictResolved;
     UINT64  LegacyStillRequiredForBaseline;
 
+    // Per-CPU resources audit (5.1M-FIX3)
+    UINT64  PerCpuHostStacksAllocated;
+    UINT64  AllCpuHostStacksValid;
+    UINT64  AllCpuHostStackCanariesOk;
+    UINT64  PerCpuHostStacksCleanupSucceeded;
+    UINT64  PerCpuMsrBitmapsAllocated;
+    UINT64  AllCpuMsrBitmapsValid;
+    UINT64  AllCpuMsrBitmapsInitialized;
+    UINT64  PerCpuMsrBitmapsCleanupSucceeded;
+    UINT64  PerCpuEptPointersPlanned;
+    UINT64  PerCpuEptPml4Allocated;
+    UINT64  AllCpuEptPml4Valid;
+    UINT64  PerCpuEptCleanupSucceeded;
+
+    // Extended ownership audit (5.1M-FIX3)
+    UINT64  LegacyOwnsHostStack;
+    UINT64  LegacyOwnsMsrBitmap;
+    UINT64  LegacyOwnsEpt;
+    UINT64  PerCpuOwnsHostStack;
+    UINT64  PerCpuOwnsMsrBitmap;
+    UINT64  PerCpuOwnsEptPointer;
+    UINT64  HostStackOwnershipConflict;
+    UINT64  MsrBitmapOwnershipConflict;
+    UINT64  EptOwnershipConflict;
+    UINT64  AnyOwnershipConflict;
+    UINT64  OwnershipConflictFatal;
+
     // Diagnostics
     UINT64  AuditStep;
     UINT64  AuditSubstep;

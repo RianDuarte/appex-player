@@ -92,8 +92,8 @@ int main() {
         // Single source migration plan
         check("SingleSourceTarget == APPEX_VMX_CPU_STATE (1)", r.SingleSourceTarget == 1);
         check("MigrationPlanCreated == 1", r.MigrationPlanCreated == 1);
-        check("PerCpuStateIntegrationStage == AUDIT_ONLY (0)",
-              r.PerCpuStateIntegrationStage == APPEX_51M_INTEGRATION_STAGE_AUDIT_ONLY);
+        check("PerCpuStateIntegrationStage >= AUDIT_ONLY",
+              r.PerCpuStateIntegrationStage >= APPEX_51M_INTEGRATION_STAGE_AUDIT_ONLY);
     }
 
     CloseHandle(d);

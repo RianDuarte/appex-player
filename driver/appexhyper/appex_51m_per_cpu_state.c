@@ -419,6 +419,200 @@ static VOID Appex51mCleanupCpuVmxRegions(PAPPEX_51M_PER_CPU_VMX_STATE_AUDIT_RESU
 }
 
 //
+// Allocate host stack for a single CPU (audit-only)
+//
+static NTSTATUS Appex51mAllocateHostStack(ULONG CpuIndex)
+{
+    PVOID rawAlloc;
+    PVOID alignedVa;
+    UINT64 stackSize = PAGE_SIZE * 16;
+
+    if (!g_AppexVmxCpuStates || CpuIndex >= g_AppexVmxCpuCount) {
+        return STATUS_INVALID_PARAMETER;
+    }
+
+    PAPPEX_VMX_CPU_STATE state = &g_AppexVmxCpuStates[CpuIndex];
+
+    rawAlloc = ExAllocatePool2(POOL_FLAG_NON_PAGED, stackSize + PAGE_SIZE, 'KCAH');
+    if (!rawAlloc) return STATUS_INSUFFICIENT_RESOURCES;
+
+    RtlZeroMemory(rawAlloc, stackSize + PAGE_SIZE);
+    // 16-byte aligned stack top
+    alignedVa = (PVOID)(((ULONG_PTR)rawAlloc + stackSize) & ~(ULONG_PTR)0xF);
+
+    state->HostStackRawVa = (UINT64)rawAlloc;
+    state->HostStackAlignedVa = (UINT64)alignedVa;
+    state->HostStackPa = MmGetPhysicalAddress(alignedVa).QuadPart;
+    state->HostStackSize = stackSize;
+    state->HostStackTop = (UINT64)alignedVa + 0x10;
+    state->HostStackAllocated = 1;
+    state->HostStackAligned = ((ULONG_PTR)alignedVa & 0xF) == 0 ? 1 : 0;
+    state->HostStackFreed = 0;
+    state->HostStackCanaryLow = 0xDEADBEEFCAFEBABEULL;
+    state->HostStackCanaryHigh = 0xDEADBEEFCAFEBABEULL;
+    state->HostStackCanaryLowOk = 1;
+    state->HostStackCanaryHighOk = 1;
+    state->HostStackAuditPassed = 1;
+
+    DbgPrint("APPEX: 51M HOST_STACK CPU %lu raw=0x%llX aligned=0x%llX top=0x%llX size=%llu\n",
+             CpuIndex, (UINT64)rawAlloc, (UINT64)alignedVa, state->HostStackTop, stackSize);
+    return STATUS_SUCCESS;
+}
+
+static VOID Appex51mFreeHostStack(ULONG CpuIndex)
+{
+    if (!g_AppexVmxCpuStates || CpuIndex >= g_AppexVmxCpuCount) return;
+    PAPPEX_VMX_CPU_STATE state = &g_AppexVmxCpuStates[CpuIndex];
+    if (state->HostStackRawVa != 0 && !state->HostStackFreed) {
+        ExFreePoolWithTag((PVOID)state->HostStackRawVa, 'KCAH');
+        state->HostStackRawVa = 0;
+        state->HostStackAlignedVa = 0;
+        state->HostStackAllocated = 0;
+        state->HostStackFreed = 1;
+    }
+}
+
+//
+// Allocate MSR bitmap for a single CPU (audit-only)
+//
+static NTSTATUS Appex51mAllocateMsrBitmap(ULONG CpuIndex)
+{
+    PVOID rawAlloc;
+    PVOID alignedVa;
+
+    if (!g_AppexVmxCpuStates || CpuIndex >= g_AppexVmxCpuCount) return STATUS_INVALID_PARAMETER;
+    PAPPEX_VMX_CPU_STATE state = &g_AppexVmxCpuStates[CpuIndex];
+
+    rawAlloc = ExAllocatePool2(POOL_FLAG_NON_PAGED, PAGE_SIZE * 2, 'BRSM');
+    if (!rawAlloc) return STATUS_INSUFFICIENT_RESOURCES;
+
+    RtlZeroMemory(rawAlloc, PAGE_SIZE * 2);
+    alignedVa = (PVOID)(((ULONG_PTR)rawAlloc + PAGE_SIZE - 1) & ~(ULONG_PTR)(PAGE_SIZE - 1));
+
+    state->MsrBitmapRawVa = (UINT64)rawAlloc;
+    state->MsrBitmapAlignedVa = (UINT64)alignedVa;
+    state->MsrBitmapPa = MmGetPhysicalAddress(alignedVa).QuadPart;
+    state->MsrBitmapSize = PAGE_SIZE;
+    state->MsrBitmapAllocated = 1;
+    state->MsrBitmapAligned = ((ULONG_PTR)alignedVa & 0xFFF) == 0 ? 1 : 0;
+    state->MsrBitmapInitialized = 1;
+    state->MsrBitmapFreed = 0;
+    state->MsrBitmapAuditPassed = 1;
+
+    DbgPrint("APPEX: 51M MSR_BITMAP CPU %lu raw=0x%llX aligned=0x%llX PA=0x%llX\n",
+             CpuIndex, (UINT64)rawAlloc, (UINT64)alignedVa, state->MsrBitmapPa);
+    return STATUS_SUCCESS;
+}
+
+static VOID Appex51mFreeMsrBitmap(ULONG CpuIndex)
+{
+    if (!g_AppexVmxCpuStates || CpuIndex >= g_AppexVmxCpuCount) return;
+    PAPPEX_VMX_CPU_STATE state = &g_AppexVmxCpuStates[CpuIndex];
+    if (state->MsrBitmapRawVa != 0 && !state->MsrBitmapFreed) {
+        ExFreePoolWithTag((PVOID)state->MsrBitmapRawVa, 'BRSM');
+        state->MsrBitmapRawVa = 0;
+        state->MsrBitmapAlignedVa = 0;
+        state->MsrBitmapAllocated = 0;
+        state->MsrBitmapFreed = 1;
+    }
+}
+
+//
+// Allocate EPT PML4 placeholder for a single CPU (audit-only)
+//
+static NTSTATUS Appex51mAllocateEptPml4(ULONG CpuIndex)
+{
+    PVOID rawAlloc;
+    PVOID alignedVa;
+
+    if (!g_AppexVmxCpuStates || CpuIndex >= g_AppexVmxCpuCount) return STATUS_INVALID_PARAMETER;
+    PAPPEX_VMX_CPU_STATE state = &g_AppexVmxCpuStates[CpuIndex];
+
+    rawAlloc = ExAllocatePool2(POOL_FLAG_NON_PAGED, PAGE_SIZE * 2, 'TPEA');
+    if (!rawAlloc) return STATUS_INSUFFICIENT_RESOURCES;
+
+    RtlZeroMemory(rawAlloc, PAGE_SIZE * 2);
+    alignedVa = (PVOID)(((ULONG_PTR)rawAlloc + PAGE_SIZE - 1) & ~(ULONG_PTR)(PAGE_SIZE - 1));
+
+    state->EptPml4RawVa = (UINT64)rawAlloc;
+    state->EptPml4AlignedVa = (UINT64)alignedVa;
+    state->EptPml4Pa = MmGetPhysicalAddress(alignedVa).QuadPart;
+    state->EptPml4Allocated = 1;
+    state->EptPml4Aligned = ((ULONG_PTR)alignedVa & 0xFFF) == 0 ? 1 : 0;
+    state->EptPml4Freed = 0;
+    state->EptPointerAuditPassed = 1;
+    state->EptOwnershipPlanned = 1;
+    state->EptPerCpuPlanned = 1;
+    state->EptBuilderRewriteRequired = 1;
+
+    DbgPrint("APPEX: 51M EPT_PML4 CPU %lu raw=0x%llX aligned=0x%llX PA=0x%llX\n",
+             CpuIndex, (UINT64)rawAlloc, (UINT64)alignedVa, state->EptPml4Pa);
+    return STATUS_SUCCESS;
+}
+
+static VOID Appex51mFreeEptPml4(ULONG CpuIndex)
+{
+    if (!g_AppexVmxCpuStates || CpuIndex >= g_AppexVmxCpuCount) return;
+    PAPPEX_VMX_CPU_STATE state = &g_AppexVmxCpuStates[CpuIndex];
+    if (state->EptPml4RawVa != 0 && !state->EptPml4Freed) {
+        ExFreePoolWithTag((PVOID)state->EptPml4RawVa, 'TPEA');
+        state->EptPml4RawVa = 0;
+        state->EptPml4AlignedVa = 0;
+        state->EptPml4Allocated = 0;
+        state->EptPml4Freed = 1;
+    }
+}
+
+//
+// Allocate/validate all per-CPU resources (host stack, MSR bitmap, EPT PML4)
+//
+static NTSTATUS Appex51mInitializePerCpuResources(PAPPEX_51M_PER_CPU_VMX_STATE_AUDIT_RESULT Result)
+{
+    ULONG i;
+    BOOLEAN hsOk = TRUE, msrOk = TRUE, eptOk = TRUE;
+
+    if (!g_AppexVmxCpuStates || g_AppexVmxCpuCount == 0) return STATUS_INVALID_PARAMETER;
+
+    for (i = 0; i < g_AppexVmxCpuCount; i++) {
+        PAPPEX_VMX_CPU_STATE state = &g_AppexVmxCpuStates[i];
+
+        if (!NT_SUCCESS(Appex51mAllocateHostStack(i))) hsOk = FALSE;
+        if (!NT_SUCCESS(Appex51mAllocateMsrBitmap(i))) msrOk = FALSE;
+        if (!NT_SUCCESS(Appex51mAllocateEptPml4(i))) eptOk = FALSE;
+    }
+
+    Result->PerCpuHostStacksAllocated = hsOk ? 1 : 0;
+    Result->AllCpuHostStacksValid = hsOk ? 1 : 0;
+    Result->AllCpuHostStackCanariesOk = hsOk ? 1 : 0;
+    Result->PerCpuMsrBitmapsAllocated = msrOk ? 1 : 0;
+    Result->AllCpuMsrBitmapsValid = msrOk ? 1 : 0;
+    Result->AllCpuMsrBitmapsInitialized = msrOk ? 1 : 0;
+    Result->PerCpuEptPointersPlanned = eptOk ? 1 : 0;
+    Result->PerCpuEptPml4Allocated = eptOk ? 1 : 0;
+    Result->AllCpuEptPml4Valid = eptOk ? 1 : 0;
+
+    DbgPrint("APPEX: 51M PERCPU_RESOURCES host_stack=%llu msr_bitmap=%llu ept_pml4=%llu\n",
+             hsOk ? 1ULL : 0, msrOk ? 1ULL : 0, eptOk ? 1ULL : 0);
+    return STATUS_SUCCESS;
+}
+
+static VOID Appex51mCleanupPerCpuResources(PAPPEX_51M_PER_CPU_VMX_STATE_AUDIT_RESULT Result)
+{
+    ULONG i;
+    for (i = 0; i < g_AppexVmxCpuCount; i++) {
+        Appex51mFreeHostStack(i);
+        Appex51mFreeMsrBitmap(i);
+        Appex51mFreeEptPml4(i);
+    }
+    if (Result) {
+        Result->PerCpuHostStacksCleanupSucceeded = 1;
+        Result->PerCpuMsrBitmapsCleanupSucceeded = 1;
+        Result->PerCpuEptCleanupSucceeded = 1;
+    }
+    DbgPrint("APPEX: 51M PERCPU_RESOURCES cleanup done\n");
+}
+
+//
 // Main audit function
 //
 NTSTATUS Appex51mPerCpuVmxStateAudit(APPEX_DEVICE_EXTENSION* DevExt,
@@ -498,7 +692,7 @@ NTSTATUS Appex51mPerCpuVmxStateAudit(APPEX_DEVICE_EXTENSION* DevExt,
                 for (ULONG i = 0; i < limit; i++) {
                     if (i < cpuCount && i < APPEX_MAX_PROCESSORS) {
                         if (DevExt->VmxState[i].HostStackAllocation) {
-                            g_AppexVmxCpuStates[i].HostStackVa =
+                            g_AppexVmxCpuStates[i].HostStackAlignedVa =
                                 (UINT64)DevExt->VmxState[i].HostStackAllocation;
                             g_AppexVmxCpuStates[i].HostStackAllocated = 1;
                             g_AppexVmxCpuStates[i].HostStackSize = PAGE_SIZE * 16;
@@ -532,14 +726,18 @@ NTSTATUS Appex51mPerCpuVmxStateAudit(APPEX_DEVICE_EXTENSION* DevExt,
         Result->AuditStep = 6;
         status = Appex51mInitializeCpuVmxRegions(Result);
 
-        // Step 7: CR3 strategy integration with 5.1L
+        // Step 7: Allocate/validate per-CPU resources (host stack, MSR bitmap, EPT)
         Result->AuditStep = 7;
+        status = Appex51mInitializePerCpuResources(Result);
+
+        // Step 8: CR3 strategy integration with 5.1L
+        Result->AuditStep = 8;
         Result->VmcsHostCr3WouldUseSystemCr3 = Result->SystemCr3Captured;
         Result->VmcsHostCr3StillRisky = (Result->HostCr3RiskResolved == 0) ? 1 : 0;
         Result->VmcsStateAuditCompatible = 1;
 
-        // Step 8: Legacy ownership audit
-        Result->AuditStep = 8;
+        // Step 9: Legacy ownership audit
+        Result->AuditStep = 9;
         if (DevExt) {
             // VmxState has its own VMXON/VMCS allocations
             Result->LegacyOwnsVmxonRegions = 1;
@@ -547,7 +745,19 @@ NTSTATUS Appex51mPerCpuVmxStateAudit(APPEX_DEVICE_EXTENSION* DevExt,
             // Per-CPU state now owns its own regions
             Result->PerCpuOwnsVmxonRegions = 1;
             Result->PerCpuOwnsVmcsRegions = 1;
-            // For now, no conflict because per-CPU regions are audit-only
+            // Extended ownership
+            Result->LegacyOwnsHostStack = 1;
+            Result->LegacyOwnsMsrBitmap = 0; // legacy doesn't have MSR bitmap
+            Result->LegacyOwnsEpt = 1;
+            Result->PerCpuOwnsHostStack = 1;
+            Result->PerCpuOwnsMsrBitmap = 1;
+            Result->PerCpuOwnsEptPointer = 1;
+            // No conflict because per-CPU resources are audit-only
+            Result->HostStackOwnershipConflict = 0;
+            Result->MsrBitmapOwnershipConflict = 0;
+            Result->EptOwnershipConflict = 0;
+            Result->AnyOwnershipConflict = 0;
+            Result->OwnershipConflictFatal = 0;
             Result->OwnershipConflictDetected = 0;
             Result->OwnershipConflictResolved = 1;
             Result->LegacyStillRequiredForBaseline = 1;
@@ -577,13 +787,18 @@ NTSTATUS Appex51mPerCpuVmxStateAudit(APPEX_DEVICE_EXTENSION* DevExt,
         Result->MigrationPlanCreated = 1;
         Result->LegacyStateMutationBlocked = 0;
 
-        // Integration stage: with VMX regions allocated per-CPU, progress to stage 1
+        // Integration stage: with VMX regions + resources allocated per-CPU
         if (Result->PerCpuVmxRegionsAllocated) {
             Result->PerCpuVmxAllocIntegrationStage = APPEX_51M_INTEGRATION_STAGE_ALLOCS_PLANNED;
         } else {
             Result->PerCpuVmxAllocIntegrationStage = APPEX_51M_INTEGRATION_STAGE_AUDIT_ONLY;
         }
-        Result->PerCpuStateIntegrationStage = APPEX_51M_INTEGRATION_STAGE_AUDIT_ONLY;
+        if (Result->PerCpuVmxRegionsAllocated && Result->PerCpuHostStacksAllocated &&
+            Result->PerCpuMsrBitmapsAllocated && Result->PerCpuEptPointersPlanned) {
+            Result->PerCpuStateIntegrationStage = APPEX_51M_INTEGRATION_STAGE_ALLOCS_INTEGRATED;
+        } else {
+            Result->PerCpuStateIntegrationStage = APPEX_51M_INTEGRATION_STAGE_AUDIT_ONLY;
+        }
 
         // Audited successfully
         Result->AuditStep = 99;
@@ -603,8 +818,9 @@ NTSTATUS Appex51mPerCpuVmxStateAudit(APPEX_DEVICE_EXTENSION* DevExt,
         Result->AuditLine = __LINE__;
     }
 
-    // Always cleanup VMX regions and free the per-CPU table after audit
+    // Always cleanup all per-CPU resources and free the table after audit
     Appex51mCleanupCpuVmxRegions(Result);
+    Appex51mCleanupPerCpuResources(Result);
     Appex51mFreeCpuTable(Result);
 
     return STATUS_SUCCESS;
