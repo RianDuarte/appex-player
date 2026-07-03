@@ -8605,6 +8605,19 @@ NTSTATUS Appex50dAcpiConsumeHandler(
             r->GuestStackTop = 0x5FFF;
             r->GuestInitialRsp = 0x5FF8;
             r->GuestInitialRspMapped = 1;
+            // 5.1I-CRASH11: Guest stack audit (audit path)
+            r->GuestStackBaseGpa = 0x5000;
+            r->GuestStackTopGpa = 0x5FFF;
+            r->GuestStackSizeBytes = 0x1000;
+            r->GuestRspInsideStack = 1;
+            r->GuestRspAlignmentOk = 0;  // 0x5FF8 not 16-byte aligned
+            r->GuestRspBytesBelowTop = 7;
+            r->GuestRspBytesAboveBase = 0xFF8;
+            r->GuestStackMinObservedRsp = 0;
+            r->GuestStackMaxObservedRsp = 0;
+            r->GuestStackLowWatermarkBytes = 0;
+            r->GuestStackMarginOk = 1;
+            r->GuestStackGuardEnabled = 0;
             r->AcpiReadPathPrepared = 1;
             r->AcpiFailureMarkersDefined = 1;
             r->RuntimeStillBlocked = 1;
@@ -8710,6 +8723,10 @@ NTSTATUS Appex50dAcpiConsumeHandler(
         r->LastSsGuestRsp = 0;  // RSP not captured in ASM, left as 0
         r->LastSsErrorCode = g_50bLastExceptionErrorCode;
     }
+    // 5.1I-CRASH11: Guest stack dynamic observations after runtime
+    r->GuestStackMinObservedRsp = 0;   // RSP min tracking requires ASM changes
+    r->GuestStackMaxObservedRsp = 0;   // RSP max tracking requires ASM changes
+    r->GuestStackLowWatermarkBytes = 0; // requires per-exit RSP tracking
     r->CountSet = g_50aLapicCountSetCount;
     r->CountDec = g_50aLapicCountDecCount;
     r->LapicTimerGeneratedCount = g_49mVlapicTicksGenerated;
@@ -8844,6 +8861,16 @@ NTSTATUS Appex50dAcpiConsumeHandler(
         r->GuestStackTop = 0x5FFF;
         r->GuestInitialRsp = 0x5FF8;
         r->GuestInitialRspMapped = 1;
+        // 5.1I-CRASH11: Guest stack audit static layout
+        r->GuestStackBaseGpa = 0x5000;
+        r->GuestStackTopGpa = 0x5FFF;
+        r->GuestStackSizeBytes = 0x1000;
+        r->GuestRspInsideStack = (0x5FF8 >= 0x5000 && 0x5FF8 <= 0x5FFF) ? 1ULL : 0ULL;
+        r->GuestRspAlignmentOk = ((0x5FF8 & 0xF) == 0) ? 1ULL : 0ULL;
+        r->GuestRspBytesBelowTop = 0x5FFF - 0x5FF8;
+        r->GuestRspBytesAboveBase = 0x5FF8 - 0x5000;
+        r->GuestStackMarginOk = (r->GuestRspBytesAboveBase > 256) ? 1ULL : 0ULL;
+        r->GuestStackGuardEnabled = 0;
         r->AcpiReadPathPrepared = 1;
         r->AcpiFailureMarkersDefined = 1;
         r->RuntimeStillBlocked = 0;  // 5.0D-RUNTIME1: runtime was executed

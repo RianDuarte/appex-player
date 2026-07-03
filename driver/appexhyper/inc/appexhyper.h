@@ -5067,6 +5067,19 @@ typedef struct _APPEX_50D_ACPI_CONSUME_RESULT {
     UINT64 LastSsGuestRip;       // Guest RIP at time of #SS
     UINT64 LastSsGuestRsp;       // Guest RSP at time of #SS
     UINT64 LastSsErrorCode;      // #SS error code
+    // 5.1I-CRASH11: Guest stack audit and hardening fields
+    UINT64 GuestStackBaseGpa;          // Stack base GPA (redundant with GuestStackBase for clarity)
+    UINT64 GuestStackTopGpa;           // Stack top GPA (redundant with GuestStackTop for clarity)
+    UINT64 GuestStackSizeBytes;        // Stack total size in bytes
+    UINT64 GuestRspInsideStack;        // 1 = RSP is within [Base, Top]
+    UINT64 GuestRspAlignmentOk;        // 1 = RSP is 16-byte aligned
+    UINT64 GuestRspBytesBelowTop;      // bytes between RSP and top boundary
+    UINT64 GuestRspBytesAboveBase;     // bytes between base and RSP
+    UINT64 GuestStackMinObservedRsp;   // lowest RSP observed during runtime (0 = not tracked)
+    UINT64 GuestStackMaxObservedRsp;   // highest RSP observed during runtime (0 = not tracked)
+    UINT64 GuestStackLowWatermarkBytes;// minimum free bytes below RSP during runtime
+    UINT64 GuestStackMarginOk;         // 1 = stack margin is sufficient (>256 bytes below RSP)
+    UINT64 GuestStackGuardEnabled;     // 1 = stack guard page or canary active
 } APPEX_50D_ACPI_CONSUME_RESULT;
 typedef APPEX_50D_ACPI_CONSUME_RESULT *PAPPEX_50D_ACPI_CONSUME_RESULT;
 
