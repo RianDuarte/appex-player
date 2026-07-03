@@ -285,6 +285,8 @@ extern "C" {
 #define IOCTL_APPEX_51I_FIRST_LINUX_RUNTIME                      CTL_CODE(FILE_DEVICE_UNKNOWN, 0x8BB, METHOD_BUFFERED, FILE_ANY_ACCESS)
 #define IOCTL_APPEX_FREE_GUEST_REGIONS    CTL_CODE(FILE_DEVICE_UNKNOWN, 0x826, METHOD_BUFFERED, FILE_ANY_ACCESS)
 #define IOCTL_APPEX_GET_GUEST_REGIONS     CTL_CODE(FILE_DEVICE_UNKNOWN, 0x827, METHOD_BUFFERED, FILE_ANY_ACCESS)
+// Fase 5.1K: VMX lifecycle audit-only
+#define IOCTL_APPEX_51K_VMX_LIFECYCLE_AUDIT CTL_CODE(FILE_DEVICE_UNKNOWN, 0x8BC, METHOD_BUFFERED, FILE_ANY_ACCESS)
 
 // Driver version
 #define APPEX_DRIVER_VERSION_MAJOR 0
@@ -6686,6 +6688,98 @@ typedef struct _APPEX_51H_FIRST_LINUX_VMLAUNCH_RESULT {
     UINT64 CleanupIdempotent;            // 1 = cleanup can run multiple times safely
 } APPEX_51H_FIRST_LINUX_VMLAUNCH_RESULT;
 typedef APPEX_51H_FIRST_LINUX_VMLAUNCH_RESULT *PAPPEX_51H_FIRST_LINUX_VMLAUNCH_RESULT;
+
+// Fase 5.1K: VMX Lifecycle Audit Result
+#define APPEX_51K_MAGIC                     0x4B353150  // "51KP"
+#define APPEX_51K_VERSION                   1
+#define APPEX_51K_FAIL_FIXED_BITS           0x00000001ULL
+#define APPEX_51K_FAIL_LIFECYCLE            0x00000002ULL
+#define APPEX_51K_FAIL_CLEANUP_ORDER        0x00000004ULL
+#define APPEX_51K_FAIL_CLEANUP_NOT_IDEMP    0x00000008ULL
+#define APPEX_51K_FAIL_VMXE_MANUAL_CLEAR    0x00000010ULL
+#define APPEX_51K_FAIL_INVEPT_NOT_SUPP      0x00000020ULL
+#define APPEX_51K_FAIL_EPT_NOT_SUPP         0x00000040ULL
+#define APPEX_51K_FAIL_MSR_BITMAP_NOT_SUPP  0x00000080ULL
+#define APPEX_51K_FAIL_SECONDARY_CTLS       0x00000100ULL
+#define APPEX_51K_FAIL_TRUE_CTLS            0x00000200ULL
+
+typedef struct _APPEX_51K_VMX_LIFECYCLE_AUDIT_RESULT {
+    // Identification
+    UINT32  Magic;
+    UINT32  StructSize;
+    UINT32  Version;
+    UINT32  AuditOnly;
+    UINT64  RuntimeExecuted;
+    UINT64  VmlaunchExecuted;
+    UINT64  FailureMask;
+
+    // Safety switches
+    UINT64  UnsafeRuntimeBlocked;
+    UINT64  LinuxSparseBlocked;
+    UINT64  LinuxVmcsDryRunBlocked;
+    UINT64  LinuxRuntimeBlocked;
+
+    // CR0/CR4 fixed bits
+    UINT64  Cr0Fixed0;
+    UINT64  Cr0Fixed1;
+    UINT64  Cr4Fixed0;
+    UINT64  Cr4Fixed1;
+    UINT64  HostCr0Raw;
+    UINT64  HostCr0Adjusted;
+    UINT64  HostCr0FixedBitsOk;
+    UINT64  HostCr4Raw;
+    UINT64  HostCr4Adjusted;
+    UINT64  HostCr4FixedBitsOk;
+    UINT64  GuestCr0Raw;
+    UINT64  GuestCr0Adjusted;
+    UINT64  GuestCr0FixedBitsOk;
+    UINT64  GuestCr4Raw;
+    UINT64  GuestCr4Adjusted;
+    UINT64  GuestCr4FixedBitsOk;
+
+    // MSR capabilities
+    UINT64  VmxBasic;
+    UINT64  TrueControlsAvailable;
+    UINT64  EptSupported;
+    UINT64  InveptSupported;
+    UINT64  InveptAllContextSupported;
+    UINT64  MsrBitmapsSupported;
+    UINT64  SecondaryControlsSupported;
+    UINT64  UnrestrictedGuestSupported;
+
+    // Lifecycle
+    UINT64  VmxLifecycleAuditPassed;
+    UINT64  VmxonLifecycleValid;
+    UINT64  VmcsLifecycleValid;
+    UINT64  CleanupOrderValid;
+    UINT64  CleanupIdempotent;
+    UINT64  WillNotClearVmxeManually;
+
+    // MSR bitmaps
+    UINT64  MsrBitmapAuditPassed;
+    UINT64  MsrBitmapAllocated;
+    UINT64  MsrBitmapSize;
+    UINT64  MsrBitmapPa;
+    UINT64  MsrBitmapFreed;
+
+    // INVEPT
+    UINT64  InveptAuditPassed;
+    UINT64  InveptWillUseAllContext;
+    UINT64  InveptExecutedInThisPhase;
+
+    // Baseline
+    UINT64  StableBaselinePhase;
+    UINT64  StableBaselineRuntime;
+    UINT64  RollbackRuntime;
+
+    // Pin/Proc/Exit/Entry controls for diagnostics
+    UINT64  PinBasedCtls;
+    UINT64  CpuBasedCtls;
+    UINT64  CpuBasedCtls2;
+    UINT64  ExitCtls;
+    UINT64  EntryCtls;
+} APPEX_51K_VMX_LIFECYCLE_AUDIT_RESULT;
+typedef APPEX_51K_VMX_LIFECYCLE_AUDIT_RESULT *PAPPEX_51K_VMX_LIFECYCLE_AUDIT_RESULT;
 
 #ifdef __cplusplus
 }
