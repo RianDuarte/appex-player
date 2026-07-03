@@ -295,6 +295,8 @@ extern "C" {
 #define IOCTL_APPEX_51N_EPT_BUILDER_AUDIT    CTL_CODE(FILE_DEVICE_UNKNOWN, 0x8BF, METHOD_BUFFERED, FILE_ANY_ACCESS)
 // Fase 5.1N-FIX1: EPT split/MTRR/controls advanced audit
 #define IOCTL_APPEX_51N_FIX1_EPT_ADVANCED_AUDIT CTL_CODE(FILE_DEVICE_UNKNOWN, 0x8C0, METHOD_BUFFERED, FILE_ANY_ACCESS)
+// Fase 5.1OSS-REFCORE1: OSS refcore audit-only
+#define IOCTL_APPEX_51OSS_REFCORE_AUDIT       CTL_CODE(FILE_DEVICE_UNKNOWN, 0x8C2, METHOD_BUFFERED, FILE_ANY_ACCESS)
 
 // Driver version
 #define APPEX_DRIVER_VERSION_MAJOR 0
@@ -7255,6 +7257,82 @@ typedef struct _APPEX_51N_FIX1_EPT_ADVANCED_AUDIT_RESULT {
     UINT64  CleanupDoubleFreeDetected;
 } APPEX_51N_FIX1_EPT_ADVANCED_AUDIT_RESULT;
 typedef APPEX_51N_FIX1_EPT_ADVANCED_AUDIT_RESULT *PAPPEX_51N_FIX1_EPT_ADVANCED_AUDIT_RESULT;
+
+// Fase 5.1OSS-REFCORE1: OSS RefCore Audit Result
+#define APPEX_51OSS_REFCORE_MAGIC              0x4F535352ULL
+#define APPEX_51OSS_REFCORE_VERSION            1
+
+typedef struct _APPEX_51OSS_REFCORE_AUDIT_RESULT {
+    UINT32  Magic;
+    UINT32  StructSize;
+    UINT32  Version;
+    UINT32  AuditOnly;
+    UINT64  RuntimeExecuted;
+    UINT64  VmxonExecuted;
+    UINT64  VmwriteExecuted;
+    UINT64  VmlaunchExecuted;
+    UINT64  FailureMask;
+    UINT64  WarningMask;
+
+    // License audit
+    UINT64  HvppLicenseFound;
+    UINT64  JonomangoLicenseFound;
+    UINT64  GplCodeCopied;
+    UINT64  LicenseAuditPassed;
+
+    // Refcore status
+    UINT64  RefCoreCompiled;
+    UINT64  RefCoreIsolated;
+    UINT64  RefCoreUsedForRuntime;
+    UINT64  RefCoreAuditPassed;
+
+    // CR fixed
+    UINT64  RefCr0AdjustedOk;
+    UINT64  RefCr4AdjustedOk;
+    UINT64  RefFixedBitsMatch51K;
+
+    // Controls
+    UINT64  RefPinControlsOk;
+    UINT64  RefPrimaryControlsOk;
+    UINT64  RefSecondaryControlsOk;
+    UINT64  RefExitControlsOk;
+    UINT64  RefEntryControlsOk;
+    UINT64  RefControlsAuditPassed;
+
+    // VMCS
+    UINT64  RefHostStatePlanOk;
+    UINT64  RefGuestStatePlanOk;
+    UINT64  RefSegmentStateOk;
+    UINT64  RefGdtrIdtrOk;
+    UINT64  RefVmcsStateAuditPassed;
+
+    // EPT
+    UINT64  RefEptPlanOk;
+    UINT64  RefEptpOk;
+    UINT64  RefEptUses2MbPages;
+    UINT64  RefEptCleanupOk;
+    UINT64  RefEptAuditPassed;
+
+    // Per-CPU
+    UINT64  RefPerCpuPlanOk;
+    UINT64  RefSystemCr3Compatible;
+    UINT64  RefHostStackCompatible;
+    UINT64  RefMsrBitmapCompatible;
+    UINT64  RefPerCpuAuditPassed;
+
+    // Comparison
+    UINT64  CustomCoreStillEnabledForBaseline;
+    UINT64  AdvancedCustomCoreBlocked;
+    UINT64  RefCoreReadyForNextPhase;
+
+    // Safety
+    UINT64  LinuxRuntimeBlocked;
+    UINT64  SparsePreflightBlocked;
+    UINT64  VmcsDryRunBlocked;
+    UINT64  UnsafeRuntimeBlocked;
+    UINT64  Ioctl8b1Blocked;
+} APPEX_51OSS_REFCORE_AUDIT_RESULT;
+typedef APPEX_51OSS_REFCORE_AUDIT_RESULT *PAPPEX_51OSS_REFCORE_AUDIT_RESULT;
 
 #ifdef __cplusplus
 }

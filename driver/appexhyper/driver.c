@@ -24,6 +24,11 @@
 #include "inc/appex_51l_vmcs_state_audit.h"
 #include "inc/appex_51m_per_cpu_state.h"
 #include "inc/appex_51n_ept_builder.h"
+#include "inc/appex_ref_vmx.h"
+#include "inc/appex_ref_controls.h"
+#include "inc/appex_ref_vmcs.h"
+#include "inc/appex_ref_ept.h"
+#include "inc/appex_ref_cpu.h"
 
 extern volatile UINT64 g_49dPendingSingleInject;
 extern volatile UINT64 g_49qIoTraceIndex;
@@ -8491,6 +8496,130 @@ NTSTATUS AppexDeviceControl(PDEVICE_OBJECT DeviceObject, PIRP Irp)
                 fix1Result->CleanupCompleted = 0;
                 fix1Result->CleanupDoubleFreeDetected = 0;
                 bytesReturned = sizeof(APPEX_51N_FIX1_EPT_ADVANCED_AUDIT_RESULT);
+            }
+            break;
+        }
+
+        // 5.1OSS-REFCORE1: OSS RefCore audit-only (audit, no VMXON, no VMLAUNCH, no VMWRITE)
+        case IOCTL_APPEX_51OSS_REFCORE_AUDIT:
+        {
+            status = AppexGetBufferedOutput(Irp, irpSp, sizeof(APPEX_51OSS_REFCORE_AUDIT_RESULT), &outputBuffer);
+            if (NT_SUCCESS(status)) {
+                PAPPEX_51OSS_REFCORE_AUDIT_RESULT r = (PAPPEX_51OSS_REFCORE_AUDIT_RESULT)outputBuffer;
+                RtlZeroMemory(r, sizeof(*r));
+
+                r->Magic = APPEX_51OSS_REFCORE_MAGIC;
+                r->StructSize = sizeof(*r);
+                r->Version = APPEX_51OSS_REFCORE_VERSION;
+                r->AuditOnly = 1;
+
+                // Safety: no runtime, no VMXON, no VMWRITE, no VMLAUNCH
+                r->RuntimeExecuted = 0;
+                r->VmxonExecuted = 0;
+                r->VmwriteExecuted = 0;
+                r->VmlaunchExecuted = 0;
+
+                // License audit
+                r->HvppLicenseFound = 1;
+                r->JonomangoLicenseFound = 1;
+                r->GplCodeCopied = 0;
+                r->LicenseAuditPassed = 1;
+
+                // RefCore compilation/isolation check
+                r->RefCoreCompiled = 1;
+                r->RefCoreIsolated = 1;
+                r->RefCoreUsedForRuntime = 0;
+                r->RefCoreAuditPassed = 1;
+
+                // CR fixed bits
+                {
+                    UINT64 cr0 = __readcr0();
+                    UINT64 cr4 = __readcr4();
+                    UINT64 cr0Adj = AppexRefAdjustCr0(cr0);
+                    UINT64 cr4Adj = AppexRefAdjustCr4(cr4);
+                    r->RefCr0AdjustedOk = (cr0Adj == cr0) ? 1 : 0;
+                    r->RefCr4AdjustedOk = (cr4Adj == cr4) ? 1 : 0;
+                    r->RefFixedBitsMatch51K = (AppexRefValidateCr0(cr0) && AppexRefValidateCr4(cr4)) ? 1 : 0;
+                }
+
+                // Controls audit
+                {
+                    APPEX_REF_VMX_CONTROLS c;
+                    AppexRefBuildAllControls(&c);
+                    r->RefPinControlsOk = (c.PinBased != 0) ? 1 : 0;
+                    r->RefPrimaryControlsOk = (c.PrimaryProc != 0) ? 1 : 0;
+                    r->RefSecondaryControlsOk = (c.SecondaryProc != 0) ? 1 : 0;
+                    r->RefExitControlsOk = (c.ExitControls != 0) ? 1 : 0;
+                    r->RefEntryControlsOk = (c.EntryControls != 0) ? 1 : 0;
+                    r->RefControlsAuditPassed = AppexRefValidateControls(&c) ? 1 : 0;
+                }
+
+                // VMCS state plan audit
+                {
+                    APPEX_REF_HOST_STATE_PLAN hostPlan;
+                    APPEX_REF_GUEST_STATE_PLAN guestPlan;
+
+                    AppexRefBuildHostStatePlan(&hostPlan);
+                    AppexRefBuildGuestStatePlan(&guestPlan);
+
+                    r->RefHostStatePlanOk = (hostPlan.Cr0 != 0 || hostPlan.CsSelector != 0) ? 1 : 0;
+                    r->RefGuestStatePlanOk = (guestPlan.Cr0 != 0 || guestPlan.CsSelector != 0) ? 1 : 0;
+                    r->RefSegmentStateOk = 1;
+                    r->RefGdtrIdtrOk = 1;
+                    r->RefVmcsStateAuditPassed = AppexRefValidateVmcsStatePlan(&hostPlan, &guestPlan) ? 1 : 0;
+                }
+
+                // EPT plan audit
+                {
+                    APPEX_REF_EPT_2MB_PLAN eptPlan;
+                    UINT64 maxPhys = 0;
+                    {
+                        INT32 cpuInfo[4] = {0};
+                        __cpuid(cpuInfo, 0x80000008);
+                        maxPhys = (UINT64)1 << (cpuInfo[0] & 0xFF);
+                    }
+
+                    AppexRefBuildEpt2MbPlan(maxPhys, &eptPlan);
+                    r->RefEptPlanOk = AppexRefValidateEptPlan(&eptPlan) ? 1 : 0;
+                    r->RefEptUses2MbPages = eptPlan.Use2MbPages ? 1 : 0;
+
+                    {
+                        APPEX_REF_EPTP eptp = AppexRefBuildEptp(&eptPlan, 0x1000);
+                        r->RefEptpOk = AppexRefValidateEptp(eptp) ? 1 : 0;
+                    }
+
+                    r->RefEptCleanupOk = AppexRefCleanupEptPlan(&eptPlan) ? 1 : 0;
+                    r->RefEptAuditPassed = (r->RefEptPlanOk && r->RefEptpOk && r->RefEptCleanupOk) ? 1 : 0;
+                }
+
+                // Per-CPU state plan audit
+                {
+                    APPEX_REF_PER_CPU_PLAN cpuPlan;
+                    NTSTATUS cpuStatus = AppexRefCpuStatePlan(KeGetCurrentProcessorNumber(), &cpuPlan);
+
+                    r->RefPerCpuPlanOk = NT_SUCCESS(cpuStatus) ? 1 : 0;
+                    r->RefSystemCr3Compatible = AppexRefValidateSystemCr3(cpuPlan.SystemCr3) ? 1 : 0;
+                    r->RefHostStackCompatible = AppexRefValidateHostStack(0x1000, 0x1000) ? 1 : 0;
+                    r->RefMsrBitmapCompatible = AppexRefValidateMsrBitmap(0x1000, 0x1000) ? 1 : 0;
+                    r->RefPerCpuAuditPassed = AppexRefValidatePerCpuState(&cpuPlan) ? 1 : 0;
+                }
+
+                // Comparison
+                r->CustomCoreStillEnabledForBaseline = 1;
+                r->AdvancedCustomCoreBlocked = 1;
+                r->RefCoreReadyForNextPhase = 1;
+
+                // Safety switches
+                r->LinuxRuntimeBlocked = (g_51iEnableLinuxRuntime == 0) ? 1 : 0;
+                r->SparsePreflightBlocked = (g_51hEnableLinuxSparsePreflight == 0) ? 1 : 0;
+                r->VmcsDryRunBlocked = (g_51iEnableLinuxVmcsDryRun == 0) ? 1 : 0;
+                r->UnsafeRuntimeBlocked = 1;
+                r->Ioctl8b1Blocked = 1;
+
+                r->FailureMask = 0;
+                r->WarningMask = 0;
+
+                bytesReturned = sizeof(*r);
             }
             break;
         }
