@@ -8396,6 +8396,7 @@ NTSTATUS Appex48vSectionedPayloadLoader(
         Result->FailureMask |= APPEX_48V_FAIL_VMLAUNCH;
         Result->VmcsBuildUnexpectedFailure = 14; // exception caught
         status = GetExceptionCode();
+        Result->FinalExitReason = (UINT64)status;  // store exception code for diagnostics
     }
 
     // 5.0D-CRASH4: Post-__try VMCS build check using InterlockedExchange (MSVC __leave bug workaround)

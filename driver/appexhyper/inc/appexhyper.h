@@ -5049,6 +5049,13 @@ typedef struct _APPEX_50D_ACPI_CONSUME_RESULT {
     UINT8  StableBaselineExpectedSerial[32];
     UINT64 BaselineRollbackRuntime;
     UINT64 BaselineRollbackAvailable;
+    // 5.1G-FIX4: VMCS build diagnostics (copied from base48v)
+    UINT64 VmcsBuildUnexpectedFailure;
+    UINT64 VmInstructionErrorAfterLaunch;
+    UINT64 VmcsBuildExceptionCode;
+    UINT64 VmxonSucceeded;
+    UINT64 VmcsBuildStep;
+    UINT64 VmcsBuildInstrError;
 } APPEX_50D_ACPI_CONSUME_RESULT;
 typedef APPEX_50D_ACPI_CONSUME_RESULT *PAPPEX_50D_ACPI_CONSUME_RESULT;
 

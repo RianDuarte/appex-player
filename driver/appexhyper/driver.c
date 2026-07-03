@@ -8643,9 +8643,13 @@ NTSTATUS Appex50dAcpiConsumeHandler(
         r->FinalExitBasicReason = r->FinalExitReasonRaw & 0xFFFF;
     r->VmlaunchSucceeded = base48v.VmlaunchSucceeded ? 1ULL : 0ULL;
     r->VmxoffSucceeded = base48v.VmxoffSucceeded ? 1ULL : 0ULL;
-    // Store VMCS build diagnostics in fields not overwritten by ACPI post-processing
-    // Store VMCS diagnostics in fields that will be overwritten by ACPI population
-    // This is a placeholder - actual diagnostics are captured from DbgPrint
+    // 5.1G-FIX4: copy VMCS diagnostics from base48v
+    r->VmcsBuildUnexpectedFailure = base48v.VmcsBuildUnexpectedFailure;
+    r->VmInstructionErrorAfterLaunch = base48v.VmInstructionErrorAfterLaunch;
+    r->VmcsBuildExceptionCode = base48v.FinalExitReason;  // carries exception code from __except handler
+    r->VmxonSucceeded = base48v.VmcsBuildUnexpectedFailure != 2 ? 1ULL : 0ULL;
+    r->VmcsBuildStep = base48v.VmcsBuildStep;
+    r->VmcsBuildInstrError = base48v.VmcsBuildInstrError;
     r->ExitTraceUsed = g_50aExitTraceIndex;
     r->ExitTraceOverflowCount = g_50bExitTraceOverflowCount;
     r->ExitTraceTruncated = g_50bExitTraceTruncated;
@@ -9634,7 +9638,7 @@ static NTSTATUS AppexHandle51cBootParamsAudit(
 #define BZI_RAMDISK_SIZE        0x21C   // UINT32
 #define BZI_RELOCATABLE_KERNEL  0x224   // UINT8
 #define BZI_KERNEL_ALIGNMENT    0x228   // UINT32
-#define BZI_INIT_SIZE           0x22C   // UINT32
+#define BZI_INIT_SIZE           0x260   // UINT32 (protocol >= 2.10, per kernel boot.rst)
 #define BZI_PAYLOAD_OFFSET      0x248   // UINT32 (protocol >= 2.01)
 #define BZI_PAYLOAD_LENGTH      0x24C   // UINT32 (protocol >= 2.01)
 #define BZI_SETUP_HEADER_LEN    0x250   // usable setup header length

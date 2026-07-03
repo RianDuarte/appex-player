@@ -166,6 +166,13 @@ int main() {
         for (UINT32 _i = 0; _i < r50dR.CleanSerialLength; _i++)
             printf("%c", r50dR.CleanSerial[_i] >= 32 ? (char)r50dR.CleanSerial[_i] : '?');
         printf("' ExitTraceUsed=%llu\n", r50dR.ExitTraceUsed);
+        // 5.1G-FIX4: VMCS diagnostics
+        printf("  VmcsBuildUnexpectedFailure=%llu\n", r50dR.VmcsBuildUnexpectedFailure);
+        printf("  VmInstructionErrorAfterLaunch=%llu\n", r50dR.VmInstructionErrorAfterLaunch);
+        printf("  VmcsBuildExceptionCode=0x%llX\n", r50dR.VmcsBuildExceptionCode);
+        printf("  VmxonSucceeded=%llu\n", r50dR.VmxonSucceeded);
+        printf("  VmcsBuildStep=%llu\n", r50dR.VmcsBuildStep);
+        printf("  VmcsBuildInstrError=%llu\n", r50dR.VmcsBuildInstrError);
         CloseHandle(d);
         printf("\nAPPEXHyper STOPPED\n");
         return 1;
