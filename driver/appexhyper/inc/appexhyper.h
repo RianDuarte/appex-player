@@ -6219,6 +6219,11 @@ extern volatile UINT64 g_50aExitTracePath[];
 #define APPEX_51H_MAX_EXITS                     256
 #define APPEX_51H_CMDLINE_MAX                   256
 
+// 5.1I-CRASH5: Safe preflight memory limits
+#define APPEX_51H_SAFE_PREFLIGHT_DEFAULT_RAM    (32ULL * 1024 * 1024)     // 32 MiB default
+#define APPEX_51H_SAFE_PREFLIGHT_MAX_RAM        (64ULL * 1024 * 1024)     // 64 MiB max
+#define APPEX_51H_FORBIDDEN_LARGE_RAM           (256ULL * 1024 * 1024)    // 256 MiB forbidden
+
 // Failure mask flags for 5.1H
 #define APPEX_51H_FAIL_INVALID_INPUT            0x00000001ULL
 #define APPEX_51H_FAIL_BZIMAGE_PARSE_FAILED     0x00000002ULL
@@ -6255,6 +6260,11 @@ extern volatile UINT64 g_50aExitTracePath[];
 #define APPEX_51H_FAIL_EPT_MAPPING_INVALID      0x80000000ULL
 #define APPEX_51H_FAIL_HOST_STACK_OVERFLOW      0x04000000ULL
 #define APPEX_51H_FAIL_VMCS_INVALID_GUEST_STATE 0x08000000ULL
+// 5.1I-CRASH5: Safe preflight failure flags
+#define APPEX_51H_FAIL_RAM_TOO_LARGE            0x0000040000000000ULL
+#define APPEX_51H_FAIL_LARGE_ALLOCATION_BLOCKED 0x0000080000000000ULL
+#define APPEX_51H_FAIL_SMALL_PREFLIGHT_DISABLED 0x0000100000000000ULL
+#define APPEX_51H_FAIL_POOL_BUDGET_EXCEEDED     0x0000200000000000ULL
 
 // Input struct for 5.1H/5.1I IOCTL — followed by bzImage bytes
 #define APPEX_51H_FLAG_EXECUTE_VMLAUNCH         0x00000001ULL
@@ -6479,6 +6489,33 @@ typedef struct _APPEX_51H_FIRST_LINUX_VMLAUNCH_RESULT {
     UINT64 CurrentIrqlAtEntry;
     UINT64 CurrentIrqlAtAllocation;
     UINT64 CurrentIrqlAtCleanup;
+    // 5.1I-CRASH5: Memory-safe small preflight diagnostics
+    UINT64 SmallPreflightEnabled;
+    UINT64 RequestedGuestRamBytes;
+    UINT64 EffectiveGuestRamBytes;
+    UINT64 MaxAllowedGuestRamBytes;
+    UINT64 LargeGuestRamRejected;
+    UINT64 PoolBudgetBytes;
+    UINT64 PoolBudgetExceeded;
+    UINT64 AllocationStrategy;
+    UINT64 SparseRegionCount;
+    UINT64 SparseTotalBytesAllocated;
+    UINT64 GuestRamBytesActuallyAllocated;
+    UINT64 KernelPayloadFitsEffectiveRam;
+    UINT64 KernelInitSizeFitsEffectiveRam;
+    UINT64 PreflightMemorySafe;
+    UINT64 PreflightNoLargeAllocation;
+    UINT64 PreflightNoVmlaunch;
+    UINT64 BootParamsRegionAllocated;
+    UINT64 CmdlineRegionAllocated;
+    UINT64 AcpiRegionAllocated;
+    UINT64 KernelRegionAllocated;
+    UINT64 StackRegionAllocated;
+    UINT64 EptRegionMappingMode;
+    UINT64 PoolAllocSucceeded;
+    UINT64 PoolAllocFailed;
+    UINT64 PoolAllocBytes;
+    UINT64 PoolAllocTag;
 } APPEX_51H_FIRST_LINUX_VMLAUNCH_RESULT;
 typedef APPEX_51H_FIRST_LINUX_VMLAUNCH_RESULT *PAPPEX_51H_FIRST_LINUX_VMLAUNCH_RESULT;
 

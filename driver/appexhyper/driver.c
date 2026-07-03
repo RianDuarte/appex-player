@@ -53,6 +53,12 @@ volatile UINT64 g_51iEnableLinuxRuntime = 0;
 // Preflight may only run in audit-only mode without large allocation.
 volatile UINT64 g_51hEnableLinuxPreflight = 0;
 
+// 5.1I-CRASH5: Small preflight kill switch — default 1 = ENABLED
+// Controls the memory-safe small guest RAM preflight (32 MiB default, 64 MiB max).
+// When enabled, the handler allows preflight with GuestRamBytes <= 64 MiB.
+// When disabled, all preflight is blocked regardless of size.
+volatile UINT64 g_51hEnableLinuxSmallPreflight = 1;
+
 // 5.0D-CRASH1: Kill switch for 0x8B4 runtime post-BSOD
 // Default 0 = BLOCKED. Set to 1 only after crash root cause is understood.
 volatile UINT64 g_50dEnableRuntime = 1;  // 5.0D-RUNTIME1: re-enabled after FIX3 kernel readiness validation
@@ -8425,6 +8431,9 @@ NTSTATUS AppexDeviceControl(PDEVICE_OBJECT DeviceObject, PIRP Irp)
                     r51->ExitTraceMax = APPEX_51H_MAX_EXITS;
                     r51->PreflightBlocked = (g_51hEnableLinuxPreflight == 0) ? 1ULL : 0ULL;
                     r51->LargeAllocationBlocked = r51->PreflightBlocked;
+                    r51->SmallPreflightEnabled = (g_51hEnableLinuxSmallPreflight != 0) ? 1ULL : 0ULL;
+                    r51->MaxAllowedGuestRamBytes = APPEX_51H_SAFE_PREFLIGHT_MAX_RAM;
+                    r51->PreflightNoVmlaunch = 1;
                     bytesReturned = sizeof(APPEX_51H_FIRST_LINUX_VMLAUNCH_RESULT);
                     status = STATUS_SUCCESS;
                 }
@@ -10241,9 +10250,9 @@ static NTSTATUS AppexHandle51hFirstLinuxVmlaunch(
     r->CurrentIrqlAtEntry = (UINT64)KeGetCurrentIrql();
     r->CurrentIrqlAtAllocation = 0;
     r->CurrentIrqlAtCleanup = 0;
-    r->PoolTagGuestRam = '51HG';
-    r->PoolTagEpt = '51EP';
-    r->PoolTagPfn = '51PF';
+    r->PoolTagGuestRam = '51HR';
+    r->PoolTagEpt = '51HE';
+    r->PoolTagPfn = '51HP';
     r->GuestRamAllocationAttempted = 0;
     r->GuestRamFreeAttempted = 0;
     r->MdlAllocated = 0;
@@ -10256,9 +10265,36 @@ static NTSTATUS AppexHandle51hFirstLinuxVmlaunch(
     r->EptPtPageCountAllocated = 0;
     r->CleanupEnterCount = 0;
     r->AllocationFailureStep = 0;
+    // 5.1I-CRASH5: Initialize memory-safe preflight diagnostics
+    r->SmallPreflightEnabled = 0;
+    r->RequestedGuestRamBytes = 0;
+    r->EffectiveGuestRamBytes = 0;
+    r->MaxAllowedGuestRamBytes = 0;
+    r->LargeGuestRamRejected = 0;
+    r->PoolBudgetBytes = 0;
+    r->PoolBudgetExceeded = 0;
+    r->AllocationStrategy = 0;
+    r->SparseRegionCount = 0;
+    r->SparseTotalBytesAllocated = 0;
+    r->GuestRamBytesActuallyAllocated = 0;
+    r->KernelPayloadFitsEffectiveRam = 0;
+    r->KernelInitSizeFitsEffectiveRam = 0;
+    r->PreflightMemorySafe = 0;
+    r->PreflightNoLargeAllocation = 0;
+    r->PreflightNoVmlaunch = 0;
+    r->BootParamsRegionAllocated = 0;
+    r->CmdlineRegionAllocated = 0;
+    r->AcpiRegionAllocated = 0;
+    r->KernelRegionAllocated = 0;
+    r->StackRegionAllocated = 0;
+    r->EptRegionMappingMode = 0;
+    r->PoolAllocSucceeded = 0;
+    r->PoolAllocFailed = 0;
+    r->PoolAllocBytes = 0;
+    r->PoolAllocTag = 0;
     r->InputValid = inputValid ? 1ULL : 0ULL;
     r->BzImageSize = inp->BzImageSize;
-    r->GuestRamBytes = (inp->GuestRamBytes > 0) ? inp->GuestRamBytes : (256ULL * 1024 * 1024);
+    r->GuestRamBytes = (inp->GuestRamBytes > 0) ? inp->GuestRamBytes : APPEX_51H_SAFE_PREFLIGHT_DEFAULT_RAM;
     r->KernelLoadGpa = (inp->ExpectedKernelLoadGpa != 0) ? inp->ExpectedKernelLoadGpa : 0x00100000ULL;
     executeVmlaunch = (inp->ExecuteVmlaunch == 1) ? TRUE : FALSE;
 
@@ -10322,32 +10358,101 @@ static NTSTATUS AppexHandle51hFirstLinuxVmlaunch(
     }
     r->LoaderStep = 4;
 
-    // 5.1I-CRASH4-NO_PAGES_AVAILABLE: Preflight kill switch
-    // If preflight is disabled, skip all large allocations and return blocked result
-    r->PreflightBlocked = (g_51hEnableLinuxPreflight == 0) ? 1ULL : 0ULL;
-    r->LargeAllocationBlocked = r->PreflightBlocked;
-    r->GuestRamAllocationAttempted = (g_51hEnableLinuxPreflight != 0) ? 1ULL : 0ULL;
-    r->GuestRamBytesRequested = guestRam;
-    if (g_51hEnableLinuxPreflight == 0) {
+    // ============================================================
+    // 5.1I-CRASH5: Memory-safe small preflight logic
+    // ============================================================
+    // Initialize all CRASH5 diagnostic fields
+    r->SmallPreflightEnabled = (g_51hEnableLinuxSmallPreflight != 0) ? 1ULL : 0ULL;
+    r->RequestedGuestRamBytes = guestRam;
+    r->MaxAllowedGuestRamBytes = APPEX_51H_SAFE_PREFLIGHT_MAX_RAM;
+    r->LargeGuestRamRejected = 0;
+    r->PreflightMemorySafe = 0;
+    r->PreflightNoLargeAllocation = 0;
+    r->PreflightNoVmlaunch = 0;
+    r->AllocationStrategy = 0;
+    r->GuestRamBytesActuallyAllocated = 0;
+
+    // Step A: Check if small preflight is enabled
+    if (g_51hEnableLinuxSmallPreflight == 0) {
+        r->PreflightBlocked = 1;
+        r->LargeAllocationBlocked = 1;
+        r->GuestRamAllocationAttempted = 0;
+        r->GuestRamBytesRequested = guestRam;
         r->SafeRuntime = 1; r->SafeAbort = 1;
-        r->FailureMask |= APPEX_51H_FAIL_PREFLIGHT_BLOCKED | APPEX_51H_FAIL_SAFE_ABORT;
+        r->FailureMask |= APPEX_51H_FAIL_SMALL_PREFLIGHT_DISABLED | APPEX_51H_FAIL_SAFE_ABORT;
         r->NoBsodObserved = 1;
         r->GuestRamAllocationSucceeded = 0;
         r->GuestRamFreed = 0;
         goto cleanup;
     }
 
+    // Step B: Apply safe default if GuestRamBytes is 0
+    if (guestRam == 0) {
+        guestRam = APPEX_51H_SAFE_PREFLIGHT_DEFAULT_RAM;
+        r->GuestRamBytes = guestRam;
+    }
+    r->EffectiveGuestRamBytes = guestRam;
+
+    // Step C: Check for forbidden large RAM (256 MiB)
+    if (guestRam >= APPEX_51H_FORBIDDEN_LARGE_RAM) {
+        r->LargeGuestRamRejected = 1;
+        r->LargeAllocationBlocked = 1;
+        r->PreflightBlocked = 1;
+        r->SafeRuntime = 1; r->SafeAbort = 1;
+        r->FailureMask |= APPEX_51H_FAIL_LARGE_ALLOCATION_BLOCKED | APPEX_51H_FAIL_SAFE_ABORT;
+        r->NoBsodObserved = 1;
+        r->GuestRamAllocationSucceeded = 0;
+        r->GuestRamFreed = 0;
+        goto cleanup;
+    }
+
+    // Step D: Check if requested RAM exceeds max safe limit
+    if (guestRam > APPEX_51H_SAFE_PREFLIGHT_MAX_RAM) {
+        r->LargeGuestRamRejected = 1;
+        r->SafeRuntime = 1; r->SafeAbort = 1;
+        r->FailureMask |= APPEX_51H_FAIL_RAM_TOO_LARGE | APPEX_51H_FAIL_SAFE_ABORT;
+        r->NoBsodObserved = 1;
+        r->GuestRamAllocationSucceeded = 0;
+        r->GuestRamFreed = 0;
+        goto cleanup;
+    }
+
+    // Step E: Verify kernel fits in guest RAM
+    kernelEnd = r->KernelLoadGpa + initSize;
+    r->KernelPayloadFitsEffectiveRam = (kernelEnd <= guestRam) ? 1ULL : 0ULL;
+    r->KernelInitSizeFitsEffectiveRam = r->KernelPayloadFitsEffectiveRam;
+    if (!r->KernelPayloadFitsEffectiveRam) {
+        r->SafeRuntime = 1; r->SafeAbort = 1;
+        r->FailureMask |= APPEX_51H_FAIL_NOT_BOOT_CANDIDATE | APPEX_51H_FAIL_SAFE_ABORT;
+        r->LoaderStep = 5; r->LoaderStatus = 5;
+        goto cleanup;
+    }
+
     // ============================================================
-    // STEP 2: Allocate Guest RAM (256 MiB)
+    // STEP 2: Allocate Guest RAM (small safe budget)
     // ============================================================
     r->LoaderStep = 10;
+    r->PreflightNoLargeAllocation = 1;
+    r->PreflightNoVmlaunch = 1;
     r->GuestRamAllocationAttempted = 1;
     r->GuestRamBytesRequested = guestRam;
     r->CurrentIrqlAtAllocation = (UINT64)KeGetCurrentIrql();
+    r->AllocationStrategy = 1; // 1 = small contiguous virtual buffer
+
     allocBytes = (SIZE_T)guestRam;
-    guestRamVa = ExAllocatePoolWithTag(NonPagedPoolNx, allocBytes, '51HG');
+    // Use ExAllocatePool2 if available (preferred), fallback to ExAllocatePoolWithTag
+#if defined(_WIN32_WINNT_WIN10) && _WIN32_WINNT >= _WIN32_WINNT_WIN10_RS5
+    guestRamVa = ExAllocatePool2(POOL_FLAG_NON_PAGED, allocBytes, '51HR');
+#else
+    guestRamVa = ExAllocatePoolWithTag(NonPagedPoolNx, allocBytes, '51HR');
+#endif
+    r->PoolAllocSucceeded = (guestRamVa != NULL) ? 1ULL : 0ULL;
+    r->PoolAllocFailed = (guestRamVa == NULL) ? 1ULL : 0ULL;
+    r->PoolAllocBytes = (guestRamVa != NULL) ? (UINT64)allocBytes : 0ULL;
+    r->PoolAllocTag = '51HR';
     r->GuestRamAllocated = (guestRamVa != NULL) ? 1ULL : 0ULL;
     r->GuestRamAllocationSucceeded = r->GuestRamAllocated;
+    r->GuestRamBytesActuallyAllocated = (guestRamVa != NULL) ? (UINT64)allocBytes : 0ULL;
     if (guestRamVa == NULL) {
         r->SafeRuntime = 1; r->SafeAbort = 1;
         r->AllocationFailureStep = 10;
@@ -10356,6 +10461,8 @@ static NTSTATUS AppexHandle51hFirstLinuxVmlaunch(
     }
     RtlZeroMemory(guestRamVa, allocBytes);
     guestRamPa = MmGetPhysicalAddress(guestRamVa);
+    r->PreflightMemorySafe = 1;
+    r->GuestRamFreed = 0;
     r->LoaderStep = 12;
 
     // ============================================================
@@ -10363,15 +10470,16 @@ static NTSTATUS AppexHandle51hFirstLinuxVmlaunch(
     // ============================================================
     r->LoaderStep = 20;
     r->EptBuilt = 1;
+    r->EptRegionMappingMode = 1; // 1 = identity map
     guestRamPages2m = (guestRam + 0x1FFFFF) >> 21;
     eptBuildOk = TRUE;
-    eptPml4Va = ExAllocatePoolWithTag(NonPagedPoolNx, 0x1000, '51EP');
+    eptPml4Va = ExAllocatePoolWithTag(NonPagedPoolNx, 0x1000, '51HE');
     if (eptPml4Va == NULL) { eptBuildOk = FALSE; r->EptPml4Allocated = 0; goto ept_fail; }
     r->EptPml4Allocated = 1;
     RtlZeroMemory(eptPml4Va, 0x1000);
     eptPml4Pa = MmGetPhysicalAddress(eptPml4Va);
-    eptPdptVa = ExAllocatePoolWithTag(NonPagedPoolNx, 0x1000, '51EP');
-    if (eptPdptVa == NULL) { ExFreePoolWithTag(eptPml4Va, '51EP'); r->EptPml4Allocated = 0; eptBuildOk = FALSE; r->EptPdptAllocated = 0; goto ept_fail; }
+    eptPdptVa = ExAllocatePoolWithTag(NonPagedPoolNx, 0x1000, '51HE');
+    if (eptPdptVa == NULL) { ExFreePoolWithTag(eptPml4Va, '51HE'); r->EptPml4Allocated = 0; eptBuildOk = FALSE; r->EptPdptAllocated = 0; goto ept_fail; }
     r->EptPdptAllocated = 1;
     RtlZeroMemory(eptPdptVa, 0x1000);
     eptPdptPa = MmGetPhysicalAddress(eptPdptVa);
@@ -10379,15 +10487,15 @@ static NTSTATUS AppexHandle51hFirstLinuxVmlaunch(
                           APPEX_EPT_ENTRY_WRITABLE | APPEX_EPT_ENTRY_EXECUTABLE |
                           APPEX_EPT_ENTRY_MT_WB | APPEX_EPT_ENTRY_IPAT;
     pdCount = (guestRamPages2m + 511) / 512;
-    pdVas = (PVOID *)ExAllocatePoolWithTag(NonPagedPoolNx, (ULONG)(pdCount * sizeof(PVOID)), '51EP');
-    if (pdVas == NULL) { ExFreePoolWithTag(eptPml4Va, '51EP'); ExFreePoolWithTag(eptPdptVa, '51EP'); eptBuildOk = FALSE; goto ept_fail; }
+    pdVas = (PVOID *)ExAllocatePoolWithTag(NonPagedPoolNx, (ULONG)(pdCount * sizeof(PVOID)), '51HE');
+    if (pdVas == NULL) { ExFreePoolWithTag(eptPml4Va, '51HE'); ExFreePoolWithTag(eptPdptVa, '51HE'); eptBuildOk = FALSE; goto ept_fail; }
     RtlZeroMemory(pdVas, pdCount * sizeof(PVOID));
     for (fi = 0; fi < pdCount; fi++) {
-        pdVa = ExAllocatePoolWithTag(NonPagedPoolNx, 0x1000, '51EP');
+        pdVa = ExAllocatePoolWithTag(NonPagedPoolNx, 0x1000, '51HE');
         if (pdVa == NULL) {
-            for (fi = 0; fi < pdCount; fi++) { if (pdVas[fi]) ExFreePoolWithTag(pdVas[fi], '51EP'); }
-            ExFreePoolWithTag(pdVas, '51EP');
-            ExFreePoolWithTag(eptPml4Va, '51EP'); ExFreePoolWithTag(eptPdptVa, '51EP');
+            for (fi = 0; fi < pdCount; fi++) { if (pdVas[fi]) ExFreePoolWithTag(pdVas[fi], '51HE'); }
+            ExFreePoolWithTag(pdVas, '51HE');
+            ExFreePoolWithTag(eptPml4Va, '51HE'); ExFreePoolWithTag(eptPdptVa, '51HE');
             r->EptPml4Allocated = 0; r->EptPdptAllocated = 0; r->EptPdAllocated = 0;
             eptBuildOk = FALSE; goto ept_fail;
         }
@@ -10413,7 +10521,7 @@ static NTSTATUS AppexHandle51hFirstLinuxVmlaunch(
     r->EptBuildSucceeded = 1;
 ept_fail:
     if (!eptBuildOk) {
-        if (guestRamVa) { ExFreePoolWithTag(guestRamVa, '51HG'); guestRamVa = NULL; }
+        if (guestRamVa) { ExFreePoolWithTag(guestRamVa, '51HR'); guestRamVa = NULL; }
         r->SafeRuntime = 1; r->SafeAbort = 1;
         r->FailureMask |= APPEX_51H_FAIL_EPT_BUILD_FAILED | APPEX_51H_FAIL_SAFE_ABORT;
         r->EptBuildSucceeded = 0;
@@ -10823,17 +10931,17 @@ cleanup:
     __try {
         if (guestRamVa) {
             r->GuestRamFreeAttempted = 1;
-            ExFreePoolWithTag(guestRamVa, '51HG');
+            ExFreePoolWithTag(guestRamVa, '51HR');
             r->GuestRamFreed = 1;
             r->GuestRamFreedDiag = 1;
         }
         if (pdVas) {
-            for (fi = 0; fi < pdCount; fi++) { if (pdVas[fi]) ExFreePoolWithTag(pdVas[fi], '51EP'); }
-            ExFreePoolWithTag(pdVas, '51EP');
+            for (fi = 0; fi < pdCount; fi++) { if (pdVas[fi]) ExFreePoolWithTag(pdVas[fi], '51HE'); }
+            ExFreePoolWithTag(pdVas, '51HE');
             r->EptFreed = 1;
         }
-        if (eptPdptVa) { ExFreePoolWithTag(eptPdptVa, '51EP'); r->EptFreed = 1; }
-        if (eptPml4Va) { ExFreePoolWithTag(eptPml4Va, '51EP'); r->EptFreed = 1; }
+        if (eptPdptVa) { ExFreePoolWithTag(eptPdptVa, '51HE'); r->EptFreed = 1; }
+        if (eptPml4Va) { ExFreePoolWithTag(eptPml4Va, '51HE'); r->EptFreed = 1; }
         if (hostStackAlloc) ExFreePoolWithTag(hostStackAlloc, '51HS');
         if (vmcsBuilt) {
             __vmx_vmclear(&vmcsPa);
