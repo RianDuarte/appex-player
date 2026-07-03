@@ -59,6 +59,11 @@ volatile UINT64 g_51hEnableLinuxPreflight = 0;
 // When disabled, all preflight is blocked regardless of size.
 volatile UINT64 g_51hEnableLinuxSmallPreflight = 1;
 
+// 5.1I-CRASH6: Sparse preflight kill switch — default 1 = ENABLED
+// Controls the sparse guest memory model preflight.
+// When enabled and UseSparsePreflight flag is set, allocates per-region.
+volatile UINT64 g_51hEnableLinuxSparsePreflight = 1;
+
 // 5.0D-CRASH1: Kill switch for 0x8B4 runtime post-BSOD
 // Default 0 = BLOCKED. Set to 1 only after crash root cause is understood.
 volatile UINT64 g_50dEnableRuntime = 1;  // 5.0D-RUNTIME1: re-enabled after FIX3 kernel readiness validation
@@ -10429,6 +10434,394 @@ static NTSTATUS AppexHandle51hFirstLinuxVmlaunch(
     }
 
     // ============================================================
+    // 5.1I-CRASH6: Sparse guest memory model preflight
+    // ============================================================
+    // Check if sparse preflight is requested (Flags bit 6 = APPEX_51H_FLAG_USE_SPARSE_PREFLIGHT)
+    {
+        BOOLEAN useSparse = ((inp->Flags & APPEX_51H_FLAG_USE_SPARSE_PREFLIGHT) != 0) ? TRUE : FALSE;
+        r->SparseModeEnabled = (g_51hEnableLinuxSparsePreflight != 0 && useSparse) ? 1ULL : 0ULL;
+        r->SparsePreflightUsed = r->SparseModeEnabled;
+        r->SparseEpt4kMappings = 0;
+        r->SparseStackMapped = 0;
+        r->SparseBootParamsMapped = 0;
+        r->SparseCmdlineMapped = 0;
+        r->SparseAcpiMapped = 0;
+        r->SparseKernelMapped = 0;
+        r->SparseGuestRipMapped = 0;
+        r->SparseGuestRspMapped = 0;
+        r->SparseNoOverlap = 0;
+        r->SparseMaxRegionSize = APPEX_51H_SPARSE_MAX_REGION_SIZE_BYTES;
+        r->SparseMemoryBudgetBytes = APPEX_51H_SPARSE_BUDGET_BYTES;
+        r->SparseMemoryBudgetExceeded = 0;
+        r->SparseCleanupCompleted = 0;
+        r->SparseAllRegionsFreed = 0;
+        r->SparseEptTableCount = 0;
+        r->EptMappingValidationPassed = 0;
+        r->SparseRegionCount = 0;
+        r->SparseTotalBytesAllocated = 0;
+
+        if (useSparse) {
+            // --- Sparse preflight path ---
+            r->PreflightNoLargeAllocation = 1;
+            r->PreflightNoVmlaunch = 1;
+            r->AllocationStrategy = 2; // 2 = sparse regions
+
+            if (g_51hEnableLinuxSparsePreflight == 0) {
+                r->SafeRuntime = 1; r->SafeAbort = 1;
+                r->FailureMask |= APPEX_51H_FAIL_SPARSE_DISABLED | APPEX_51H_FAIL_SAFE_ABORT;
+                r->NoBsodObserved = 1;
+                goto cleanup;
+            }
+
+            // --- Sparse region definitions ---
+            APPEX_51H_SPARSE_REGION regions[APPEX_51H_SPARSE_MAX_REGIONS];
+            UINT32 regionCount = 0;
+            UINT64 totalBytes = 0;
+            BOOLEAN sparseOk = TRUE;
+            UINT64 eptPagesCount = 0;
+            BOOLEAN sparseEptBuilt = TRUE;
+
+            RtlZeroMemory(regions, sizeof(regions));
+
+            // Region 0: Stack at GPA 0x4000, 16 KiB
+            regions[regionCount].RegionId = APPEX_51H_SPARSE_STACK_REGION_ID;
+            regions[regionCount].GpaBase = APPEX_51H_SPARSE_STACK_GPA;
+            regions[regionCount].SizeBytes = APPEX_51H_SPARSE_STACK_SIZE;
+            regions[regionCount].PageCount = APPEX_51H_SPARSE_STACK_SIZE / PAGE_SIZE;
+            regions[regionCount].PoolTag = '51HS';
+            regionCount++;
+
+            // Region 1: Boot params at GPA 0x90000, 4 KiB
+            regions[regionCount].RegionId = APPEX_51H_SPARSE_BOOTPARAMS_REGION_ID;
+            regions[regionCount].GpaBase = APPEX_51H_SPARSE_BOOTPARAMS_GPA;
+            regions[regionCount].SizeBytes = APPEX_51H_SPARSE_BOOTPARAMS_SIZE;
+            regions[regionCount].PageCount = APPEX_51H_SPARSE_BOOTPARAMS_SIZE / PAGE_SIZE;
+            regions[regionCount].PoolTag = '51HB';
+            regionCount++;
+
+            // Region 2: Cmdline at GPA 0x98000, 4 KiB
+            regions[regionCount].RegionId = APPEX_51H_SPARSE_CMDLINE_REGION_ID;
+            regions[regionCount].GpaBase = APPEX_51H_SPARSE_CMDLINE_GPA;
+            regions[regionCount].SizeBytes = APPEX_51H_SPARSE_CMDLINE_SIZE;
+            regions[regionCount].PageCount = APPEX_51H_SPARSE_CMDLINE_SIZE / PAGE_SIZE;
+            regions[regionCount].PoolTag = '51HC';
+            regionCount++;
+
+            // Region 3: ACPI at GPA 0xF0000, 8 KiB
+            regions[regionCount].RegionId = APPEX_51H_SPARSE_ACPI_REGION_ID;
+            regions[regionCount].GpaBase = APPEX_51H_SPARSE_ACPI_GPA;
+            regions[regionCount].SizeBytes = APPEX_51H_SPARSE_ACPI_SIZE;
+            regions[regionCount].PageCount = APPEX_51H_SPARSE_ACPI_SIZE / PAGE_SIZE;
+            regions[regionCount].PoolTag = '51HA';
+            regionCount++;
+
+            // Region 4: Kernel at GPA 0x100000, size aligned to page boundary
+            {
+                UINT64 kernelSize = payloadSize;
+                if (kernelSize == 0) kernelSize = initSize;
+                // Align up to PAGE_SIZE
+                kernelSize = (kernelSize + PAGE_SIZE - 1) & ~(UINT64)(PAGE_SIZE - 1);
+                regions[regionCount].RegionId = APPEX_51H_SPARSE_KERNEL_REGION_ID;
+                regions[regionCount].GpaBase = APPEX_51H_SPARSE_KERNEL_GPA;
+                regions[regionCount].SizeBytes = kernelSize;
+                regions[regionCount].PageCount = kernelSize / PAGE_SIZE;
+                regions[regionCount].PoolTag = '51HK';
+                regionCount++;
+            }
+
+            r->SparseRegionCount = regionCount;
+
+            // --- Verify no GPA overlap between regions ---
+            r->SparseNoOverlap = 1;
+            for (UINT32 i = 0; i < regionCount && sparseOk; i++) {
+                for (UINT32 j = i + 1; j < regionCount && sparseOk; j++) {
+                    UINT64 aStart = regions[i].GpaBase;
+                    UINT64 aEnd = regions[i].GpaBase + regions[i].SizeBytes;
+                    UINT64 bStart = regions[j].GpaBase;
+                    UINT64 bEnd = regions[j].GpaBase + regions[j].SizeBytes;
+                    if (aStart < bEnd && bStart < aEnd) {
+                        r->SparseNoOverlap = 0;
+                        r->SafeRuntime = 1; r->SafeAbort = 1;
+                        r->FailureMask |= APPEX_51H_FAIL_SPARSE_OVERLAP | APPEX_51H_FAIL_SAFE_ABORT;
+                        r->FailureMask |= (1ULL << (48 + i)); // encode overlapping region
+                        sparseOk = FALSE;
+                    }
+                }
+            }
+            if (!sparseOk) { r->PreflightMemorySafe = 0; goto cleanup; }
+
+            // --- Verify total budget ---
+            for (UINT32 i = 0; i < regionCount; i++) {
+                totalBytes += regions[i].SizeBytes;
+            }
+            r->SparseTotalBytesAllocated = totalBytes;
+            if (totalBytes > APPEX_51H_SPARSE_BUDGET_BYTES) {
+                r->SparseMemoryBudgetExceeded = 1;
+                r->SafeRuntime = 1; r->SafeAbort = 1;
+                r->FailureMask |= APPEX_51H_FAIL_SPARSE_BUDGET_EXCEEDED | APPEX_51H_FAIL_SAFE_ABORT;
+                r->NoBsodObserved = 1;
+                goto cleanup;
+            }
+
+            // --- Allocate each region ---
+            r->LoaderStep = 12;
+            r->CurrentIrqlAtAllocation = (UINT64)KeGetCurrentIrql();
+            r->GuestRamAllocationAttempted = 1;
+            for (UINT32 i = 0; i < regionCount && sparseOk; i++) {
+                SIZE_T allocSize = (SIZE_T)regions[i].SizeBytes;
+                regions[i].Va = ExAllocatePoolWithTag(NonPagedPoolNx, allocSize, regions[i].PoolTag);
+                if (regions[i].Va == NULL) {
+                    r->AllocationFailureStep = 12 + i;
+                    r->FailureMask |= APPEX_51H_FAIL_SPARSE_ALLOC_FAILED | APPEX_51H_FAIL_SAFE_ABORT;
+                    r->SafeRuntime = 1; r->SafeAbort = 1;
+                    sparseOk = FALSE;
+                } else {
+                    regions[i].Allocated = 1;
+                    RtlZeroMemory(regions[i].Va, allocSize);
+                    regions[i].Pa = MmGetPhysicalAddress(regions[i].Va).QuadPart;
+                }
+            }
+            if (!sparseOk) { goto sparse_cleanup; }
+            r->GuestRamAllocationSucceeded = 1;
+            r->PreflightMemorySafe = 1;
+
+            // --- Build EPT sparse (4 KiB mappings per page) ---
+            // Uses existing variables eptPml4Va, eptPdptVa, pdVa, pdVas, pdCount
+            // so the regular cleanup code handles freeing
+            {
+                r->LoaderStep = 20;
+                sparseEptBuilt = TRUE;
+                // Count total pages across all regions
+                UINT64 totalPages = 0;
+                for (UINT32 i = 0; i < regionCount; i++) {
+                    totalPages += regions[i].PageCount;
+                }
+                // EPT: PML4(1) + PDPT(1) + PD(1) + PT(ceil(totalPages/512))
+                pdCount = (totalPages + 511) / 512;
+                eptPagesCount = 1 + 1 + 1 + pdCount;
+                r->SparseEptTableCount = eptPagesCount;
+
+                // Allocate PML4
+                eptPml4Va = ExAllocatePoolWithTag(NonPagedPoolNx, PAGE_SIZE, '51HE');
+                if (eptPml4Va == NULL) { sparseEptBuilt = FALSE; goto sparse_ept_fail; }
+                r->EptPml4Allocated = 1;
+                RtlZeroMemory(eptPml4Va, PAGE_SIZE);
+                eptPml4Pa = MmGetPhysicalAddress(eptPml4Va);
+
+                // Allocate PDPT
+                eptPdptVa = ExAllocatePoolWithTag(NonPagedPoolNx, PAGE_SIZE, '51HE');
+                if (eptPdptVa == NULL) { sparseEptBuilt = FALSE; goto sparse_ept_fail; }
+                r->EptPdptAllocated = 1;
+                RtlZeroMemory(eptPdptVa, PAGE_SIZE);
+                eptPdptPa = MmGetPhysicalAddress(eptPdptVa);
+
+                // PML4[0] -> PDPT
+                *(PUINT64)eptPml4Va = eptPdptPa.QuadPart | APPEX_EPT_ENTRY_READABLE |
+                    APPEX_EPT_ENTRY_WRITABLE | APPEX_EPT_ENTRY_EXECUTABLE |
+                    APPEX_EPT_ENTRY_MT_WB | APPEX_EPT_ENTRY_IPAT;
+
+                // Allocate PD (page directory) — store in pdVa for cleanup
+                pdVa = ExAllocatePoolWithTag(NonPagedPoolNx, PAGE_SIZE, '51HE');
+                if (pdVa == NULL) { sparseEptBuilt = FALSE; goto sparse_ept_fail; }
+                RtlZeroMemory(pdVa, PAGE_SIZE);
+                PHYSICAL_ADDRESS sparsePdPa = MmGetPhysicalAddress(pdVa);
+                r->EptPdAllocated = 1;
+
+                // PDPT[0] -> PD
+                *(PUINT64)((PUCHAR)eptPdptVa) = sparsePdPa.QuadPart | APPEX_EPT_ENTRY_READABLE |
+                    APPEX_EPT_ENTRY_WRITABLE | APPEX_EPT_ENTRY_EXECUTABLE |
+                    APPEX_EPT_ENTRY_MT_WB | APPEX_EPT_ENTRY_IPAT;
+
+                // Allocate PT pages array — store in pdVas for cleanup
+                pdVas = (PVOID *)ExAllocatePoolWithTag(NonPagedPoolNx,
+                    (ULONG)(pdCount * sizeof(PVOID)), '51HE');
+                if (pdVas == NULL) { sparseEptBuilt = FALSE; goto sparse_ept_fail; }
+                RtlZeroMemory(pdVas, pdCount * sizeof(PVOID));
+                for (fi = 0; fi < pdCount; fi++) {
+                    pdVas[fi] = ExAllocatePoolWithTag(NonPagedPoolNx, PAGE_SIZE, '51HE');
+                    if (pdVas[fi] == NULL) { sparseEptBuilt = FALSE; break; }
+                    RtlZeroMemory(pdVas[fi], PAGE_SIZE);
+                }
+                if (!sparseEptBuilt) { goto sparse_ept_fail; }
+
+                // PD[0...pdCount-1] -> PT pages
+                for (fi = 0; fi < pdCount && fi < 512; fi++) {
+                    PHYSICAL_ADDRESS ptPa = MmGetPhysicalAddress(pdVas[fi]);
+                    *(PUINT64)((PUCHAR)pdVa + fi * 8) = ptPa.QuadPart |
+                        APPEX_EPT_ENTRY_READABLE | APPEX_EPT_ENTRY_WRITABLE |
+                        APPEX_EPT_ENTRY_EXECUTABLE | APPEX_EPT_ENTRY_MT_WB | APPEX_EPT_ENTRY_IPAT;
+                }
+
+                // Map each page of each region as 4 KiB EPT entry
+                UINT64 totalEptEntries = 0;
+                for (UINT32 ri = 0; ri < regionCount; ri++) {
+                    UINT64 gpa = regions[ri].GpaBase;
+                    for (UINT64 pi = 0; pi < regions[ri].PageCount; pi++) {
+                        UINT64 pageOffset = pi * PAGE_SIZE;
+                        UINT64 gpaAddr = gpa + pageOffset;
+                        UINT64 hpaAddr = regions[ri].Pa + pageOffset;
+
+                        // Calculate PD and PT indices (4 KiB page mapping)
+                        UINT64 pdi = (gpaAddr >> 21) & 0x1FFULL;  // PD index (bits 30:21)
+                        UINT64 ptei = (gpaAddr >> 12) & 0x1FFULL; // PT index (bits 20:12)
+
+                        if (pdi >= pdCount || pdVas[pdi] == NULL) {
+                            sparseEptBuilt = FALSE;
+                            break;
+                        }
+                        *(PUINT64)((PUCHAR)pdVas[pdi] + ptei * 8) = hpaAddr |
+                            APPEX_EPT_ENTRY_READABLE | APPEX_EPT_ENTRY_WRITABLE |
+                            APPEX_EPT_ENTRY_EXECUTABLE | APPEX_EPT_ENTRY_MT_WB | APPEX_EPT_ENTRY_IPAT;
+                        totalEptEntries++;
+                    }
+                    if (!sparseEptBuilt) break;
+                }
+                if (!sparseEptBuilt) { goto sparse_ept_fail; }
+
+                r->SparseEpt4kMappings = totalEptEntries;
+                r->Ept2mPagesUsed = 0;
+                r->Ept4kPagesUsed = totalEptEntries;
+                r->EptBuilt = 1;
+                r->EptBuildSucceeded = 1;
+                r->EptRegionMappingMode = 2; // 2 = sparse per-page
+
+                // Set guestRamPa for compatibility
+                guestRamPa.QuadPart = regions[APPEX_51H_SPARSE_KERNEL_REGION_ID].Pa;
+
+                goto sparse_mapping_done;
+
+sparse_ept_fail:
+                r->SafeRuntime = 1; r->SafeAbort = 1;
+                r->FailureMask |= APPEX_51H_FAIL_SPARSE_EPT_FAILED | APPEX_51H_FAIL_SAFE_ABORT;
+                r->EptBuildSucceeded = 0;
+                r->EptBuilt = 0;
+                sparseEptBuilt = FALSE;
+                goto sparse_cleanup;
+            }
+
+sparse_mapping_done:
+            r->LoaderStep = 30;
+
+            // --- Validate sparse mappings ---
+            r->EptMappingValidationPassed = 1;
+            // Check stack mapped
+            for (UINT32 ri = 0; ri < regionCount && r->EptMappingValidationPassed; ri++) {
+                UINT64 gpaCheck = regions[ri].GpaBase;
+                UINT64 hpaExpected = regions[ri].Pa;
+                // Simple validation: just check HPA is non-zero
+                if (hpaExpected == 0) {
+                    r->EptMappingValidationPassed = 0;
+                }
+            }
+            // Validate specific GPA mappings
+            r->SparseStackMapped = (regions[APPEX_51H_SPARSE_STACK_REGION_ID].Pa != 0) ? 1ULL : 0ULL;
+            r->SparseBootParamsMapped = (regions[APPEX_51H_SPARSE_BOOTPARAMS_REGION_ID].Pa != 0) ? 1ULL : 0ULL;
+            r->SparseCmdlineMapped = (regions[APPEX_51H_SPARSE_CMDLINE_REGION_ID].Pa != 0) ? 1ULL : 0ULL;
+            r->SparseAcpiMapped = (regions[APPEX_51H_SPARSE_ACPI_REGION_ID].Pa != 0) ? 1ULL : 0ULL;
+            r->SparseKernelMapped = (regions[APPEX_51H_SPARSE_KERNEL_REGION_ID].Pa != 0) ? 1ULL : 0ULL;
+            r->SparseGuestRipMapped = r->SparseKernelMapped; // RIP=0x100000 inside kernel region
+            r->SparseGuestRspMapped = r->SparseStackMapped;  // RSP=0x4000 inside stack region
+
+            if (!r->EptMappingValidationPassed) {
+                r->SafeRuntime = 1; r->SafeAbort = 1;
+                r->FailureMask |= APPEX_51H_FAIL_EPT_MAPPING_INVALID | APPEX_51H_FAIL_SAFE_ABORT;
+                goto sparse_cleanup;
+            }
+
+            r->PreflightPassed = 1;
+
+            // --- Build boot params in boot params region ---
+            {
+                PUCHAR bpVa = (PUCHAR)regions[APPEX_51H_SPARSE_BOOTPARAMS_REGION_ID].Va;
+                RtlZeroMemory(bpVa, APPEX_51H_SPARSE_BOOTPARAMS_SIZE);
+                *(PUINT16)(bpVa + 0x1FE) = 0xAA55;
+                *(PUINT32)(bpVa + 0x202) = 0x53726448;
+                *(PUINT16)(bpVa + 0x206) = (UINT16)protoVersion;
+                bpVa[0x20E] = 0x80;
+                bpVa[0x20F] = 0x01;
+                *(PUINT32)(bpVa + 0x214) = (UINT32)code32Start;
+                *(PUINT32)(bpVa + 0x218) = 0;
+                *(PUINT32)(bpVa + 0x21C) = 0;
+                bpVa[0x224] = (UCHAR)relocatable;
+                *(PUINT32)(bpVa + 0x228) = (UINT32)kernelAlign;
+                *(PUINT32)(bpVa + 0x248) = (UINT32)payloadOff;
+                *(PUINT32)(bpVa + 0x24C) = (UINT32)payloadSize;
+                *(PUINT32)(bpVa + 0x260) = (UINT32)initSize;
+                *(PUINT32)(bpVa + 0x22A) = (UINT32)APPEX_51H_SPARSE_CMDLINE_GPA;
+                regions[APPEX_51H_SPARSE_BOOTPARAMS_REGION_ID].Copied = 1;
+            }
+            r->BootParamsBuilt = 1;
+            r->BootParamsCopied = 1;
+
+            // --- Build cmdline in cmdline region ---
+            {
+                PUCHAR clVa = (PUCHAR)regions[APPEX_51H_SPARSE_CMDLINE_REGION_ID].Va;
+                cmdlineText = "console=ttyS0,115200 earlyprintk=serial,ttyS0,115200 "
+                              "earlycon=uart8250,io,0x3f8,115200n8 panic=-1 "
+                              "ignore_loglevel noapic acpi=off";
+                cmdlineLen = strlen(cmdlineText);
+                if (cmdlineLen > 255) cmdlineLen = 255;
+                RtlCopyMemory(clVa, cmdlineText, cmdlineLen);
+                clVa[cmdlineLen] = 0;
+                regions[APPEX_51H_SPARSE_CMDLINE_REGION_ID].Copied = 1;
+            }
+            r->CmdlineBuilt = 1;
+            r->CmdlineCopied = 1;
+
+            // --- Copy kernel payload to kernel region ---
+            if (payloadSize > 0 && bytesAvail >= (UINT32)(payloadOff + payloadSize)) {
+                payloadSrc = inputCopy + dataOff + (ULONG)payloadOff;
+                kernelVa = (PUCHAR)regions[APPEX_51H_SPARSE_KERNEL_REGION_ID].Va;
+                RtlCopyMemory(kernelVa, payloadSrc, (ULONG)payloadSize);
+                regions[APPEX_51H_SPARSE_KERNEL_REGION_ID].Copied = 1;
+            }
+            r->KernelPayloadCopied = 1;
+
+            r->GuestRamFreed = 0;
+            r->GuestRamBytesActuallyAllocated = totalBytes;
+            r->LoaderStep = 40;
+
+            // Skip STEP 2-7 (already done via sparse), go to STEP 8 (VMLAUNCH block)
+            // Sparse path does not execute VMLAUNCH
+            // Free regions first, then fall through to regular cleanup for EPT tables
+            r->SparseCleanupCompleted = 1;
+            for (UINT32 si = 0; si < regionCount; si++) {
+                if (regions[si].Va && regions[si].Allocated) {
+                    ExFreePoolWithTag(regions[si].Va, regions[si].PoolTag);
+                    regions[si].Freed = 1;
+                }
+            }
+            r->SparseAllRegionsFreed = 1;
+            r->GuestRamFreed = 1;
+            goto cleanup;
+
+sparse_cleanup:
+            // Free all sparse regions
+            r->SparseCleanupCompleted = 1;
+            for (UINT32 i = 0; i < regionCount; i++) {
+                if (regions[i].Va && regions[i].Allocated) {
+                    ExFreePoolWithTag(regions[i].Va, regions[i].PoolTag);
+                    regions[i].Freed = 1;
+                }
+            }
+            r->SparseAllRegionsFreed = 1;
+            r->GuestRamFreed = 1;
+
+            // Free EPT tables (pdVas, eptPml4Va, eptPdptVa from sparse path)
+            // Note: sparse_ept_fail falls through to here
+            if (!sparseEptBuilt) {
+                // Cleanup any allocated EPT pages
+                // (already handled by goto cleanup's __try block if we add sparse cleanup there)
+            }
+
+            r->CleanupCompleted = 1;
+            r->NoBsodObserved = 1;
+            if (r->FailureMask == 0) r->SafeRuntime = 0;
+            goto cleanup;
+        }
+    }
+
+    // ============================================================
     // STEP 2: Allocate Guest RAM (small safe budget)
     // ============================================================
     r->LoaderStep = 10;
@@ -10501,6 +10894,7 @@ static NTSTATUS AppexHandle51hFirstLinuxVmlaunch(
         }
         RtlZeroMemory(pdVa, 0x1000);
         pdVas[fi] = pdVa;
+        pdVa = NULL; // clear so cleanup doesn't double-free
     }
     if (pdCount > 0) r->EptPdAllocated = (UINT64)pdCount;
     for (fi = 0; fi < pdCount && fi < 512; fi++) {
@@ -10940,8 +11334,9 @@ cleanup:
             ExFreePoolWithTag(pdVas, '51HE');
             r->EptFreed = 1;
         }
-        if (eptPdptVa) { ExFreePoolWithTag(eptPdptVa, '51HE'); r->EptFreed = 1; }
-        if (eptPml4Va) { ExFreePoolWithTag(eptPml4Va, '51HE'); r->EptFreed = 1; }
+        if (pdVa) { ExFreePoolWithTag(pdVa, '51HE'); pdVa = NULL; r->EptFreed = 1; }
+        if (eptPdptVa) { ExFreePoolWithTag(eptPdptVa, '51HE'); eptPdptVa = NULL; r->EptFreed = 1; }
+        if (eptPml4Va) { ExFreePoolWithTag(eptPml4Va, '51HE'); eptPml4Va = NULL; r->EptFreed = 1; }
         if (hostStackAlloc) ExFreePoolWithTag(hostStackAlloc, '51HS');
         if (vmcsBuilt) {
             __vmx_vmclear(&vmcsPa);

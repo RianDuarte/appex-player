@@ -6265,6 +6265,47 @@ extern volatile UINT64 g_50aExitTracePath[];
 #define APPEX_51H_FAIL_LARGE_ALLOCATION_BLOCKED 0x0000080000000000ULL
 #define APPEX_51H_FAIL_SMALL_PREFLIGHT_DISABLED 0x0000100000000000ULL
 #define APPEX_51H_FAIL_POOL_BUDGET_EXCEEDED     0x0000200000000000ULL
+// 5.1I-CRASH6: Sparse preflight failure flags
+#define APPEX_51H_FAIL_SPARSE_DISABLED          0x0000400000000000ULL
+#define APPEX_51H_FAIL_SPARSE_ALLOC_FAILED      0x0000800000000000ULL
+#define APPEX_51H_FAIL_SPARSE_EPT_FAILED        0x0001000000000000ULL
+#define APPEX_51H_FAIL_SPARSE_OVERLAP           0x0002000000000000ULL
+#define APPEX_51H_FAIL_SPARSE_BUDGET_EXCEEDED   0x0004000000000000ULL
+
+// 5.1I-CRASH6: Sparse guest memory model constants
+#define APPEX_51H_SPARSE_MAX_REGIONS            16
+#define APPEX_51H_SPARSE_STACK_GPA              0x00004000ULL
+#define APPEX_51H_SPARSE_STACK_SIZE             0x4000ULL    // 16 KiB
+#define APPEX_51H_SPARSE_BOOTPARAMS_GPA         0x00090000ULL
+#define APPEX_51H_SPARSE_BOOTPARAMS_SIZE        0x1000ULL    // 4 KiB
+#define APPEX_51H_SPARSE_CMDLINE_GPA            0x00098000ULL
+#define APPEX_51H_SPARSE_CMDLINE_SIZE           0x1000ULL    // 4 KiB
+#define APPEX_51H_SPARSE_ACPI_GPA               0x000F0000ULL
+#define APPEX_51H_SPARSE_ACPI_SIZE              0x2000ULL    // 8 KiB
+#define APPEX_51H_SPARSE_KERNEL_GPA             0x00100000ULL
+#define APPEX_51H_SPARSE_STACK_REGION_ID        0
+#define APPEX_51H_SPARSE_BOOTPARAMS_REGION_ID   1
+#define APPEX_51H_SPARSE_CMDLINE_REGION_ID      2
+#define APPEX_51H_SPARSE_ACPI_REGION_ID         3
+#define APPEX_51H_SPARSE_KERNEL_REGION_ID       4
+#define APPEX_51H_SPARSE_MAX_REGION_SIZE_BYTES  (16ULL * 1024 * 1024)  // 16 MiB per region max
+#define APPEX_51H_SPARSE_BUDGET_BYTES           (24ULL * 1024 * 1024)  // 24 MiB total budget
+
+typedef struct _APPEX_51H_SPARSE_REGION {
+    UINT64 RegionId;
+    UINT64 GpaBase;
+    UINT64 SizeBytes;
+    UINT64 PageCount;
+    UINT32 PoolTag;
+    UINT32 Reserved;
+    PVOID  Va;
+    UINT64 Pa;
+    UINT64 Allocated;
+    UINT64 Freed;
+    UINT64 Copied;
+    UINT64 MappedInEpt;
+} APPEX_51H_SPARSE_REGION;
+typedef APPEX_51H_SPARSE_REGION *PAPPEX_51H_SPARSE_REGION;
 
 // Input struct for 5.1H/5.1I IOCTL — followed by bzImage bytes
 #define APPEX_51H_FLAG_EXECUTE_VMLAUNCH         0x00000001ULL
@@ -6273,6 +6314,7 @@ extern volatile UINT64 g_50aExitTracePath[];
 #define APPEX_51H_FLAG_ENABLE_EXCEPTION_EXIT    0x00000008ULL
 #define APPEX_51H_FLAG_ENABLE_HLT_EXIT          0x00000010ULL
 #define APPEX_51H_FLAG_ENABLE_EPT_VIOLATION     0x00000020ULL
+#define APPEX_51H_FLAG_USE_SPARSE_PREFLIGHT     0x00000040ULL
 
 #define APPEX_51H_KERNEL_ENTRY_MODE_32BIT_PROT  0ULL
 #define APPEX_51H_KERNEL_ENTRY_MODE_LONG_MODE   1ULL
@@ -6516,6 +6558,24 @@ typedef struct _APPEX_51H_FIRST_LINUX_VMLAUNCH_RESULT {
     UINT64 PoolAllocFailed;
     UINT64 PoolAllocBytes;
     UINT64 PoolAllocTag;
+    // 5.1I-CRASH6: Sparse guest memory model diagnostics
+    UINT64 SparseModeEnabled;
+    UINT64 SparsePreflightUsed;
+    UINT64 SparseEpt4kMappings;
+    UINT64 SparseStackMapped;
+    UINT64 SparseBootParamsMapped;
+    UINT64 SparseCmdlineMapped;
+    UINT64 SparseAcpiMapped;
+    UINT64 SparseKernelMapped;
+    UINT64 SparseGuestRipMapped;
+    UINT64 SparseGuestRspMapped;
+    UINT64 SparseNoOverlap;
+    UINT64 SparseMaxRegionSize;
+    UINT64 SparseMemoryBudgetBytes;
+    UINT64 SparseMemoryBudgetExceeded;
+    UINT64 SparseCleanupCompleted;
+    UINT64 SparseAllRegionsFreed;
+    UINT64 SparseEptTableCount;
 } APPEX_51H_FIRST_LINUX_VMLAUNCH_RESULT;
 typedef APPEX_51H_FIRST_LINUX_VMLAUNCH_RESULT *PAPPEX_51H_FIRST_LINUX_VMLAUNCH_RESULT;
 
