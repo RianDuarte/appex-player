@@ -1,0 +1,30 @@
+#pragma once
+#include <ntddk.h>
+#include "appex_device.h"
+
+#define IA32_VMX_EPT_VPID_CAP  0x0000048C
+#define IA32_MTRR_DEF_TYPE     0x000002FF
+#define IA32_MTRR_CAP          0x000000FE
+#define IA32_MTRR_PHYSBASE0    0x00000200
+#define IA32_MTRR_PHYSMASK0    0x00000201
+
+#define EPT_PAGE_SIZE_4KB      0x1000ULL
+#define EPT_PAGE_SIZE_2MB      0x200000ULL
+#define EPT_PAGE_SIZE_1GB      0x40000000ULL
+
+#define EPT_ENTRY_READ         0x001ULL
+#define EPT_ENTRY_WRITE        0x002ULL
+#define EPT_ENTRY_EXECUTE      0x004ULL
+#define EPT_ENTRY_MT_WB        0x030ULL
+#define EPT_ENTRY_IPAT         0x040ULL
+#define EPT_ENTRY_LARGE_PAGE   0x080ULL
+#define EPT_ENTRY_AD           0x100ULL
+#define EPT_ENTRY_PFN_SHIFT    12
+#define EPT_ENTRY_PFN_MASK     0x000FFFFFFFFFF000ULL
+
+#define EPT_PWL_4LEVELS        3ULL
+
+#define APPEX_51N_GUEST_LIMIT  (512ULL * 1024 * 1024) // 512MB audit limit
+#define APPEX_51N_PDE_PER_PAGE 512
+
+NTSTATUS Appex51nEptBuilderAudit(PAPPEX_51N_EPT_BUILDER_AUDIT_RESULT Result);

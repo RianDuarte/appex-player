@@ -291,6 +291,8 @@ extern "C" {
 #define IOCTL_APPEX_51L_VMCS_STATE_AUDIT     CTL_CODE(FILE_DEVICE_UNKNOWN, 0x8BD, METHOD_BUFFERED, FILE_ANY_ACCESS)
 // Fase 5.1M: Per-CPU VMX state audit-only
 #define IOCTL_APPEX_51M_PER_CPU_VMX_STATE_AUDIT CTL_CODE(FILE_DEVICE_UNKNOWN, 0x8BE, METHOD_BUFFERED, FILE_ANY_ACCESS)
+// Fase 5.1N: EPT builder audit-only
+#define IOCTL_APPEX_51N_EPT_BUILDER_AUDIT    CTL_CODE(FILE_DEVICE_UNKNOWN, 0x8BF, METHOD_BUFFERED, FILE_ANY_ACCESS)
 
 // Driver version
 #define APPEX_DRIVER_VERSION_MAJOR 0
@@ -7113,6 +7115,108 @@ typedef struct _APPEX_51M_PER_CPU_VMX_STATE_AUDIT_RESULT {
     UINT64  AllocationBytes;
 } APPEX_51M_PER_CPU_VMX_STATE_AUDIT_RESULT;
 typedef APPEX_51M_PER_CPU_VMX_STATE_AUDIT_RESULT *PAPPEX_51M_PER_CPU_VMX_STATE_AUDIT_RESULT;
+
+// Fase 5.1N: EPT Builder Audit Result
+#define APPEX_51N_MAGIC                     0x4E353150
+#define APPEX_51N_VERSION                   1
+
+#define APPEX_51N_FAIL_EPT_NOT_SUPPORTED     0x00000001ULL
+#define APPEX_51N_FAIL_EPT_ALLOC             0x00000002ULL
+#define APPEX_51N_FAIL_EPTP_INVALID          0x00000004ULL
+#define APPEX_51N_FAIL_ENTRY_INVALID         0x00000008ULL
+#define APPEX_51N_FAIL_ALIGNMENT             0x00000010ULL
+#define APPEX_51N_FAIL_CLEANUP               0x00000020ULL
+#define APPEX_51N_FAIL_OWNERSHIP_CONFLICT    0x00000040ULL
+
+#define APPEX_51N_WARN_MTRR_FALLBACK_WB       0x00010000ULL
+#define APPEX_51N_WARN_SPLIT_NOT_IMPLEMENTED  0x00020000ULL
+#define APPEX_51N_WARN_AD_DISABLED            0x00040000ULL
+#define APPEX_51N_WARN_LEGACY_EPT_EXISTS      0x00080000ULL
+
+typedef struct _APPEX_51N_EPT_BUILDER_AUDIT_RESULT {
+    UINT32  Magic;
+    UINT32  StructSize;
+    UINT32  Version;
+    UINT32  AuditOnly;
+    UINT64  RuntimeExecuted;
+    UINT64  VmlaunchExecuted;
+    UINT64  VmxonInstructionExecuted;
+    UINT64  FailureMask;
+    UINT64  WarningMask;
+
+    UINT64  UnsafeRuntimeBlocked;
+    UINT64  LinuxSparseBlocked;
+    UINT64  LinuxVmcsDryRunBlocked;
+    UINT64  LinuxRuntimeBlocked;
+    UINT64  LegacyEncapsulated;
+    UINT64  PerCpuStateIntegrationStage;
+
+    UINT64  EptSupported;
+    UINT64  InveptSupported;
+    UINT64  EptExecuteOnlySupported;
+    UINT64  EptPwl4Supported;
+    UINT64  Ept2MbPagesSupported;
+    UINT64  Ept1GbPagesSupported;
+    UINT64  EptAccessedDirtySupported;
+    UINT64  EptMemoryTypeWbSupported;
+
+    UINT64  ActiveProcessorCount;
+    UINT64  PerCpuEptBuilderUsed;
+    UINT64  EptBuildAttempted;
+    UINT64  EptBuildSucceeded;
+    UINT64  EptCleanupSucceeded;
+    UINT64  EptPml4Allocated;
+    UINT64  EptPdptAllocated;
+    UINT64  EptPdAllocated;
+    UINT64  EptPtAllocated;
+    UINT64  EptPml4Pa;
+    UINT64  EptpValue;
+    UINT64  EptpMemoryType;
+    UINT64  EptpPageWalkLength;
+    UINT64  EptpAdEnabled;
+    UINT64  EptpValid;
+
+    UINT64  GuestPhysicalLimitBytes;
+    UINT64  LargePageSize;
+    UINT64  LargePageCount;
+    UINT64  FourKbPageCount;
+    UINT64  TotalMappedBytes;
+    UINT64  IdentityMappingUsed;
+    UINT64  AllEntriesPresent;
+    UINT64  AllEntriesReadable;
+    UINT64  AllEntriesWritable;
+    UINT64  AllEntriesExecutable;
+    UINT64  LargePagesUsed;
+    UINT64  LargePageAlignmentOk;
+    UINT64  NoOverlapDetected;
+    UINT64  NoUnmappedHolesDetected;
+
+    UINT64  MtrrAuditAttempted;
+    UINT64  MtrrAuditSucceeded;
+    UINT64  DefaultMemoryType;
+    UINT64  MtrrVariableCount;
+    UINT64  MtrrWbRangesFound;
+    UINT64  MtrrUcRangesFound;
+    UINT64  MtrrMemoryTypePlanApplied;
+    UINT64  MtrrConflictDetected;
+    UINT64  MtrrFallbackToWb;
+
+    UINT64  Split2MbTo4KbSupported;
+    UINT64  SplitOnDemandPlanned;
+    UINT64  SplitTablesReserved;
+    UINT64  SplitExecutedInThisPhase;
+
+    UINT64  EptOwnedByPerCpuState;
+    UINT64  LegacyOwnsEpt;
+    UINT64  OwnershipConflictDetected;
+    UINT64  OwnershipConflictFatal;
+
+    UINT64  AuditStep;
+    UINT64  AuditSubstep;
+    UINT64  AuditLine;
+    UINT64  FailureDetail;
+} APPEX_51N_EPT_BUILDER_AUDIT_RESULT;
+typedef APPEX_51N_EPT_BUILDER_AUDIT_RESULT *PAPPEX_51N_EPT_BUILDER_AUDIT_RESULT;
 
 #ifdef __cplusplus
 }
