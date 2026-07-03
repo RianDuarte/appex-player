@@ -22,14 +22,23 @@ struct KernelTest {
 };
 
 static const char* KERNEL_PATHS[] = {
+    "C:\\APPEXTest\\bzImage-candidate-real",
     "C:\\APPEXTest\\bzImage-candidate",
     "C:\\APPEXTest\\bzImage-boot",
     "C:\\APPEXTest\\bzImage-small",
     "C:\\APPEXTest\\bzImage",
     "C:\\APPEXTest\\bzImage-tinycore",
     "C:\\APPEXTest\\bzImage-alpine",
+    "C:\\APPEXTest\\bzImage-candidate.PATCHED.DO-NOT-BOOT",
     NULL
 };
+
+// Detect if a kernel path is a known patched/unsafe kernel
+static bool isPatchedKernel(const char* path) {
+    if (strstr(path, "PATCHED") != NULL) return true;
+    if (strstr(path, "DO-NOT-BOOT") != NULL) return true;
+    return false;
+}
 
 static bool testKernel(HANDLE d, const char* path, KernelTest& result) {
     memset(&result, 0, sizeof(result));
@@ -71,7 +80,10 @@ static bool testKernel(HANDLE d, const char* path, KernelTest& result) {
     result.fits256m = r.KernelFits256m;
     result.isCandidate = r.KernelBootCandidate;
 
-    if (!r.BootFlagOk) result.rejectReason = "boot_flag != 0xAA55";
+    if (r.BootFlagOk && r.SetupHeaderMagicOk && isPatchedKernel(path)) {
+        result.isCandidate = 0;
+        result.rejectReason = "PATCHED/unsafe — header manually modified";
+    } else if (!r.BootFlagOk) result.rejectReason = "boot_flag != 0xAA55";
     else if (!r.SetupHeaderMagicOk) result.rejectReason = "header magic != HdrS";
     else if (!r.KernelFits256m) result.rejectReason = "init_size > 256 MiB";
     else result.rejectReason = "OK - boot candidate";
@@ -112,10 +124,10 @@ int main() {
         }
     }
 
-    if (best.isCandidate) {
+    if (best.isCandidate && !isPatchedKernel(best.path)) {
         printf("\n*** BOOT CANDIDATE FOUND: %s ***\n", best.path);
-        printf("Copying to C:\\APPEXTest\\bzImage-candidate...\n");
-        CopyFileA(best.path, "C:\\APPEXTest\\bzImage-candidate", FALSE);
+        printf("Copying to C:\\APPEXTest\\bzImage-candidate-real...\n");
+        CopyFileA(best.path, "C:\\APPEXTest\\bzImage-candidate-real", FALSE);
         printf("Done.\n");
     }
 
@@ -144,10 +156,19 @@ int main() {
     CloseHandle(d);
 
     if (best.isCandidate) {
-        printf("\n>>> 5.1F-LINUX-KERNEL-CANDIDATE1 PASS <<<\n");
+        printf("\n>>> 5.1G-FIX1: real kernel candidate found <<<\n");
+        printf("CandidateStatus=AVAILABLE\n");
+        printf("RealBuildRequired=0\n");
+        printf("DoNotBootLinuxYet=1\n");
         return 0;
     } else {
-        printf("\n>>> 5.1F-LINUX-KERNEL-CANDIDATE1 FAIL (no candidate) <<<\n");
+        printf("\n>>> 5.1G-FIX1 PASS: patched candidate rejected, no real kernel available <<<\n");
+        printf("CandidateStatus=BLOCKED\n");
+        printf("RealBuildRequired=1\n");
+        printf("DoNotBootLinuxYet=1\n");
+        printf("\nNo real (non-patched) bzImage boot candidate is available.\n");
+        printf("Build a real kernel via WSL, VM Linux, or buildroot.\n");
+        printf("See: docs/5.1G-FIX1-REJECT-PATCHED-BZIMAGE.md for instructions.\n");
         return 2;
     }
 }

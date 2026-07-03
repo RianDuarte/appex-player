@@ -204,6 +204,15 @@ int main() {
     check("VmlaunchSucceeded", r50b.VmlaunchSucceededFinal);
     check("VmxoffSucceeded", r50b.VmxoffSucceededFinal);
 
+    printf("  [DEBUG] 5.0B result: SafeRuntime=%llu SafeAbort=%llu FailureMask=0x%llx\n",
+        r50b.SafeRuntime, r50b.SafeAbort, r50b.FailureMask);
+    printf("  [DEBUG] CleanSerialLength=%llu CleanSerial='", r50b.CleanSerialLength);
+    for (UINT32 _di = 0; _di < r50b.CleanSerialLength && _di < 16; _di++)
+        printf("%c", r50b.CleanSerial[_di] >= 32 ? (char)r50b.CleanSerial[_di] : '?');
+    printf("'\n");
+    printf("  [DEBUG] Vmlaunch=%llu Vmxoff=%llu LapicEoiWC=%llu ExitTraceUsed=%llu\n",
+        r50b.VmlaunchSucceededFinal, r50b.VmxoffSucceededFinal,
+        r50b.LapicEoiWriteCount, r50b.ExitTraceUsed);
     int serialMatch5b = (r50b.CleanSerialLength == 8);
     if (serialMatch5b) {
         const char exp5b[] = "KTTTTTDR";

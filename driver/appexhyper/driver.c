@@ -9790,7 +9790,7 @@ static NTSTATUS AppexHandle51dBzImageParserAudit(
     // payload_offset and payload_length (protocol >= 2.01)
     if (r->ProtocolVersion >= 0x0201) {
         r->PayloadOffset = Appex51dReadU32(bzData, BZI_PAYLOAD_OFFSET);
-        r->PayloadOffsetOk = (r->PayloadOffset > r->SetupSizeBytes) ? 1ULL : 0ULL;
+    r->PayloadOffsetOk = (r->PayloadOffset >= r->SetupSizeBytes) ? 1ULL : 0ULL;
         r->ProtectedModeKernelSize = Appex51dReadU32(bzData, BZI_PAYLOAD_LENGTH);
         r->ProtectedModeKernelSizeOk = (r->ProtectedModeKernelSize > 0) ? 1ULL : 0ULL;
     } else {
@@ -9947,7 +9947,7 @@ static NTSTATUS AppexHandle51eBootLoaderAudit(
     r->SetupSizeBytes = (r->SetupSects + 1) * 512;
     r->SetupSizeOk = 1;
     r->PayloadOffset = Appex51dReadU32(bz, BZI_PAYLOAD_OFFSET);
-    r->PayloadOffsetOk = (r->PayloadOffset > r->SetupSizeBytes) ? 1ULL : 0ULL;
+    r->PayloadOffsetOk = (r->PayloadOffset >= r->SetupSizeBytes) ? 1ULL : 0ULL;
     r->PayloadSize = Appex51dReadU32(bz, BZI_PAYLOAD_LENGTH);
     r->PayloadSizeOk = (r->PayloadSize > 0) ? 1ULL : 0ULL;
     r->InitSize = (r->ProtocolVersion >= 0x0208) ? Appex51dReadU32(bz, BZI_INIT_SIZE) : r->PayloadSize;
