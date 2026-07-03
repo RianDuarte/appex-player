@@ -6245,8 +6245,14 @@ extern volatile UINT64 g_50aExitTracePath[];
 #define APPEX_51H_FAIL_CR4_WRITE_FAILED         0x00100000ULL
 #define APPEX_51H_FAIL_VMLAUNCH_EXCEPTION       0x00400000ULL
 #define APPEX_51H_FAIL_RUNTIME_BLOCKED          0x00800000ULL
+#define APPEX_51H_FAIL_PREFLIGHT_BLOCKED        0x0000020000000000ULL
 #define APPEX_51H_FAIL_EPT_PHYS_NONCONTIGUOUS   0x01000000ULL
 #define APPEX_51H_FAIL_GUEST_RAM_NONCONTIGUOUS  0x02000000ULL
+// 5.1I-CRASH2: EPT guest RAM physical mapping failure flags
+#define APPEX_51H_FAIL_GUEST_RAM_MDL_FAILED     0x10000000ULL
+#define APPEX_51H_FAIL_EPT_4K_BUILD_FAILED      0x20000000ULL
+#define APPEX_51H_FAIL_GUEST_RAM_PFN_INVALID    0x40000000ULL
+#define APPEX_51H_FAIL_EPT_MAPPING_INVALID      0x80000000ULL
 #define APPEX_51H_FAIL_HOST_STACK_OVERFLOW      0x04000000ULL
 #define APPEX_51H_FAIL_VMCS_INVALID_GUEST_STATE 0x08000000ULL
 
@@ -6417,7 +6423,62 @@ typedef struct _APPEX_51H_FIRST_LINUX_VMLAUNCH_RESULT {
     UINT64 VmlaunchExitStatus;
     UINT64 VmcsGuestStateValid;
     UINT64 HostStackBytesLeft;
-    UINT64 Reserved[4];
+    // 5.1I-CRASH2: Guest RAM / EPT physical mapping diagnostics
+    UINT64 GuestRamPhysicallyContiguous;
+    UINT64 GuestRamMdlBuilt;
+    UINT64 GuestRamPfnCount;
+    UINT64 GuestRamExpectedPageCount;
+    UINT64 GuestRamPfnArrayValid;
+    UINT64 EptRamMappingMode;
+    UINT64 Ept4kFallbackUsed;
+    UINT64 Ept4kPageCount;
+    UINT64 Ept2mLargePageCount;
+    UINT64 EptPhysicalContiguityChecked;
+    UINT64 EptPhysicalContiguityPassed;
+    UINT64 EptFirstRamPa;
+    UINT64 EptLastRamPa;
+    UINT64 EptMappingValidationPassed;
+    // 5.1I-CRASH2: Guest GPA mapping validation
+    UINT64 GuestRipMapped;
+    UINT64 GuestRspMapped;
+    // 5.1I-CRASH2: VMCS guest state audit
+    UINT64 LinuxVmcsGuestStateAuditPassed;
+    UINT64 GuestCr0Pe;
+    UINT64 GuestCr0Pg;
+    UINT64 GuestCr4Pae;
+    UINT64 GuestEferLme;
+    UINT64 GuestEferLma;
+    UINT64 GuestEntryMode32BitProtected;
+    UINT64 GuestSegmentsFlat32;
+    UINT64 GuestCsAccessRights;
+    UINT64 GuestDsAccessRights;
+    UINT64 GuestSsAccessRights;
+    UINT64 GuestGdtrValid;
+    UINT64 GuestIdtrValid;
+    UINT64 GuestRipCanonicalOr32BitOk;
+    UINT64 GuestStateReadyForVmEntry;
+    // 5.1I-CRASH4-NO_PAGES_AVAILABLE: Forensics and memory diagnostics
+    UINT64 PreflightBlocked;
+    UINT64 LargeAllocationBlocked;
+    UINT64 GuestRamAllocationAttempted;
+    UINT64 GuestRamBytesRequested;
+    UINT64 GuestRamFreeAttempted;
+    UINT64 MdlAllocated;
+    UINT64 MdlFreed;
+    UINT64 PfnArrayAllocated;
+    UINT64 PfnArrayFreed;
+    UINT64 EptPml4Allocated;
+    UINT64 EptPdptAllocated;
+    UINT64 EptPdAllocated;
+    UINT64 EptPtPageCountAllocated;
+    UINT64 CleanupEnterCount;
+    UINT64 AllocationFailureStep;
+    UINT64 PoolTagGuestRam;
+    UINT64 PoolTagEpt;
+    UINT64 PoolTagPfn;
+    UINT64 CurrentIrqlAtEntry;
+    UINT64 CurrentIrqlAtAllocation;
+    UINT64 CurrentIrqlAtCleanup;
 } APPEX_51H_FIRST_LINUX_VMLAUNCH_RESULT;
 typedef APPEX_51H_FIRST_LINUX_VMLAUNCH_RESULT *PAPPEX_51H_FIRST_LINUX_VMLAUNCH_RESULT;
 

@@ -47,6 +47,12 @@ extern volatile UINT64 g_50bKernelDoneReached;
 // all ExecuteVmlaunch=1 requests are denied until root cause is fixed.
 volatile UINT64 g_51iEnableLinuxRuntime = 0;
 
+// 5.1I-CRASH4-NO_PAGES_AVAILABLE: Linux preflight kill switch — default 0 = BLOCKED
+// After NO_PAGES_AVAILABLE BSOD during 5.1H preflight (RAM/EPT/MDL),
+// all preflight paths that allocate large guest RAM are blocked.
+// Preflight may only run in audit-only mode without large allocation.
+volatile UINT64 g_51hEnableLinuxPreflight = 0;
+
 // 5.0D-CRASH1: Kill switch for 0x8B4 runtime post-BSOD
 // Default 0 = BLOCKED. Set to 1 only after crash root cause is understood.
 volatile UINT64 g_50dEnableRuntime = 1;  // 5.0D-RUNTIME1: re-enabled after FIX3 kernel readiness validation
@@ -8400,6 +8406,7 @@ NTSTATUS AppexDeviceControl(PDEVICE_OBJECT DeviceObject, PIRP Irp)
         // 5.1I-CRASH1: Linux runtime BLOCKED after SYSTEM_SERVICE_EXCEPTION BSOD
         // All ExecuteVmlaunch=1 requests are denied until root cause is fixed.
         // Preflight/dry-run (ExecuteVmlaunch=0) is allowed.
+        // 5.1I-CRASH4-NO_PAGES_AVAILABLE: preflight also blocked (kill switch)
         case IOCTL_APPEX_51I_FIRST_LINUX_RUNTIME:
         {
             if (g_51iEnableLinuxRuntime == 0) {
@@ -8416,6 +8423,8 @@ NTSTATUS AppexDeviceControl(PDEVICE_OBJECT DeviceObject, PIRP Irp)
                     r51->FailureMask = APPEX_51H_FAIL_RUNTIME_BLOCKED | APPEX_51H_FAIL_SAFE_ABORT;
                     r51->UnsafeRuntimeBlocked = 1;
                     r51->ExitTraceMax = APPEX_51H_MAX_EXITS;
+                    r51->PreflightBlocked = (g_51hEnableLinuxPreflight == 0) ? 1ULL : 0ULL;
+                    r51->LargeAllocationBlocked = r51->PreflightBlocked;
                     bytesReturned = sizeof(APPEX_51H_FIRST_LINUX_VMLAUNCH_RESULT);
                     status = STATUS_SUCCESS;
                 }
@@ -10227,6 +10236,26 @@ static NTSTATUS AppexHandle51hFirstLinuxVmlaunch(
     r->ExitTraceMax = APPEX_51H_MAX_EXITS;
     r->CanaryPreOkBefore = canaryPreOkBefore;
     r->CanaryPostOkBefore = canaryPostOkBefore;
+
+    // 5.1I-CRASH4: Initialize forensics diagnostics
+    r->CurrentIrqlAtEntry = (UINT64)KeGetCurrentIrql();
+    r->CurrentIrqlAtAllocation = 0;
+    r->CurrentIrqlAtCleanup = 0;
+    r->PoolTagGuestRam = '51HG';
+    r->PoolTagEpt = '51EP';
+    r->PoolTagPfn = '51PF';
+    r->GuestRamAllocationAttempted = 0;
+    r->GuestRamFreeAttempted = 0;
+    r->MdlAllocated = 0;
+    r->MdlFreed = 0;
+    r->PfnArrayAllocated = 0;
+    r->PfnArrayFreed = 0;
+    r->EptPml4Allocated = 0;
+    r->EptPdptAllocated = 0;
+    r->EptPdAllocated = 0;
+    r->EptPtPageCountAllocated = 0;
+    r->CleanupEnterCount = 0;
+    r->AllocationFailureStep = 0;
     r->InputValid = inputValid ? 1ULL : 0ULL;
     r->BzImageSize = inp->BzImageSize;
     r->GuestRamBytes = (inp->GuestRamBytes > 0) ? inp->GuestRamBytes : (256ULL * 1024 * 1024);
@@ -10293,16 +10322,35 @@ static NTSTATUS AppexHandle51hFirstLinuxVmlaunch(
     }
     r->LoaderStep = 4;
 
+    // 5.1I-CRASH4-NO_PAGES_AVAILABLE: Preflight kill switch
+    // If preflight is disabled, skip all large allocations and return blocked result
+    r->PreflightBlocked = (g_51hEnableLinuxPreflight == 0) ? 1ULL : 0ULL;
+    r->LargeAllocationBlocked = r->PreflightBlocked;
+    r->GuestRamAllocationAttempted = (g_51hEnableLinuxPreflight != 0) ? 1ULL : 0ULL;
+    r->GuestRamBytesRequested = guestRam;
+    if (g_51hEnableLinuxPreflight == 0) {
+        r->SafeRuntime = 1; r->SafeAbort = 1;
+        r->FailureMask |= APPEX_51H_FAIL_PREFLIGHT_BLOCKED | APPEX_51H_FAIL_SAFE_ABORT;
+        r->NoBsodObserved = 1;
+        r->GuestRamAllocationSucceeded = 0;
+        r->GuestRamFreed = 0;
+        goto cleanup;
+    }
+
     // ============================================================
     // STEP 2: Allocate Guest RAM (256 MiB)
     // ============================================================
     r->LoaderStep = 10;
+    r->GuestRamAllocationAttempted = 1;
+    r->GuestRamBytesRequested = guestRam;
+    r->CurrentIrqlAtAllocation = (UINT64)KeGetCurrentIrql();
     allocBytes = (SIZE_T)guestRam;
     guestRamVa = ExAllocatePoolWithTag(NonPagedPoolNx, allocBytes, '51HG');
     r->GuestRamAllocated = (guestRamVa != NULL) ? 1ULL : 0ULL;
     r->GuestRamAllocationSucceeded = r->GuestRamAllocated;
     if (guestRamVa == NULL) {
         r->SafeRuntime = 1; r->SafeAbort = 1;
+        r->AllocationFailureStep = 10;
         r->FailureMask |= APPEX_51H_FAIL_GUEST_RAM_ALLOC_FAILED | APPEX_51H_FAIL_SAFE_ABORT;
         goto cleanup;
     }
@@ -10318,11 +10366,13 @@ static NTSTATUS AppexHandle51hFirstLinuxVmlaunch(
     guestRamPages2m = (guestRam + 0x1FFFFF) >> 21;
     eptBuildOk = TRUE;
     eptPml4Va = ExAllocatePoolWithTag(NonPagedPoolNx, 0x1000, '51EP');
-    if (eptPml4Va == NULL) { eptBuildOk = FALSE; goto ept_fail; }
+    if (eptPml4Va == NULL) { eptBuildOk = FALSE; r->EptPml4Allocated = 0; goto ept_fail; }
+    r->EptPml4Allocated = 1;
     RtlZeroMemory(eptPml4Va, 0x1000);
     eptPml4Pa = MmGetPhysicalAddress(eptPml4Va);
     eptPdptVa = ExAllocatePoolWithTag(NonPagedPoolNx, 0x1000, '51EP');
-    if (eptPdptVa == NULL) { ExFreePoolWithTag(eptPml4Va, '51EP'); eptBuildOk = FALSE; goto ept_fail; }
+    if (eptPdptVa == NULL) { ExFreePoolWithTag(eptPml4Va, '51EP'); r->EptPml4Allocated = 0; eptBuildOk = FALSE; r->EptPdptAllocated = 0; goto ept_fail; }
+    r->EptPdptAllocated = 1;
     RtlZeroMemory(eptPdptVa, 0x1000);
     eptPdptPa = MmGetPhysicalAddress(eptPdptVa);
     *(PUINT64)eptPml4Va = eptPdptPa.QuadPart | APPEX_EPT_ENTRY_READABLE |
@@ -10338,11 +10388,13 @@ static NTSTATUS AppexHandle51hFirstLinuxVmlaunch(
             for (fi = 0; fi < pdCount; fi++) { if (pdVas[fi]) ExFreePoolWithTag(pdVas[fi], '51EP'); }
             ExFreePoolWithTag(pdVas, '51EP');
             ExFreePoolWithTag(eptPml4Va, '51EP'); ExFreePoolWithTag(eptPdptVa, '51EP');
+            r->EptPml4Allocated = 0; r->EptPdptAllocated = 0; r->EptPdAllocated = 0;
             eptBuildOk = FALSE; goto ept_fail;
         }
         RtlZeroMemory(pdVa, 0x1000);
         pdVas[fi] = pdVa;
     }
+    if (pdCount > 0) r->EptPdAllocated = (UINT64)pdCount;
     for (fi = 0; fi < pdCount && fi < 512; fi++) {
         pdPa = MmGetPhysicalAddress(pdVas[fi]);
         *(PUINT64)((PUCHAR)eptPdptVa + fi * 8) = pdPa.QuadPart |
@@ -10762,12 +10814,15 @@ ept_fail:
     // CLEANUP
     // ============================================================
 cleanup:
+    r->CleanupEnterCount++;
     r->CleanupStarted = 1;
+    r->CurrentIrqlAtCleanup = (UINT64)KeGetCurrentIrql();
     // 5.1I-CRASH1: wrap cleanup in __try/__except to survive partial failures
     // Set CleanupCompleted before __try so even if __except catches an exception, it's marked done
     r->CleanupCompleted = 1;
     __try {
         if (guestRamVa) {
+            r->GuestRamFreeAttempted = 1;
             ExFreePoolWithTag(guestRamVa, '51HG');
             r->GuestRamFreed = 1;
             r->GuestRamFreedDiag = 1;
