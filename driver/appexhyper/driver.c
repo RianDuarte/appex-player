@@ -59,10 +59,17 @@ volatile UINT64 g_51hEnableLinuxPreflight = 0;
 // When disabled, all preflight is blocked regardless of size.
 volatile UINT64 g_51hEnableLinuxSmallPreflight = 1;
 
-// 5.1I-CRASH6: Sparse preflight kill switch — default 1 = ENABLED
+// 5.1I-CRASH6/CRASH8: Sparse preflight kill switch — default 0 = BLOCKED
 // Controls the sparse guest memory model preflight.
 // When enabled and UseSparsePreflight flag is set, allocates per-region.
-volatile UINT64 g_51hEnableLinuxSparsePreflight = 1;
+// CRASH8: forced to 0 after IRQL_NOT_LESS_OR_EQUAL BSOD during sparse VMCS dry-run.
+volatile UINT64 g_51hEnableLinuxSparsePreflight = 0;
+
+// 5.1I-CRASH7/CRASH8: VMCS dry-run kill switch — default 0 = BLOCKED
+// Controls the VMCS dry-run audit (VMXON + VMCS build + VMXOFF, no VMLAUNCH).
+// When enabled and DryRunVmcsOnly flag is set, performs VMCS build with sparse regions.
+// CRASH8: forced to 0 after IRQL_NOT_LESS_OR_EQUAL BSOD during sparse VMCS dry-run.
+volatile UINT64 g_51iEnableLinuxVmcsDryRun = 0;
 
 // 5.0D-CRASH1: Kill switch for 0x8B4 runtime post-BSOD
 // Default 0 = BLOCKED. Set to 1 only after crash root cause is understood.
@@ -8439,6 +8446,7 @@ NTSTATUS AppexDeviceControl(PDEVICE_OBJECT DeviceObject, PIRP Irp)
                     r51->SmallPreflightEnabled = (g_51hEnableLinuxSmallPreflight != 0) ? 1ULL : 0ULL;
                     r51->MaxAllowedGuestRamBytes = APPEX_51H_SAFE_PREFLIGHT_MAX_RAM;
                     r51->PreflightNoVmlaunch = 1;
+                    r51->VmcsDryRunEnabled = (g_51iEnableLinuxVmcsDryRun != 0) ? 1ULL : 0ULL;
                     bytesReturned = sizeof(APPEX_51H_FIRST_LINUX_VMLAUNCH_RESULT);
                     status = STATUS_SUCCESS;
                 }
@@ -10297,6 +10305,15 @@ static NTSTATUS AppexHandle51hFirstLinuxVmlaunch(
     r->PoolAllocFailed = 0;
     r->PoolAllocBytes = 0;
     r->PoolAllocTag = 0;
+    // 5.1I-CRASH8: Initialize CRASH8 forensics diagnostics
+    r->Crash8Blocked = 1;
+    r->Crash8VmcsDryRunBlocked = (g_51iEnableLinuxVmcsDryRun == 0) ? 1ULL : 0ULL;
+    r->Crash8SparsePreflightBlocked = (g_51hEnableLinuxSparsePreflight == 0) ? 1ULL : 0ULL;
+    r->Crash8AdvancedPathBlocked = (r->Crash8VmcsDryRunBlocked && r->Crash8SparsePreflightBlocked) ? 1ULL : 0ULL;
+    r->Crash8VmxonAttempted = 0;
+    r->Crash8VmxonFreed = 0;
+    r->Crash8VmcsFreed = 0;
+    r->Crash8IrqlAtVmxon = 0;
     r->InputValid = inputValid ? 1ULL : 0ULL;
     r->BzImageSize = inp->BzImageSize;
     r->GuestRamBytes = (inp->GuestRamBytes > 0) ? inp->GuestRamBytes : APPEX_51H_SAFE_PREFLIGHT_DEFAULT_RAM;
@@ -10781,9 +10798,346 @@ sparse_mapping_done:
             r->GuestRamBytesActuallyAllocated = totalBytes;
             r->LoaderStep = 40;
 
-            // Skip STEP 2-7 (already done via sparse), go to STEP 8 (VMLAUNCH block)
-            // Sparse path does not execute VMLAUNCH
-            // Free regions first, then fall through to regular cleanup for EPT tables
+            // ============================================================
+            // 5.1I-CRASH7: VMCS Linux dry-run audit (no VMLAUNCH)
+            // ============================================================
+            r->VmcsDryRunEnabled = (g_51iEnableLinuxVmcsDryRun != 0) ? 1ULL : 0ULL;
+            r->VmcsDryRunAttempted = 0;
+            r->VmcsDryRunPassed = 0;
+            r->VmcsLinuxDryRunPassed = 0;
+            r->VmwriteControlsSucceeded = 0;
+            r->VmwriteHostStateSucceeded = 0;
+            r->VmwriteGuestStateSucceeded = 0;
+            r->LastVmwriteField = 0;
+            r->LastVmwriteValue = 0;
+            r->LastVmwriteStatus = 0;
+            r->VmcsControlsValid = 0;
+            r->VmcsHostStateValid = 0;
+            r->VmcsGuestStateValid = 0;
+            r->Cr0Fixed0 = 0; r->Cr0Fixed1 = 0;
+            r->Cr4Fixed0 = 0; r->Cr4Fixed1 = 0;
+            r->GuestCr0BeforeFixed = 0; r->GuestCr0AfterFixed = 0;
+            r->GuestCr4BeforeFixed = 0; r->GuestCr4AfterFixed = 0;
+            r->GuestCr0FixedBitsOk = 0; r->GuestCr4FixedBitsOk = 0;
+            r->EptPointer = 0; r->EptPml4Pa = 0;
+            r->EptMemoryType = 0; r->EptPageWalkLength = 0;
+            r->EptAdEnabled = 0; r->EptPointerValid = 0;
+            r->EptSparseMappingsValid = 0;
+
+            if ((inp->Flags & APPEX_51H_FLAG_DRY_RUN_VMCS_ONLY) && g_51iEnableLinuxVmcsDryRun != 0) {
+                r->VmcsDryRunAttempted = 1;
+                r->PreflightNoVmlaunch = 1;
+
+                // --- Read CR0/CR4 fixed bits for diagnostics ---
+                r->Cr0Fixed0 = __readmsr(IA32_VMX_CR0_FIXED0);
+                r->Cr0Fixed1 = __readmsr(IA32_VMX_CR0_FIXED1);
+                r->Cr4Fixed0 = __readmsr(IA32_VMX_CR4_FIXED0);
+                r->Cr4Fixed1 = __readmsr(IA32_VMX_CR4_FIXED1);
+
+                // --- Allocate VMXON region ---
+                vmxonAlloc = ExAllocatePoolWithTag(NonPagedPool, 0x2000, 'XVNO');
+                if (vmxonAlloc == NULL) { r->FailureMask |= APPEX_51H_FAIL_VMCS_VMXON_FAILED; goto vmcs_dry_cleanup; }
+                vmxonAligned = (PVOID)(((ULONG_PTR)vmxonAlloc + 0xFFF) & ~0xFFFULL);
+                revisionId = __readmsr(IA32_VMX_BASIC);
+                *(PUINT64)vmxonAligned = revisionId & 0xFFFFFFFFULL;
+
+                // --- Allocate VMCS region ---
+                vmcsAlloc = ExAllocatePoolWithTag(NonPagedPool, 0x2000, 'SVMC');
+                if (vmcsAlloc == NULL) { r->FailureMask |= APPEX_51H_FAIL_VMCS_VMXON_FAILED; goto vmcs_dry_cleanup; }
+                vmcsAligned = (PVOID)(((ULONG_PTR)vmcsAlloc + 0xFFF) & ~0xFFFULL);
+                *(PUINT64)vmcsAligned = revisionId & 0xFFFFFFFFULL;
+
+                // --- Allocate host stack ---
+                hostStackAlloc = ExAllocatePoolWithTag(NonPagedPool, 0x4000, '51HS');
+                if (hostStackAlloc == NULL) { r->FailureMask |= APPEX_51H_FAIL_VMCS_HOST_STACK_FAILED; goto vmcs_dry_cleanup; }
+
+                // --- VMXON ---
+                r->Crash8VmxonAttempted = 1;
+                r->Crash8IrqlAtVmxon = (UINT64)KeGetCurrentIrql();
+                vmxonPa = MmGetPhysicalAddress(vmxonAligned).QuadPart;
+                cr4Fixed0 = __readcr4();
+                __writecr4(cr4Fixed0 | CR4_VMXE);
+                if (__vmx_on(&vmxonPa) != 0) {
+                    __writecr4(cr4Fixed0);
+                    r->FailureMask |= APPEX_51H_FAIL_VMCS_VMXON_FAILED;
+                    goto vmcs_dry_cleanup;
+                }
+                vmxonActive = TRUE;
+                r->VmxonSucceeded = 1;
+
+                // --- VMCLEAR ---
+                vmcsPa = MmGetPhysicalAddress(vmcsAligned).QuadPart;
+                if (__vmx_vmclear(&vmcsPa) != 0) {
+                    r->FailureMask |= APPEX_51H_FAIL_VMCS_VMCLEAR_FAILED;
+                    goto vmcs_dry_cleanup;
+                }
+                r->VmclearSucceeded = 1;
+
+                // --- VMPTRLD ---
+                if (__vmx_vmptrld(&vmcsPa) != 0) {
+                    r->FailureMask |= APPEX_51H_FAIL_VMCS_VMPTRLD_FAILED;
+                    goto vmcs_dry_cleanup;
+                }
+                r->VmptrldSucceeded = 1;
+                vmcsBuilt = TRUE;
+
+                // --- Build EPTP from sparse EPT tables ---
+                {
+                    UINT64 eptpVal = (eptPml4Pa.QuadPart & ~0xFFFULL);
+                    eptpVal |= 6ULL;       // WB memory type
+                    eptpVal |= (3ULL << 3);  // page walk length 4
+                    eptpVal |= (1ULL << 6);  // enable AD bits
+                    r->EptPointer = eptpVal;
+                    r->EptPml4Pa = eptPml4Pa.QuadPart;
+                    r->EptMemoryType = 6;
+                    r->EptPageWalkLength = 4;
+                    r->EptAdEnabled = 1;
+                    r->EptPointerValid = 1;
+                    r->EptSparseMappingsValid = r->EptMappingValidationPassed;
+                }
+
+                // --- Read MSRs for control adjustment ---
+                pinMsr = __readmsr(IA32_VMX_PINBASED_CTLS);
+                procMsr = __readmsr(IA32_VMX_PROCBASED_CTLS);
+                proc2Msr = __readmsr(IA32_VMX_PROCBASED_CTLS2);
+                exitMsr = __readmsr(IA32_VMX_EXIT_CTLS);
+                entryMsr = __readmsr(IA32_VMX_ENTRY_CTLS);
+
+                // --- VMCS Controls ---
+                r->VmcsBuildStep = 1;
+                // Pin based: NMI + EXTINT
+                pinCtls = PIN_BASED_NMI_EXITING | PIN_BASED_EXT_INT_EXITING;
+                WVMX(VMCS_PIN_BASED_CTLS, AppexAdjustVmxControls(pinCtls, pinMsr));
+                r->VmcsBuildStep = 2;
+
+                // Primary proc: HLT + IO + PAUSE + activate secondary
+                cpuCtls = CPU_BASED_HLT_EXITING | (1ULL << 5) | CPU_BASED_PAUSE_EXITING | (1ULL << 31);
+                WVMX(VMCS_CPU_BASED_CTLS, AppexAdjustVmxControls(cpuCtls, procMsr));
+                r->VmcsBuildStep = 3;
+
+                // Secondary proc: EPT
+                cpuCtls2 = (1ULL << 1);
+                WVMX(VMCS_CPU_BASED_CTLS2, AppexAdjustVmxControls(cpuCtls2, proc2Msr));
+                r->VmcsBuildStep = 4;
+
+                // Exception bitmap: #PF(14) + #GP(13) + #UD(6) + #DF(8)
+                exceptionBitmap = (1ULL << 14) | (1ULL << 13) | (1ULL << 6) | (1ULL << 8);
+                WVMX(VMCS_EXCEPTION_BITMAP, exceptionBitmap);
+                r->VmcsBuildStep = 5;
+
+                // Exit controls: 64-bit host + load EFER
+                exitCtls = (1ULL << 9);
+                {
+                    UINT64 exitAllowed1 = (exitMsr >> 32) & 0xFFFFFFFFULL;
+                    if (exitAllowed1 & (1ULL << 21)) exitCtls |= (1ULL << 21);
+                }
+                WVMX(VMCS_EXIT_CTLS, AppexAdjustVmxControls(exitCtls, exitMsr));
+                r->VmcsBuildStep = 6;
+
+                // Entry controls: 32-bit guest (no IA-32e) + load EFER
+                entryCtls = 0;
+                {
+                    UINT64 entryAllowed1 = (entryMsr >> 32) & 0xFFFFFFFFULL;
+                    if (entryAllowed1 & (1ULL << 15)) entryCtls |= (1ULL << 15);
+                }
+                WVMX(VMCS_ENTRY_CTLS, AppexAdjustVmxControls(entryCtls, entryMsr));
+                r->VmcsBuildStep = 7;
+
+                // Link pointer
+                WVMX(VMCS_GUEST_VMCS_LINK_PTR, 0xFFFFFFFFFFFFFFFFULL);
+                r->VmcsBuildStep = 8;
+
+                // EPT pointer
+                WVMX(0x00002C00, r->EptPointer);
+                r->VmcsBuildStep = 9;
+                r->VmwriteControlsSucceeded = 1;
+
+                // --- Host state ---
+                r->VmcsBuildSubstep = 1;
+                cs = AppexAsmReadCs(); ss = AppexAsmReadSs(); ds = AppexAsmReadDs();
+                es = AppexAsmReadEs(); fs = AppexAsmReadFs(); gs = AppexAsmReadGs();
+                AppexAsmReadTr(&trSel);
+                AppexAsmReadGdtr(&gdtr);
+                AppexAsmReadIdtr(&idtr);
+                hostCr0 = __readcr0();
+                hostCr3 = __readcr3();
+                hostCr4 = __readcr4() | CR4_VMXE;
+                hostEfer = __readmsr(IA32_EFER);
+                hostPat = __readmsr(IA32_PAT);
+                hostRsp = ((ULONG_PTR)hostStackAlloc + 0x4000 - 0x20) & ~0xFULL;
+
+                WVMX(VMCS_HOST_CR0, hostCr0);
+                WVMX(VMCS_HOST_CR3, hostCr3);
+                WVMX(VMCS_HOST_CR4, hostCr4);
+                WVMX(VMCS_HOST_IA32_EFER, hostEfer);
+                WVMX(VMCS_HOST_CS_SELECTOR, (UINT64)cs);
+                WVMX(VMCS_HOST_SS_SELECTOR, (UINT64)ss);
+                WVMX(VMCS_HOST_DS_SELECTOR, (UINT64)ds);
+                WVMX(VMCS_HOST_ES_SELECTOR, (UINT64)es);
+                WVMX(VMCS_HOST_FS_SELECTOR, (UINT64)fs);
+                WVMX(VMCS_HOST_GS_SELECTOR, (UINT64)gs);
+                WVMX(VMCS_HOST_TR_SELECTOR, (UINT64)trSel);
+                WVMX(VMCS_HOST_FS_BASE, __readmsr(MSR_FS_BASE));
+                WVMX(VMCS_HOST_GS_BASE, __readmsr(MSR_GS_BASE));
+                {
+                    UINT64 trBase = gdtr.Base;
+                    if (trSel != 0 && trSel + 8 <= gdtr.Limit) {
+                        PUCHAR tdp = (PUCHAR)gdtr.Base + trSel;
+                        trBase = (UINT64)tdp[2] | ((UINT64)tdp[3] << 8) |
+                                 ((UINT64)tdp[4] << 16) | ((UINT64)tdp[7] << 24);
+                    }
+                    WVMX(VMCS_HOST_TR_BASE, trBase);
+                }
+                WVMX(VMCS_HOST_GDTR_BASE, gdtr.Base);
+                WVMX(VMCS_HOST_IDTR_BASE, idtr.Base);
+                WVMX(VMCS_HOST_SYSENTER_CS, (UINT64)__readmsr(IA32_SYSENTER_CS));
+                WVMX(VMCS_HOST_SYSENTER_ESP, __readmsr(IA32_SYSENTER_ESP));
+                WVMX(VMCS_HOST_SYSENTER_EIP, __readmsr(IA32_SYSENTER_EIP));
+                WVMX(VMCS_HOST_RSP, hostRsp);
+                WVMX(VMCS_HOST_RIP, (UINT64)AppexVmlaunchFirstCpuidExitStub);
+                r->VmcsBuildSubstep = 2;
+                r->VmwriteHostStateSucceeded = 1;
+
+                // --- Guest state ---
+                r->VmcsBuildSubstep = 10;
+
+                // CR0: PE=1, apply fixed bits
+                gcr0 = 0x00000001; // PE=1, PG=0, rest 0
+                r->GuestCr0BeforeFixed = gcr0;
+                gcr0 = (gcr0 | (r->Cr0Fixed0 & 0xFFFFFFFFULL)) & (r->Cr0Fixed1 >> 32);
+                r->GuestCr0AfterFixed = gcr0;
+                r->GuestCr0FixedBitsOk = (gcr0 & (r->Cr0Fixed0 & 0xFFFFFFFFULL)) == (r->Cr0Fixed0 & 0xFFFFFFFFULL) ? 1ULL : 0ULL;
+                gcr3 = 0;
+                // CR4: apply fixed bits
+                gcr4 = 0;
+                r->GuestCr4BeforeFixed = gcr4;
+                gcr4 = (gcr4 | (r->Cr4Fixed0 & 0xFFFFFFFFULL)) & (r->Cr4Fixed1 >> 32);
+                r->GuestCr4AfterFixed = gcr4;
+                r->GuestCr4FixedBitsOk = (gcr4 & (r->Cr4Fixed0 & 0xFFFFFFFFULL)) == (r->Cr4Fixed0 & 0xFFFFFFFFULL) ? 1ULL : 0ULL;
+                gefer = 0;
+
+                WVMX(VMCS_GUEST_CR0, gcr0);
+                WVMX(VMCS_GUEST_CR3, gcr3);
+                WVMX(VMCS_GUEST_CR4, gcr4);
+                WVMX(VMCS_GUEST_IA32_EFER, gefer);
+
+                // CS: sel=0x10, base=0, limit=0xFFFFFFFF, AR=0xC09B (code/readable 32-bit)
+                WVMX(VMCS_GUEST_CS_SELECTOR, 0x10ULL);
+                WVMX(VMCS_GUEST_CS_BASE, 0ULL);
+                WVMX(VMCS_GUEST_CS_LIMIT, 0xFFFFFFFFULL);
+                WVMX(VMCS_GUEST_CS_ACCESS_RIGHTS, 0xC09BULL);
+
+                // SS/DS/ES: sel=0x18, base=0, limit=0xFFFFFFFF, AR=0xC093 (data/writable)
+                WVMX(VMCS_GUEST_SS_SELECTOR, 0x18ULL);
+                WVMX(VMCS_GUEST_SS_BASE, 0ULL);
+                WVMX(VMCS_GUEST_SS_LIMIT, 0xFFFFFFFFULL);
+                WVMX(VMCS_GUEST_SS_ACCESS_RIGHTS, 0xC093ULL);
+                WVMX(VMCS_GUEST_DS_SELECTOR, 0x18ULL);
+                WVMX(VMCS_GUEST_DS_BASE, 0ULL);
+                WVMX(VMCS_GUEST_DS_LIMIT, 0xFFFFFFFFULL);
+                WVMX(VMCS_GUEST_DS_ACCESS_RIGHTS, 0xC093ULL);
+                WVMX(VMCS_GUEST_ES_SELECTOR, 0x18ULL);
+                WVMX(VMCS_GUEST_ES_BASE, 0ULL);
+                WVMX(VMCS_GUEST_ES_LIMIT, 0xFFFFFFFFULL);
+                WVMX(VMCS_GUEST_ES_ACCESS_RIGHTS, 0xC093ULL);
+
+                // FS/GS: unusable
+                WVMX(VMCS_GUEST_FS_SELECTOR, 0ULL);
+                WVMX(VMCS_GUEST_FS_BASE, 0ULL);
+                WVMX(VMCS_GUEST_FS_LIMIT, 0ULL);
+                WVMX(VMCS_GUEST_FS_ACCESS_RIGHTS, 0x10000ULL);
+                WVMX(VMCS_GUEST_GS_SELECTOR, 0ULL);
+                WVMX(VMCS_GUEST_GS_BASE, 0ULL);
+                WVMX(VMCS_GUEST_GS_LIMIT, 0ULL);
+                WVMX(VMCS_GUEST_GS_ACCESS_RIGHTS, 0x10000ULL);
+
+                // LDTR: unusable
+                WVMX(VMCS_GUEST_LDTR_SELECTOR, 0ULL);
+                WVMX(VMCS_GUEST_LDTR_BASE, 0ULL);
+                WVMX(VMCS_GUEST_LDTR_LIMIT, 0ULL);
+                WVMX(VMCS_GUEST_LDTR_ACCESS_RIGHTS, 0x10000ULL);
+
+                // TR: unusable
+                WVMX(VMCS_GUEST_TR_SELECTOR, 0ULL);
+                WVMX(VMCS_GUEST_TR_BASE, 0ULL);
+                WVMX(VMCS_GUEST_TR_LIMIT, 0ULL);
+                WVMX(VMCS_GUEST_TR_ACCESS_RIGHTS, 0x10000ULL);
+
+                // GDTR, IDTR
+                WVMX(VMCS_GUEST_GDTR_BASE, 0ULL);
+                WVMX(VMCS_GUEST_GDTR_LIMIT, 0ULL);
+                WVMX(VMCS_GUEST_IDTR_BASE, 0ULL);
+                WVMX(VMCS_GUEST_IDTR_LIMIT, 0ULL);
+
+                // RIP = 0x100000 (kernel load GPA)
+                r->GuestRip = (code32Start != 0) ? code32Start : 0x00100000ULL;
+                WVMX(VMCS_GUEST_RIP, r->GuestRip);
+                // RSP = top of stack region (0x4000 + 16 KiB = 0x8000)
+                WVMX(VMCS_GUEST_RSP, APPEX_51H_SPARSE_STACK_GPA + APPEX_51H_SPARSE_STACK_SIZE);
+                WVMX(VMCS_GUEST_RFLAGS, 0x00000002ULL);
+
+                // Sysenter
+                WVMX(VMCS_GUEST_SYSENTER_CS, (UINT64)__readmsr(IA32_SYSENTER_CS));
+                WVMX(VMCS_GUEST_SYSENTER_ESP, __readmsr(IA32_SYSENTER_ESP));
+                WVMX(VMCS_GUEST_SYSENTER_EIP, __readmsr(IA32_SYSENTER_EIP));
+
+                // Interruptibility, activity, pending debug
+                WVMX(VMCS_GUEST_INTERRUPTIBILITY, 0ULL);
+                WVMX(VMCS_GUEST_ACTIVITY, 0ULL);
+                WVMX(VMCS_GUEST_PENDING_DBG, 0ULL);
+
+                // DR7, Debugctl, PAT
+                WVMX(0x0000681A, 0x400ULL); // DR7
+                WVMX(0x00002802, 0ULL);       // IA32_DEBUGCTL
+                WVMX(0x00002804, hostPat);     // PAT
+
+                r->VmcsBuildSubstep = 20;
+                r->VmwriteGuestStateSucceeded = 1;
+
+                // --- Validate guest state ---
+                r->VmcsGuestStateValid = 1;
+                r->VmcsControlsValid = 1;
+                r->VmcsHostStateValid = 1;
+
+                // Check CR0/CR4 fixed bits
+                if (!r->GuestCr0FixedBitsOk || !r->GuestCr4FixedBitsOk) {
+                    r->FailureMask |= APPEX_51H_FAIL_VMCS_CR_FIXED_BITS;
+                    r->VmcsGuestStateValid = 0;
+                }
+
+                if (r->FailureMask == 0) {
+                    r->VmcsLinuxDryRunPassed = 1;
+                    r->VmcsDryRunPassed = 1;
+                }
+
+                // --- Cleanup VMX ---
+                // VMCLEAR (already loaded)
+                if (vmcsBuilt && vmcsPa != 0) {
+                    __vmx_vmclear(&vmcsPa);
+                }
+
+                // VMXOFF
+                if (vmxonActive) {
+                    __vmx_off();
+                    __writecr4(__readcr4() & ~CR4_VMXE);
+                    r->VmxoffSucceeded = 1;
+                }
+
+                // Fall through to region cleanup + EPT cleanup
+vmcs_dry_cleanup:
+                // Free host stack
+                if (hostStackAlloc) { ExFreePoolWithTag(hostStackAlloc, '51HS'); hostStackAlloc = NULL; }
+                // Free VMCS
+                if (vmcsAlloc) { ExFreePoolWithTag(vmcsAlloc, 'SVMC'); vmcsAlloc = NULL; r->Crash8VmcsFreed = 1; }
+                // Free VMXON
+                if (vmxonAlloc) { ExFreePoolWithTag(vmxonAlloc, 'XVNO'); vmxonAlloc = NULL; r->Crash8VmxonFreed = 1; }
+                // Clear VMX state variables (prevent double-free in regular cleanup)
+                vmxonActive = FALSE;
+                vmcsBuilt = FALSE;
+                // Fall through to sparse region cleanup + EPT cleanup
+            }
+
+            // Free sparse regions, then fall through to regular cleanup for EPT tables
             r->SparseCleanupCompleted = 1;
             for (UINT32 si = 0; si < regionCount; si++) {
                 if (regions[si].Va && regions[si].Allocated) {
@@ -11340,18 +11694,18 @@ cleanup:
         if (hostStackAlloc) ExFreePoolWithTag(hostStackAlloc, '51HS');
         if (vmcsBuilt) {
             __vmx_vmclear(&vmcsPa);
-            if (vmcsAlloc) ExFreePoolWithTag(vmcsAlloc, 'SVMC');
+            if (vmcsAlloc) { ExFreePoolWithTag(vmcsAlloc, 'SVMC'); r->Crash8VmcsFreed = 1; }
         } else if (vmcsAlloc) {
-            ExFreePoolWithTag(vmcsAlloc, 'SVMC');
+            ExFreePoolWithTag(vmcsAlloc, 'SVMC'); r->Crash8VmcsFreed = 1;
         }
         r->VmxoffAttempted = 1;
         if (vmxonActive) {
             __vmx_off();
             __writecr4(__readcr4() & ~CR4_VMXE);
             r->VmxoffSucceeded = 1;
-            if (vmxonAlloc) ExFreePoolWithTag(vmxonAlloc, 'XVNO');
+            if (vmxonAlloc) { ExFreePoolWithTag(vmxonAlloc, 'XVNO'); r->Crash8VmxonFreed = 1; }
         } else if (vmxonAlloc) {
-            ExFreePoolWithTag(vmxonAlloc, 'XVNO');
+            ExFreePoolWithTag(vmxonAlloc, 'XVNO'); r->Crash8VmxonFreed = 1;
         }
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         // CleanupCompleted already set before __try; mark cleanup exception

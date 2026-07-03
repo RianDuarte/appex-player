@@ -6271,6 +6271,17 @@ extern volatile UINT64 g_50aExitTracePath[];
 #define APPEX_51H_FAIL_SPARSE_EPT_FAILED        0x0001000000000000ULL
 #define APPEX_51H_FAIL_SPARSE_OVERLAP           0x0002000000000000ULL
 #define APPEX_51H_FAIL_SPARSE_BUDGET_EXCEEDED   0x0004000000000000ULL
+// 5.1I-CRASH7: VMCS dry-run failure flags
+#define APPEX_51H_FAIL_VMCS_DRY_DISABLED        0x0008000000000000ULL
+#define APPEX_51H_FAIL_VMCS_VMXON_FAILED        0x0010000000000000ULL
+#define APPEX_51H_FAIL_VMCS_VMCLEAR_FAILED      0x0020000000000000ULL
+#define APPEX_51H_FAIL_VMCS_VMPTRLD_FAILED      0x0040000000000000ULL
+#define APPEX_51H_FAIL_VMCS_CONTROLS_FAILED     0x0080000000000000ULL
+#define APPEX_51H_FAIL_VMCS_HOST_STATE_FAILED   0x0100000000000000ULL
+#define APPEX_51H_FAIL_VMCS_GUEST_STATE_FAILED  0x0200000000000000ULL
+#define APPEX_51H_FAIL_VMCS_CR_FIXED_BITS       0x0400000000000000ULL
+#define APPEX_51H_FAIL_VMCS_VMXOFF_FAILED       0x0800000000000000ULL
+#define APPEX_51H_FAIL_VMCS_HOST_STACK_FAILED   0x1000000000000000ULL
 
 // 5.1I-CRASH6: Sparse guest memory model constants
 #define APPEX_51H_SPARSE_MAX_REGIONS            16
@@ -6315,6 +6326,7 @@ typedef APPEX_51H_SPARSE_REGION *PAPPEX_51H_SPARSE_REGION;
 #define APPEX_51H_FLAG_ENABLE_HLT_EXIT          0x00000010ULL
 #define APPEX_51H_FLAG_ENABLE_EPT_VIOLATION     0x00000020ULL
 #define APPEX_51H_FLAG_USE_SPARSE_PREFLIGHT     0x00000040ULL
+#define APPEX_51H_FLAG_DRY_RUN_VMCS_ONLY        0x00000080ULL
 
 #define APPEX_51H_KERNEL_ENTRY_MODE_32BIT_PROT  0ULL
 #define APPEX_51H_KERNEL_ENTRY_MODE_LONG_MODE   1ULL
@@ -6576,6 +6588,42 @@ typedef struct _APPEX_51H_FIRST_LINUX_VMLAUNCH_RESULT {
     UINT64 SparseCleanupCompleted;
     UINT64 SparseAllRegionsFreed;
     UINT64 SparseEptTableCount;
+    // 5.1I-CRASH7: VMCS dry-run diagnostics
+    UINT64 VmcsDryRunEnabled;
+    UINT64 VmcsDryRunAttempted;
+    UINT64 VmcsDryRunPassed;
+    UINT64 VmcsLinuxDryRunPassed;
+    UINT64 LastVmwriteField;
+    UINT64 LastVmwriteValue;
+    UINT64 LastVmwriteStatus;
+    UINT64 VmcsControlsValid;
+    UINT64 VmcsHostStateValid;
+    UINT64 Cr0Fixed0;
+    UINT64 Cr0Fixed1;
+    UINT64 Cr4Fixed0;
+    UINT64 Cr4Fixed1;
+    UINT64 GuestCr0BeforeFixed;
+    UINT64 GuestCr0AfterFixed;
+    UINT64 GuestCr4BeforeFixed;
+    UINT64 GuestCr4AfterFixed;
+    UINT64 GuestCr0FixedBitsOk;
+    UINT64 GuestCr4FixedBitsOk;
+    UINT64 EptPointer;
+    UINT64 EptPml4Pa;
+    UINT64 EptMemoryType;
+    UINT64 EptPageWalkLength;
+    UINT64 EptAdEnabled;
+    UINT64 EptPointerValid;
+    UINT64 EptSparseMappingsValid;
+    // 5.1I-CRASH8: IRQL_NOT_LESS_OR_EQUAL Forensics After Sparse VMCS Dry-Run
+    UINT64 Crash8Blocked;                // 1 = CRASH8 forensic blocking active
+    UINT64 Crash8VmcsDryRunBlocked;      // 1 = VMCS dry-run blocked by CRASH8
+    UINT64 Crash8SparsePreflightBlocked; // 1 = sparse preflight blocked by CRASH8
+    UINT64 Crash8AdvancedPathBlocked;    // 1 = all advanced Linux paths blocked
+    UINT64 Crash8VmxonAttempted;         // 1 = VMXON was attempted this session
+    UINT64 Crash8VmxonFreed;             // 1 = VMXON region was freed
+    UINT64 Crash8VmcsFreed;              // 1 = VMCS region was freed
+    UINT64 Crash8IrqlAtVmxon;            // IRQL at VMXON entry
 } APPEX_51H_FIRST_LINUX_VMLAUNCH_RESULT;
 typedef APPEX_51H_FIRST_LINUX_VMLAUNCH_RESULT *PAPPEX_51H_FIRST_LINUX_VMLAUNCH_RESULT;
 
