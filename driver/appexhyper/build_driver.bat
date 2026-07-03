@@ -119,8 +119,25 @@ copy /Y "%BLD%\appexhyper.sys" build\
 if exist "%BLD%\appexhyper.pdb" copy /Y "%BLD%\appexhyper.pdb" build\
 if exist "%BLD%\appexhyper.map" copy /Y "%BLD%\appexhyper.map" build\
 if not exist "C:\APPEXTest\symbols" mkdir "C:\APPEXTest\symbols"
-if exist "%BLD%\appexhyper.pdb" copy /Y "%BLD%\appexhyper.pdb" "C:\APPEXTest\symbols\"
-if exist "%BLD%\appexhyper.map" copy /Y "%BLD%\appexhyper.map" "C:\APPEXTest\symbols\"
+copy /Y "%BLD%\appexhyper.sys" "C:\APPEXTest\symbols\appexhyper.sys"
+if exist "%BLD%\appexhyper.pdb" copy /Y "%BLD%\appexhyper.pdb" "C:\APPEXTest\symbols\appexhyper.pdb"
+if exist "%BLD%\appexhyper.map" copy /Y "%BLD%\appexhyper.map" "C:\APPEXTest\symbols\appexhyper.map"
+
+REM Generate build_info.txt with metadata
+set GIT_HASH=unknown
+for /f "tokens=*" %%a in ('git -C "%~dp0" rev-parse HEAD 2^>nul') do set GIT_HASH=%%a
+for /f "tokens=*" %%a in ('certutil -hashfile "%BLD%\appexhyper.sys" SHA256 ^| find /v "hash" ^| find /v "SHA256"') do set SYS_HASH=%%a
+set SYS_HASH=!SYS_HASH: =!
+set PDB_HASH=unknown
+if exist "%BLD%\appexhyper.pdb" for /f "tokens=*" %%a in ('certutil -hashfile "%BLD%\appexhyper.pdb" SHA256 ^| find /v "hash" ^| find /v "SHA256"') do set PDB_HASH=%%a
+set PDB_HASH=!PDB_HASH: =!
+echo Build timestamp: %DATE% %TIME%>"C:\APPEXTest\symbols\build_info.txt"
+echo Git commit: !GIT_HASH!>>"C:\APPEXTest\symbols\build_info.txt"
+echo appexhyper.sys SHA256: !SYS_HASH!>>"C:\APPEXTest\symbols\build_info.txt"
+echo appexhyper.pdb SHA256: !PDB_HASH!>>"C:\APPEXTest\symbols\build_info.txt"
+echo Compiler: MSVC %VSCMD_VER%>>"C:\APPEXTest\symbols\build_info.txt"
+for /f "tokens=*" %%a in ('for /f "tokens=*" %%b in (''%BLD%\appexhyper.sys'') do echo %%b 2^>nul') do echo Size: %%~za>>"C:\APPEXTest\symbols\build_info.txt"
+if exist "%BLD%\appexhyper.pdb" for /f "tokens=*" %%a in ('for /f "tokens=*" %%b in (''%BLD%\appexhyper.pdb'') do echo %%b 2^>nul') do echo PDB Size: %%~za>>"C:\APPEXTest\symbols\build_info.txt"
 if exist build\appexhyper.sys (
     echo Output: build\appexhyper.sys
     dir build\appexhyper.sys
@@ -132,5 +149,6 @@ if exist build\appexhyper.sys (
 
 echo.
 echo Build complete!
+echo Symbols preserved in C:\APPEXTest\symbols\
 endlocal
 pause

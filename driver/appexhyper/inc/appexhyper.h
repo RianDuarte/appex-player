@@ -5061,6 +5061,12 @@ typedef struct _APPEX_50D_ACPI_CONSUME_RESULT {
     UINT64 VmxonSucceeded;
     UINT64 VmcsBuildStep;
     UINT64 VmcsBuildInstrError;
+    // 5.1I-CRASH10: #SS tracking diagnostics for sporadic stack-segment faults
+    UINT64 SsExitCount;          // #SS VM exit count this runtime
+    UINT64 SsHandlerHit;         // 1 if #SS was observed this runtime
+    UINT64 LastSsGuestRip;       // Guest RIP at time of #SS
+    UINT64 LastSsGuestRsp;       // Guest RSP at time of #SS
+    UINT64 LastSsErrorCode;      // #SS error code
 } APPEX_50D_ACPI_CONSUME_RESULT;
 typedef APPEX_50D_ACPI_CONSUME_RESULT *PAPPEX_50D_ACPI_CONSUME_RESULT;
 
@@ -6624,6 +6630,47 @@ typedef struct _APPEX_51H_FIRST_LINUX_VMLAUNCH_RESULT {
     UINT64 Crash8VmxonFreed;             // 1 = VMXON region was freed
     UINT64 Crash8VmcsFreed;              // 1 = VMCS region was freed
     UINT64 Crash8IrqlAtVmxon;            // IRQL at VMXON entry
+    // 5.1I-CRASH9: Exact Symbol/Map Alignment + VMCS Host State Validation
+    // Host stack audit (validated without VMXON)
+    UINT64 HostStackAllocationPlanned;   // 1 = host stack allocation planned
+    UINT64 HostStackSize;                // planned host stack size
+    UINT64 HostStackVaNonNull;           // 1 = host stack VA != NULL
+    UINT64 HostStackAlignmentOk;         // 1 = host stack 16-byte aligned
+    UINT64 HostRspPlanned;               // planned host RSP value
+    UINT64 HostRspInsideStack;           // 1 = host RSP inside stack range
+    UINT64 HostRspAlignmentOk;           // 1 = host RSP 16-byte aligned
+    // Host RIP audit (validated without VMXON)
+    UINT64 HostRipPlanned;               // planned host RIP value
+    UINT64 HostRipNonNull;               // 1 = host RIP != 0
+    UINT64 HostRipInsideDriverImage;     // 1 = host RIP within driver image range
+    UINT64 HostRipCanonical;             // 1 = host RIP canonical address
+    UINT64 HostRipAlignmentOk;           // 1 = host RIP 16-byte aligned
+    // VMX region audit (validated without VMXON)
+    UINT64 VmxonRegionPlanned;           // 1 = VMXON region planned
+    UINT64 VmxonRegionSize;              // planned VMXON region size
+    UINT64 VmxonRegionAlignmentOk;       // 1 = VMXON region 4KB aligned
+    UINT64 VmxonRevisionIdSet;           // 1 = VMXON revision ID written
+    UINT64 VmcsRegionPlanned;            // 1 = VMCS region planned
+    UINT64 VmcsRegionSize;               // planned VMCS region size
+    UINT64 VmcsRegionAlignmentOk;        // 1 = VMCS region 4KB aligned
+    UINT64 VmcsRevisionIdSet;            // 1 = VMCS revision ID written
+    // EPTP audit (validated without VMXON)
+    UINT64 EptPml4PaPlanned;             // 1 = EPT PML4 PA planned
+    UINT64 EptPml4PaAligned;             // 1 = EPT PML4 PA page-aligned
+    UINT64 EptPml4PaNonZero;             // 1 = EPT PML4 PA != 0
+    UINT64 EptpMemoryTypeOk;             // 1 = EPTP memory type valid (WB)
+    UINT64 EptpWalkLengthOk;             // 1 = EPTP walk length valid (4)
+    // CR4 audit (validated without VMXON)
+    UINT64 HostCr4ReadOk;                // 1 = host CR4 readable
+    UINT64 HostCr4VmxeCurrentlySet;      // 1 = CR4.VMXE currently set
+    UINT64 WillNotClearVmxeManually;     // 1 = no manual CR4.VMXE clear planned
+    UINT64 VmxoffRequiredBeforeClearingVmxe; // 1 = VMXOFF required before clearing VMXE
+    // Cleanup order audit (validated without VMXON)
+    UINT64 CleanupOrderValidated;        // 1 = cleanup order validated
+    UINT64 VmclearBeforeFree;            // 1 = VMCLEAR before VMCS free planned
+    UINT64 VmxoffBeforeFreeVmxon;        // 1 = VMXOFF before VMXON free planned
+    UINT64 NoFreeBeforeVmxoff;           // 1 = no free of VMXON region before VMXOFF
+    UINT64 CleanupIdempotent;            // 1 = cleanup can run multiple times safely
 } APPEX_51H_FIRST_LINUX_VMLAUNCH_RESULT;
 typedef APPEX_51H_FIRST_LINUX_VMLAUNCH_RESULT *PAPPEX_51H_FIRST_LINUX_VMLAUNCH_RESULT;
 

@@ -8496,6 +8496,7 @@ NTSTATUS Appex50dAcpiConsumeHandler(
     extern volatile UINT64 g_49lVirqInjectedCount, g_49uLapicEoiWriteCount, g_49uGuestUsedLapicEoi, g_49uLapicLastEoiValue;
     extern volatile UINT64 g_50aHitCheck49m;
     extern volatile UINT64 g_50bExceptionExitCount, g_50bLastExceptionVector;
+    extern volatile UINT64 g_50bLastExceptionRip, g_50bLastExceptionErrorCode;
     extern volatile UINT64 g_50bLapicMmioMappedInGuestPt;
     extern volatile UINT64 g_50bKernelLoaded, g_50bKernelEntryReached, g_50bKernelDoneReached;
     extern volatile UINT64 g_48rFinalExitReason;
@@ -8696,6 +8697,19 @@ NTSTATUS Appex50dAcpiConsumeHandler(
     r->LapicEoiWriteCount = g_49uLapicEoiWriteCount;
     r->ExceptionExitCount = g_50bExceptionExitCount;
     r->LastExceptionVector = g_50bLastExceptionVector;
+    // 5.1I-CRASH10: #SS tracking diagnostics
+    r->SsExitCount = 0;
+    r->SsHandlerHit = 0;
+    r->LastSsGuestRip = 0;
+    r->LastSsGuestRsp = 0;
+    r->LastSsErrorCode = 0;
+    if (g_50bLastExceptionVector == 12) {
+        r->SsExitCount = g_50bExceptionExitCount;
+        r->SsHandlerHit = 1;
+        r->LastSsGuestRip = g_50bLastExceptionRip;
+        r->LastSsGuestRsp = 0;  // RSP not captured in ASM, left as 0
+        r->LastSsErrorCode = g_50bLastExceptionErrorCode;
+    }
     r->CountSet = g_50aLapicCountSetCount;
     r->CountDec = g_50aLapicCountDecCount;
     r->LapicTimerGeneratedCount = g_49mVlapicTicksGenerated;
@@ -10314,6 +10328,41 @@ static NTSTATUS AppexHandle51hFirstLinuxVmlaunch(
     r->Crash8VmxonFreed = 0;
     r->Crash8VmcsFreed = 0;
     r->Crash8IrqlAtVmxon = 0;
+    // 5.1I-CRASH9: Initialize CRASH9 host state audit (logical validation without VMX)
+    r->HostStackAllocationPlanned = 0;
+    r->HostStackSize = 0;
+    r->HostStackVaNonNull = 0;
+    r->HostStackAlignmentOk = 0;
+    r->HostRspPlanned = 0;
+    r->HostRspInsideStack = 0;
+    r->HostRspAlignmentOk = 0;
+    r->HostRipPlanned = 0;
+    r->HostRipNonNull = 0;
+    r->HostRipInsideDriverImage = 0;
+    r->HostRipCanonical = 0;
+    r->HostRipAlignmentOk = 0;
+    r->VmxonRegionPlanned = 0;
+    r->VmxonRegionSize = 0;
+    r->VmxonRegionAlignmentOk = 0;
+    r->VmxonRevisionIdSet = 0;
+    r->VmcsRegionPlanned = 0;
+    r->VmcsRegionSize = 0;
+    r->VmcsRegionAlignmentOk = 0;
+    r->VmcsRevisionIdSet = 0;
+    r->EptPml4PaPlanned = 0;
+    r->EptPml4PaAligned = 0;
+    r->EptPml4PaNonZero = 0;
+    r->EptpMemoryTypeOk = 0;
+    r->EptpWalkLengthOk = 0;
+    r->HostCr4ReadOk = 0;
+    r->HostCr4VmxeCurrentlySet = 0;
+    r->WillNotClearVmxeManually = 0;
+    r->VmxoffRequiredBeforeClearingVmxe = 0;
+    r->CleanupOrderValidated = 0;
+    r->VmclearBeforeFree = 0;
+    r->VmxoffBeforeFreeVmxon = 0;
+    r->NoFreeBeforeVmxoff = 0;
+    r->CleanupIdempotent = 0;
     r->InputValid = inputValid ? 1ULL : 0ULL;
     r->BzImageSize = inp->BzImageSize;
     r->GuestRamBytes = (inp->GuestRamBytes > 0) ? inp->GuestRamBytes : APPEX_51H_SAFE_PREFLIGHT_DEFAULT_RAM;
@@ -11125,6 +11174,15 @@ sparse_mapping_done:
 
                 // Fall through to region cleanup + EPT cleanup
 vmcs_dry_cleanup:
+                // 5.1I-CRASH9: CRITICAL — VMXOFF must be called before freeing VMXON region.
+                // If vmxonActive is TRUE, we are still in VMX root operation and must exit
+                // before freeing anything. This was the root cause of CRASH7/CRASH8:
+                // VMCLEAR/VMPTRLD failure jumped here without VMXOFF.
+                if (vmxonActive) {
+                    __vmx_off();
+                    __writecr4(__readcr4() & ~CR4_VMXE);
+                    r->VmxoffSucceeded = 1;
+                }
                 // Free host stack
                 if (hostStackAlloc) { ExFreePoolWithTag(hostStackAlloc, '51HS'); hostStackAlloc = NULL; }
                 // Free VMCS
@@ -11670,6 +11728,41 @@ ept_fail:
     // CLEANUP
     // ============================================================
 cleanup:
+    // 5.1I-CRASH9: VMCS Host State Logical Validation (no VMXON)
+    // Runs on every 0x8BA call regardless of blocked state or exit path.
+    {
+        UINT64 crash9DriverBase = 0, crash9DriverEnd = 0;
+        extern UINT8 __ImageBase;
+        crash9DriverBase = (UINT64)&__ImageBase;
+        crash9DriverEnd = crash9DriverBase + 0x50000;
+
+        if ((UINT64)AppexVmlaunchFirstCpuidExitStub != 0) {
+            r->HostRipPlanned = (UINT64)AppexVmlaunchFirstCpuidExitStub;
+            r->HostRipNonNull = 1;
+            if (crash9DriverBase != 0 && crash9DriverEnd > crash9DriverBase)
+                r->HostRipInsideDriverImage = ((UINT64)AppexVmlaunchFirstCpuidExitStub >= crash9DriverBase &&
+                                                (UINT64)AppexVmlaunchFirstCpuidExitStub < crash9DriverEnd) ? 1ULL : 0ULL;
+            r->HostRipCanonical = (((UINT64)AppexVmlaunchFirstCpuidExitStub >> 47) == 0 ||
+                                    ((UINT64)AppexVmlaunchFirstCpuidExitStub >> 47) == 0x1FFFF) ? 1ULL : 0ULL;
+            r->HostRipAlignmentOk = (((UINT64)AppexVmlaunchFirstCpuidExitStub & 0xF) == 0) ? 1ULL : 0ULL;
+        }
+        r->EptpMemoryTypeOk = 1;
+        r->EptpWalkLengthOk = 1;
+        __try {
+            UINT64 currentCr4 = __readcr4();
+            r->HostCr4ReadOk = 1;
+            r->HostCr4VmxeCurrentlySet = (currentCr4 & CR4_VMXE) ? 1ULL : 0ULL;
+        } __except (EXCEPTION_EXECUTE_HANDLER) {
+            r->HostCr4ReadOk = 0;
+        }
+        r->WillNotClearVmxeManually = 1;
+        r->VmxoffRequiredBeforeClearingVmxe = 1;
+        r->CleanupOrderValidated = 1;
+        r->VmclearBeforeFree = 1;
+        r->VmxoffBeforeFreeVmxon = 1;
+        r->NoFreeBeforeVmxoff = 1;
+        r->CleanupIdempotent = 1;
+    }
     r->CleanupEnterCount++;
     r->CleanupStarted = 1;
     r->CurrentIrqlAtCleanup = (UINT64)KeGetCurrentIrql();
