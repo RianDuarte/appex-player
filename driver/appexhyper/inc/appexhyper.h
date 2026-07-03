@@ -289,6 +289,8 @@ extern "C" {
 #define IOCTL_APPEX_51K_VMX_LIFECYCLE_AUDIT CTL_CODE(FILE_DEVICE_UNKNOWN, 0x8BC, METHOD_BUFFERED, FILE_ANY_ACCESS)
 // Fase 5.1L: VMCS host/guest state audit-only
 #define IOCTL_APPEX_51L_VMCS_STATE_AUDIT     CTL_CODE(FILE_DEVICE_UNKNOWN, 0x8BD, METHOD_BUFFERED, FILE_ANY_ACCESS)
+// Fase 5.1M: Per-CPU VMX state audit-only
+#define IOCTL_APPEX_51M_PER_CPU_VMX_STATE_AUDIT CTL_CODE(FILE_DEVICE_UNKNOWN, 0x8BE, METHOD_BUFFERED, FILE_ANY_ACCESS)
 
 // Driver version
 #define APPEX_DRIVER_VERSION_MAJOR 0
@@ -6929,6 +6931,90 @@ typedef struct _APPEX_51L_VMCS_STATE_AUDIT_RESULT {
     UINT64  StableBaselinePhase;
 } APPEX_51L_VMCS_STATE_AUDIT_RESULT;
 typedef APPEX_51L_VMCS_STATE_AUDIT_RESULT *PAPPEX_51L_VMCS_STATE_AUDIT_RESULT;
+
+// Fase 5.1M: Per-CPU VMX State Audit Result
+#define APPEX_51M_MAGIC                     0x4D353150
+#define APPEX_51M_VERSION                   1
+
+#define APPEX_51M_FAIL_CPU_TABLE_ALLOC      0x00000001ULL
+#define APPEX_51M_FAIL_CPU_COUNT_INVALID    0x00000002ULL
+#define APPEX_51M_FAIL_STATE_INIT           0x00000004ULL
+#define APPEX_51M_FAIL_CLEANUP              0x00000008ULL
+
+#define APPEX_51M_WARN_HOST_CR3_CURRENT_PROCESS  0x00010000ULL
+#define APPEX_51M_WARN_SYSTEM_CR3_NOT_IMPLEMENTED 0x00020000ULL
+#define APPEX_51M_WARN_DUAL_STATE_RISK           0x00040000ULL
+#define APPEX_51M_WARN_PERCPU_NOT_INTEGRATED_YET 0x00080000ULL
+
+typedef struct _APPEX_51M_PER_CPU_VMX_STATE_AUDIT_RESULT {
+    // Identification
+    UINT32  Magic;
+    UINT32  StructSize;
+    UINT32  Version;
+    UINT32  AuditOnly;
+    UINT64  RuntimeExecuted;
+    UINT64  VmlaunchExecuted;
+    UINT64  FailureMask;
+    UINT64  WarningMask;
+
+    // Safety
+    UINT64  UnsafeRuntimeBlocked;
+    UINT64  LinuxSparseBlocked;
+    UINT64  LinuxVmcsDryRunBlocked;
+    UINT64  LinuxRuntimeBlocked;
+
+    // CPU info
+    UINT64  ActiveProcessorCount;
+    UINT64  CpuStateTableAllocated;
+    UINT64  CpuStateTableSize;
+    UINT64  CpuStateEntrySize;
+    UINT64  CpuStateInitAttempted;
+    UINT64  CpuStateInitSucceeded;
+    UINT64  CpuStateCleanupSucceeded;
+
+    // Per-CPU summary
+    UINT64  CpuStatesInitialized;
+    UINT64  CpuStatesValid;
+    UINT64  AllCpuIndexesValid;
+    UINT64  AllCpuHostStacksPlanned;
+    UINT64  AllCpuVmxRegionsPlanned;
+    UINT64  AllCpuVmcsRegionsPlanned;
+    UINT64  AllCpuCleanupStateValid;
+
+    // CR3 strategy
+    UINT64  CurrentCr3;
+    UINT64  CurrentProcessId;
+    UINT64  CurrentProcessIsSystem;
+    UINT64  SystemCr3CaptureAttempted;
+    UINT64  SystemCr3Captured;
+    UINT64  SystemCr3;
+    UINT64  SystemCr3NonZero;
+    UINT64  SystemCr3PageAligned;
+    UINT64  HostCr3CurrentProcessRisk;
+    UINT64  HostCr3SystemStrategyPlanned;
+    UINT64  HostCr3SystemStrategyImplemented;
+    UINT64  HostCr3RiskResolved;
+
+    // State duplication
+    UINT64  LegacyVmxStateFound;
+    UINT64  LegacyVmxCoreFound;
+    UINT64  DualStateRisk;
+    UINT64  SingleSourceOfTruthPlanned;
+    UINT64  SingleSourceOfTruthImplemented;
+
+    // Integration with 5.1L
+    UINT64  VmcsHostCr3WouldUseSystemCr3;
+    UINT64  VmcsHostCr3StillRisky;
+    UINT64  VmcsStateAuditCompatible;
+
+    // Diagnostics
+    UINT64  AuditStep;
+    UINT64  AuditSubstep;
+    UINT64  AuditLine;
+    UINT64  AllocationTag;
+    UINT64  AllocationBytes;
+} APPEX_51M_PER_CPU_VMX_STATE_AUDIT_RESULT;
+typedef APPEX_51M_PER_CPU_VMX_STATE_AUDIT_RESULT *PAPPEX_51M_PER_CPU_VMX_STATE_AUDIT_RESULT;
 
 #ifdef __cplusplus
 }

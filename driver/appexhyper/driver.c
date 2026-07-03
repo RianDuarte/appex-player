@@ -22,6 +22,7 @@
 #include "inc/appex_48c_open_source_guided.h"
 #include "inc/appex_51k_vm_lifecycle.h"
 #include "inc/appex_51l_vmcs_state_audit.h"
+#include "inc/appex_51m_per_cpu_state.h"
 
 extern volatile UINT64 g_49dPendingSingleInject;
 extern volatile UINT64 g_49qIoTraceIndex;
@@ -413,6 +414,9 @@ static NTSTATUS Appex51kVmxLifecycleAuditWrapper(
 static NTSTATUS Appex51lVmcsStateAuditWrapper(
     APPEX_DEVICE_EXTENSION* DevExt,
     PAPPEX_51L_VMCS_STATE_AUDIT_RESULT Result);
+static NTSTATUS Appex51mPerCpuVmxStateAuditWrapper(
+    APPEX_DEVICE_EXTENSION* DevExt,
+    PAPPEX_51M_PER_CPU_VMX_STATE_AUDIT_RESULT Result);
 static NTSTATUS Appex48dFirstVmresumeCpuidHltWrapper(
     APPEX_DEVICE_EXTENSION* DevExt,
     PAPPEX_48D_FIRST_VMRESUME_CPUID_HLT_RESULT Result);
@@ -8428,6 +8432,20 @@ NTSTATUS AppexDeviceControl(PDEVICE_OBJECT DeviceObject, PIRP Irp)
             status = AppexHandle51hFirstLinuxVmlaunch(Irp, irpSp, inputLength, outputLength,
                                                        &outputBuffer, &bytesReturned);
             break;
+
+        // 5.1M-PER-CPU-VMX-STATE1: per-CPU VMX state audit (audit-only)
+        case IOCTL_APPEX_51M_PER_CPU_VMX_STATE_AUDIT:
+        {
+            status = AppexGetBufferedOutput(Irp, irpSp, sizeof(APPEX_51M_PER_CPU_VMX_STATE_AUDIT_RESULT), &outputBuffer);
+            if (NT_SUCCESS(status)) {
+                RtlZeroMemory(outputBuffer, sizeof(APPEX_51M_PER_CPU_VMX_STATE_AUDIT_RESULT));
+                status = Appex51mPerCpuVmxStateAudit(devExt, (PAPPEX_51M_PER_CPU_VMX_STATE_AUDIT_RESULT)outputBuffer);
+                if (NT_SUCCESS(status)) {
+                    bytesReturned = sizeof(APPEX_51M_PER_CPU_VMX_STATE_AUDIT_RESULT);
+                }
+            }
+            break;
+        }
 
         // 5.1L-VMCS-STATE-AUDIT1: VMCS host/guest state audit (audit-only)
         case IOCTL_APPEX_51L_VMCS_STATE_AUDIT:
