@@ -6945,6 +6945,17 @@ typedef APPEX_51L_VMCS_STATE_AUDIT_RESULT *PAPPEX_51L_VMCS_STATE_AUDIT_RESULT;
 #define APPEX_51M_WARN_SYSTEM_CR3_NOT_IMPLEMENTED 0x00020000ULL
 #define APPEX_51M_WARN_DUAL_STATE_RISK           0x00040000ULL
 #define APPEX_51M_WARN_PERCPU_NOT_INTEGRATED_YET 0x00080000ULL
+#define APPEX_51M_WARN_CR3_CAPTURE_EXCEPTION     0x00100000ULL
+
+#define APPEX_51M_CR3_METHOD_NONE        0
+#define APPEX_51M_CR3_METHOD_ATTACH      1
+#define APPEX_51M_CR3_METHOD_SYSTEM_THREAD 2
+#define APPEX_51M_CR3_METHOD_CURRENT_SYSTEM 3
+
+#define APPEX_51M_INTEGRATION_STAGE_AUDIT_ONLY     0
+#define APPEX_51M_INTEGRATION_STAGE_ALLOCS_PLANNED 1
+#define APPEX_51M_INTEGRATION_STAGE_ALLOCS_INTEGRATED 2
+#define APPEX_51M_INTEGRATION_STAGE_LEGACY_REMOVED  3
 
 typedef struct _APPEX_51M_PER_CPU_VMX_STATE_AUDIT_RESULT {
     // Identification
@@ -7006,6 +7017,43 @@ typedef struct _APPEX_51M_PER_CPU_VMX_STATE_AUDIT_RESULT {
     UINT64  VmcsHostCr3WouldUseSystemCr3;
     UINT64  VmcsHostCr3StillRisky;
     UINT64  VmcsStateAuditCompatible;
+
+    // System CR3 capture details (5.1M-FIX1)
+    UINT64  SystemCr3CaptureMethod;     // APPEX_51M_CR3_METHOD_*
+    UINT64  SystemCr3CaptureIrql;
+    UINT64  SystemCr3AttachAttempted;
+    UINT64  SystemCr3AttachSucceeded;
+    UINT64  SystemCr3DetachSucceeded;
+    UINT64  SystemCr3CaptureExceptionCode;
+    UINT64  HostCr3FutureSource;        // 0=unknown, 1=system CR3, 2=explicit safe
+
+    // Single source migration plan (5.1M-FIX1+)
+    UINT64  SingleSourceTarget;         // 0=unknown, 1=APPEX_VMX_CPU_STATE
+    UINT64  MigrationPlanCreated;
+    UINT64  LegacyStateMutationBlocked;
+    UINT64  PerCpuStateIntegrationStage; // APPEX_51M_INTEGRATION_STAGE_*
+    UINT64  PerCpuVmxAllocIntegrationStage;
+
+    // VMX region audit (5.1M-FIX2)
+    UINT64  VmxonInstructionExecuted;
+    UINT64  VmptrldInstructionExecuted;
+    UINT64  VmclearInstructionExecuted;
+    UINT64  PerCpuVmxRegionsPlanned;
+    UINT64  PerCpuVmxRegionsAllocated;
+    UINT64  PerCpuVmxRegionsInitialized;
+    UINT64  PerCpuVmxRegionsCleanupSucceeded;
+    UINT64  AllCpuVmxonRegionsValid;
+    UINT64  AllCpuVmcsRegionsValid;
+    UINT64  AllCpuVmxRevisionIdsWritten;
+
+    // Legacy ownership audit
+    UINT64  LegacyOwnsVmxonRegions;
+    UINT64  LegacyOwnsVmcsRegions;
+    UINT64  PerCpuOwnsVmxonRegions;
+    UINT64  PerCpuOwnsVmcsRegions;
+    UINT64  OwnershipConflictDetected;
+    UINT64  OwnershipConflictResolved;
+    UINT64  LegacyStillRequiredForBaseline;
 
     // Diagnostics
     UINT64  AuditStep;

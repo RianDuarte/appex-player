@@ -14,18 +14,38 @@ typedef struct _APPEX_VMX_CPU_STATE {
     ULONG   ProcessorNumber;
     BOOLEAN Initialized;
     BOOLEAN VmxSupported;
-    UINT64  VmxonRegionVa;
+    // VMXON region (5.1M-FIX2)
+    UINT64  VmxonRegionRawVa;
+    UINT64  VmxonRegionAlignedVa;
     UINT64  VmxonRegionPa;
+    UINT64  VmxonRegionSize;
+    UINT64  VmxonRegionAligned;
     UINT64  VmxonRegionAllocated;
-    UINT64  VmcsRegionVa;
+    UINT64  VmxonRevisionIdWritten;
+    UINT64  VmxonRegionFreed;
+    // VMCS region (5.1M-FIX2)
+    UINT64  VmcsRegionRawVa;
+    UINT64  VmcsRegionAlignedVa;
     UINT64  VmcsRegionPa;
+    UINT64  VmcsRegionSize;
+    UINT64  VmcsRegionAligned;
     UINT64  VmcsRegionAllocated;
+    UINT64  VmcsRevisionIdWritten;
+    UINT64  VmcsRegionFreed;
+    // Revision ID
+    UINT64  VmxRevisionId;
+    UINT64  VmxRegionAuditPassed;
+    // VMX instructions executed (must be 0 in audit)
+    UINT64  VmxonInstructionExecuted;
+    UINT64  VmptrldInstructionExecuted;
+    UINT64  VmclearInstructionExecuted;
+    // Legacy
     UINT64  HostStackVa;
     UINT64  HostStackSize;
     UINT64  HostStackTop;
     UINT64  HostStackAllocated;
     UINT64  HostCr3;
-    UINT64  HostCr3Source; // 0=unknown, 1=current, 2=system, 3=captured
+    UINT64  HostCr3Source;
     UINT64  HostCr3Valid;
     UINT64  EptPml4Va;
     UINT64  EptPml4Pa;

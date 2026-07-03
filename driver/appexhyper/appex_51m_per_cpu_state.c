@@ -1,9 +1,21 @@
 // APPEXHyper - Fase 5.1M: Per-CPU VMX State + System CR3 Strategy Audit
+// Fase 5.1M-FIX1: System CR3 Capture via KeStackAttachProcess
 // Audit-only: no VMXON, no VMLAUNCH, no runtime.
 
 #include <ntddk.h>
 #include <intrin.h>
 #include "inc/appex_51m_per_cpu_state.h"
+
+// Local KAPC_STATE definition (opaque from the WDK perspective)
+#include <pshpack1.h>
+typedef struct _APPEX_KAPC_STATE {
+    LIST_ENTRY ApcListHead[2];
+    PVOID      Process;
+    BOOLEAN    KernelApcInProgress;
+    BOOLEAN    KernelApcPending;
+    BOOLEAN    UserApcPending;
+} APPEX_KAPC_STATE;
+#include <poppack.h>
 
 // Global per-CPU state table
 PAPPEX_VMX_CPU_STATE g_AppexVmxCpuStates = NULL;
@@ -72,7 +84,6 @@ static NTSTATUS Appex51mInitCpuStates(ULONG CpuCount,
                                        PAPPEX_51M_PER_CPU_VMX_STATE_AUDIT_RESULT Result)
 {
     ULONG i;
-    BOOLEAN allOk = TRUE;
 
     if (!g_AppexVmxCpuStates || CpuCount == 0) {
         if (Result) Result->FailureMask |= APPEX_51M_FAIL_STATE_INIT;
@@ -103,55 +114,308 @@ static NTSTATUS Appex51mInitCpuStates(ULONG CpuCount,
 }
 
 //
-// Capture System CR3 (audit-only)
+// Capture System CR3 via KeStackAttachProcess on PsInitialSystemProcess
+// Requires PASSIVE_LEVEL. Protected with __try/__except for safety.
 //
 static NTSTATUS Appex51mCaptureSystemCr3(PAPPEX_51M_PER_CPU_VMX_STATE_AUDIT_RESULT Result)
 {
-    UINT64 currentCr3, currentPid;
-    BOOLEAN isSystem = FALSE;
+    UINT64 currentCr3, capturedCr3;
     HANDLE processId;
+    KIRQL capturedIrql;
+    BOOLEAN attachDone = FALSE;
+    APPEX_KAPC_STATE apcState;
 
     currentCr3 = __readcr3();
     processId = PsGetCurrentProcessId();
-    currentPid = (UINT64)processId;
+    capturedIrql = KeGetCurrentIrql();
 
     Result->CurrentCr3 = currentCr3;
-    Result->CurrentProcessId = currentPid;
-
-    // Check if current process is the System process (PID=4)
-    if (currentPid == 4) {
-        isSystem = TRUE;
-    }
-
-    Result->CurrentProcessIsSystem = isSystem ? 1 : 0;
-
-    // Try to capture System CR3
+    Result->CurrentProcessId = (UINT64)processId;
+    Result->CurrentProcessIsSystem = ((UINT64)processId == 4) ? 1 : 0;
+    Result->SystemCr3CaptureIrql = capturedIrql;
+    Result->SystemCr3CaptureMethod = APPEX_51M_CR3_METHOD_ATTACH;
     Result->SystemCr3CaptureAttempted = 1;
 
-    if (isSystem) {
-        // Already in System context — use current CR3
-        Result->SystemCr3 = currentCr3;
+    capturedCr3 = 0;
+
+    // Only capture at PASSIVE_LEVEL
+    if (capturedIrql != PASSIVE_LEVEL) {
+        DbgPrint("APPEX: 51M System CR3 capture requires PASSIVE_LEVEL, current=%u\n", capturedIrql);
+        Result->HostCr3RiskResolved = 0;
+        Result->WarningMask |= APPEX_51M_WARN_HOST_CR3_CURRENT_PROCESS;
+        return STATUS_SUCCESS;
+    }
+
+    // Verify PsInitialSystemProcess is available
+    if (!PsInitialSystemProcess) {
+        DbgPrint("APPEX: 51M PsInitialSystemProcess is NULL, cannot attach\n");
+        Result->HostCr3RiskResolved = 0;
+        Result->WarningMask |= APPEX_51M_WARN_HOST_CR3_CURRENT_PROCESS;
+        return STATUS_SUCCESS;
+    }
+
+    Result->SystemCr3AttachAttempted = 1;
+
+    __try {
+        // Attach to the System process
+        KeStackAttachProcess(PsInitialSystemProcess, &apcState);
+        attachDone = TRUE;
+        Result->SystemCr3AttachSucceeded = 1;
+
+        // Read CR3 while attached to System process
+        capturedCr3 = __readcr3();
+
+        // Detach
+        KeUnstackDetachProcess(&apcState);
+        attachDone = FALSE;
+        Result->SystemCr3DetachSucceeded = 1;
+
+        Result->SystemCr3 = capturedCr3;
         Result->SystemCr3Captured = 1;
-        Result->SystemCr3NonZero = (currentCr3 != 0) ? 1 : 0;
-        Result->SystemCr3PageAligned = ((currentCr3 & 0xFFF) == 0) ? 1 : 0;
-        DbgPrint("APPEX: 51M System CR3 captured in system context: 0x%llX\n", currentCr3);
-    } else {
-        // In non-system context — report current CR3 but note the risk
-        Result->SystemCr3 = 0;
-        Result->SystemCr3Captured = 0;
-        Result->SystemCr3NonZero = 0;
-        Result->SystemCr3PageAligned = 0;
-        DbgPrint("APPEX: 51M Not in system context (PID=%llu). "
-                 "System CR3 capture deferred to 5.1M-FIX.\n", currentPid);
+        Result->SystemCr3NonZero = (capturedCr3 != 0) ? 1 : 0;
+        Result->SystemCr3PageAligned = ((capturedCr3 & 0xFFF) == 0) ? 1 : 0;
+        Result->SystemCr3CaptureExceptionCode = 0;
+
+        DbgPrint("APPEX: 51M System CR3 captured via attach: 0x%llX\n", capturedCr3);
+
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        ULONG exc = GetExceptionCode();
+        Result->SystemCr3CaptureExceptionCode = exc;
+        if (attachDone) {
+            KeUnstackDetachProcess(&apcState);
+            attachDone = FALSE;
+        }
+        DbgPrint("APPEX: 51M System CR3 attach exception 0x%X\n", exc);
     }
 
     // Risk assessment
-    Result->HostCr3CurrentProcessRisk = (isSystem) ? 0 : 1;
+    if (Result->SystemCr3Captured && Result->SystemCr3NonZero && Result->SystemCr3PageAligned) {
+        Result->HostCr3CurrentProcessRisk = 0;
+        Result->HostCr3SystemStrategyImplemented = 1;
+        Result->HostCr3RiskResolved = 1;
+        Result->HostCr3FutureSource = 1; // system CR3
+        DbgPrint("APPEX: 51M Host CR3 risk RESOLVED via System CR3 capture\n");
+    } else {
+        Result->HostCr3CurrentProcessRisk = 1;
+        Result->HostCr3SystemStrategyImplemented = 0;
+        Result->HostCr3RiskResolved = 0;
+        Result->HostCr3FutureSource = 0;
+        if (Result->SystemCr3CaptureExceptionCode) {
+            Result->WarningMask |= APPEX_51M_WARN_CR3_CAPTURE_EXCEPTION;
+        }
+    }
+
     Result->HostCr3SystemStrategyPlanned = 1;
-    Result->HostCr3SystemStrategyImplemented = isSystem ? 1 : 0;
-    Result->HostCr3RiskResolved = isSystem ? 1 : 0;
 
     return STATUS_SUCCESS;
+}
+
+//
+// Allocate VMXON region for a single CPU (audit-only, no VMXON instruction)
+//
+static NTSTATUS Appex51mAllocateVmxonRegion(ULONG CpuIndex,
+                                              PAPPEX_51M_PER_CPU_VMX_STATE_AUDIT_RESULT Result)
+{
+    UNREFERENCED_PARAMETER(Result);
+    PVOID rawAlloc;
+    PVOID alignedVa;
+    PHYSICAL_ADDRESS pa;
+    UINT64 revisionId;
+
+    if (!g_AppexVmxCpuStates || CpuIndex >= g_AppexVmxCpuCount) {
+        return STATUS_INVALID_PARAMETER;
+    }
+
+    PAPPEX_VMX_CPU_STATE state = &g_AppexVmxCpuStates[CpuIndex];
+
+    // Allocate 2 pages to guarantee 4KB alignment
+    rawAlloc = ExAllocatePool2(POOL_FLAG_NON_PAGED, PAGE_SIZE * 2, 'XMVN');
+    if (!rawAlloc) {
+        DbgPrint("APPEX: 51M VMXON alloc failed for CPU %lu\n", CpuIndex);
+        return STATUS_INSUFFICIENT_RESOURCES;
+    }
+
+    RtlZeroMemory(rawAlloc, PAGE_SIZE * 2);
+    alignedVa = (PVOID)(((ULONG_PTR)rawAlloc + PAGE_SIZE - 1) & ~(ULONG_PTR)(PAGE_SIZE - 1));
+    pa = MmGetPhysicalAddress(alignedVa);
+    revisionId = __readmsr(0x480) & 0x7FFFFFFFULL; // IA32_VMX_BASIC
+
+    // Write revision ID
+    *(volatile UINT32*)alignedVa = (UINT32)revisionId;
+
+    state->VmxonRegionRawVa = (UINT64)rawAlloc;
+    state->VmxonRegionAlignedVa = (UINT64)alignedVa;
+    state->VmxonRegionPa = pa.QuadPart;
+    state->VmxonRegionSize = PAGE_SIZE * 2;
+    state->VmxonRegionAligned = ((ULONG_PTR)alignedVa & 0xFFF) == 0 ? 1 : 0;
+    state->VmxonRegionAllocated = 1;
+    state->VmxRevisionId = revisionId;
+    state->VmxonRevisionIdWritten = 1;
+    state->VmxonRegionFreed = 0;
+    state->VmxonInstructionExecuted = 0;
+
+    DbgPrint("APPEX: 51M VMXON CPU %lu raw=0x%llX aligned=0x%llX PA=0x%llX rev=0x%llX\n",
+             CpuIndex, (UINT64)rawAlloc, (UINT64)alignedVa, pa.QuadPart, revisionId);
+    return STATUS_SUCCESS;
+}
+
+//
+// Allocate VMCS region for a single CPU (audit-only, no VMX instructions)
+//
+static NTSTATUS Appex51mAllocateVmcsRegion(ULONG CpuIndex,
+                                             PAPPEX_51M_PER_CPU_VMX_STATE_AUDIT_RESULT Result)
+{
+    UNREFERENCED_PARAMETER(Result);
+    PVOID rawAlloc;
+    PVOID alignedVa;
+    PHYSICAL_ADDRESS pa;
+    UINT64 revisionId;
+
+    if (!g_AppexVmxCpuStates || CpuIndex >= g_AppexVmxCpuCount) {
+        return STATUS_INVALID_PARAMETER;
+    }
+
+    PAPPEX_VMX_CPU_STATE state = &g_AppexVmxCpuStates[CpuIndex];
+
+    rawAlloc = ExAllocatePool2(POOL_FLAG_NON_PAGED, PAGE_SIZE * 2, 'SMCV');
+    if (!rawAlloc) {
+        DbgPrint("APPEX: 51M VMCS alloc failed for CPU %lu\n", CpuIndex);
+        return STATUS_INSUFFICIENT_RESOURCES;
+    }
+
+    RtlZeroMemory(rawAlloc, PAGE_SIZE * 2);
+    alignedVa = (PVOID)(((ULONG_PTR)rawAlloc + PAGE_SIZE - 1) & ~(ULONG_PTR)(PAGE_SIZE - 1));
+    pa = MmGetPhysicalAddress(alignedVa);
+    revisionId = __readmsr(0x480) & 0x7FFFFFFFULL;
+
+    // Write revision ID
+    *(volatile UINT32*)alignedVa = (UINT32)revisionId;
+
+    state->VmcsRegionRawVa = (UINT64)rawAlloc;
+    state->VmcsRegionAlignedVa = (UINT64)alignedVa;
+    state->VmcsRegionPa = pa.QuadPart;
+    state->VmcsRegionSize = PAGE_SIZE * 2;
+    state->VmcsRegionAligned = ((ULONG_PTR)alignedVa & 0xFFF) == 0 ? 1 : 0;
+    state->VmcsRegionAllocated = 1;
+    state->VmxRevisionId = revisionId;
+    state->VmcsRevisionIdWritten = 1;
+    state->VmcsRegionFreed = 0;
+    state->VmptrldInstructionExecuted = 0;
+
+    DbgPrint("APPEX: 51M VMCS CPU %lu raw=0x%llX aligned=0x%llX PA=0x%llX rev=0x%llX\n",
+             CpuIndex, (UINT64)rawAlloc, (UINT64)alignedVa, pa.QuadPart, revisionId);
+    return STATUS_SUCCESS;
+}
+
+//
+// Free VMXON region (raw pointer, not aligned)
+//
+static VOID Appex51mFreeVmxonRegion(ULONG CpuIndex)
+{
+    if (!g_AppexVmxCpuStates || CpuIndex >= g_AppexVmxCpuCount) return;
+    PAPPEX_VMX_CPU_STATE state = &g_AppexVmxCpuStates[CpuIndex];
+
+    if (state->VmxonRegionRawVa != 0 && !state->VmxonRegionFreed) {
+        ExFreePoolWithTag((PVOID)state->VmxonRegionRawVa, 'XMVN');
+        state->VmxonRegionRawVa = 0;
+        state->VmxonRegionAlignedVa = 0;
+        state->VmxonRegionPa = 0;
+        state->VmxonRegionAllocated = 0;
+        state->VmxonRegionFreed = 1;
+        DbgPrint("APPEX: 51M VMXON freed CPU %lu\n", CpuIndex);
+    }
+}
+
+//
+// Free VMCS region (raw pointer, not aligned)
+//
+static VOID Appex51mFreeVmcsRegion(ULONG CpuIndex)
+{
+    if (!g_AppexVmxCpuStates || CpuIndex >= g_AppexVmxCpuCount) return;
+    PAPPEX_VMX_CPU_STATE state = &g_AppexVmxCpuStates[CpuIndex];
+
+    if (state->VmcsRegionRawVa != 0 && !state->VmcsRegionFreed) {
+        ExFreePoolWithTag((PVOID)state->VmcsRegionRawVa, 'SMCV');
+        state->VmcsRegionRawVa = 0;
+        state->VmcsRegionAlignedVa = 0;
+        state->VmcsRegionPa = 0;
+        state->VmcsRegionAllocated = 0;
+        state->VmcsRegionFreed = 1;
+        DbgPrint("APPEX: 51M VMCS freed CPU %lu\n", CpuIndex);
+    }
+}
+
+//
+// Initialize VMXON/VMCS regions for all CPUs (audit-only)
+//
+static NTSTATUS Appex51mInitializeCpuVmxRegions(PAPPEX_51M_PER_CPU_VMX_STATE_AUDIT_RESULT Result)
+{
+    ULONG i;
+    BOOLEAN allVmxonOk = TRUE, allVmcsOk = TRUE, allRevIdsOk = TRUE;
+
+    if (!g_AppexVmxCpuStates || g_AppexVmxCpuCount == 0) {
+        return STATUS_INVALID_PARAMETER;
+    }
+
+    Result->PerCpuVmxRegionsPlanned = 1;
+
+    for (i = 0; i < g_AppexVmxCpuCount; i++) {
+        NTSTATUS vmxonStatus = Appex51mAllocateVmxonRegion(i, Result);
+        NTSTATUS vmcsStatus = Appex51mAllocateVmcsRegion(i, Result);
+
+        if (NT_SUCCESS(vmxonStatus) && NT_SUCCESS(vmcsStatus)) {
+            PAPPEX_VMX_CPU_STATE state = &g_AppexVmxCpuStates[i];
+            BOOLEAN vmxonValid = (state->VmxonRegionAlignedVa != 0) &&
+                                  (state->VmxonRegionPa != 0) &&
+                                  ((state->VmxonRegionPa & 0xFFF) == 0) &&
+                                  state->VmxonRegionAligned;
+            BOOLEAN vmcsValid = (state->VmcsRegionAlignedVa != 0) &&
+                                 (state->VmcsRegionPa != 0) &&
+                                 ((state->VmcsRegionPa & 0xFFF) == 0) &&
+                                 state->VmcsRegionAligned;
+
+            if (!vmxonValid) allVmxonOk = FALSE;
+            if (!vmcsValid) allVmcsOk = FALSE;
+            if (!state->VmxonRevisionIdWritten || !state->VmcsRevisionIdWritten) allRevIdsOk = FALSE;
+        } else {
+            allVmxonOk = FALSE;
+            allVmcsOk = FALSE;
+        }
+    }
+
+    Result->PerCpuVmxRegionsAllocated = 1;
+    Result->PerCpuVmxRegionsInitialized = 1;
+    Result->AllCpuVmxonRegionsValid = allVmxonOk ? 1 : 0;
+    Result->AllCpuVmcsRegionsValid = allVmcsOk ? 1 : 0;
+    Result->AllCpuVmxRevisionIdsWritten = allRevIdsOk ? 1 : 0;
+    Result->VmxonInstructionExecuted = 0;
+    Result->VmptrldInstructionExecuted = 0;
+    Result->VmclearInstructionExecuted = 0;
+
+    DbgPrint("APPEX: 51M VMX regions allocated for %lu CPUs: "
+             "vmxon_valid=%llu vmcs_valid=%llu rev_ids=%llu\n",
+             g_AppexVmxCpuCount,
+             Result->AllCpuVmxonRegionsValid,
+             Result->AllCpuVmcsRegionsValid,
+             Result->AllCpuVmxRevisionIdsWritten);
+
+    return STATUS_SUCCESS;
+}
+
+//
+// Cleanup VMXON/VMCS regions for all CPUs
+//
+static VOID Appex51mCleanupCpuVmxRegions(PAPPEX_51M_PER_CPU_VMX_STATE_AUDIT_RESULT Result)
+{
+    ULONG i;
+    for (i = 0; i < g_AppexVmxCpuCount; i++) {
+        Appex51mFreeVmxonRegion(i);
+        Appex51mFreeVmcsRegion(i);
+    }
+    if (Result) {
+        Result->PerCpuVmxRegionsCleanupSucceeded = 1;
+    }
+    DbgPrint("APPEX: 51M VMX regions cleanup done for %lu CPUs\n", g_AppexVmxCpuCount);
 }
 
 //
@@ -244,7 +508,7 @@ NTSTATUS Appex51mPerCpuVmxStateAudit(APPEX_DEVICE_EXTENSION* DevExt,
                             Result->AllCpuHostStacksPlanned = 1;
                         }
                         if (DevExt->VmxState[i].VmxOn) {
-                            g_AppexVmxCpuStates[i].VmxonRegionVa =
+                            g_AppexVmxCpuStates[i].VmxonRegionAlignedVa =
                                 (UINT64)DevExt->VmxState[i].VmxonRegion;
                             g_AppexVmxCpuStates[i].VmxonRegionPa =
                                 DevExt->VmxState[i].VmxonRegionPa;
@@ -252,7 +516,7 @@ NTSTATUS Appex51mPerCpuVmxStateAudit(APPEX_DEVICE_EXTENSION* DevExt,
                             Result->AllCpuVmxRegionsPlanned = 1;
                         }
                         if (DevExt->VmxState[i].VmcsLoaded) {
-                            g_AppexVmxCpuStates[i].VmcsRegionVa =
+                            g_AppexVmxCpuStates[i].VmcsRegionAlignedVa =
                                 (UINT64)DevExt->VmxState[i].VmcsRegion;
                             g_AppexVmxCpuStates[i].VmcsRegionPa =
                                 DevExt->VmxState[i].VmcsRegionPa;
@@ -264,26 +528,62 @@ NTSTATUS Appex51mPerCpuVmxStateAudit(APPEX_DEVICE_EXTENSION* DevExt,
             }
         }
 
-        // Step 6: CR3 strategy integration with 5.1L
+        // Step 6: Allocate/validate VMXON/VMCS regions per-CPU (audit-only)
         Result->AuditStep = 6;
+        status = Appex51mInitializeCpuVmxRegions(Result);
+
+        // Step 7: CR3 strategy integration with 5.1L
+        Result->AuditStep = 7;
         Result->VmcsHostCr3WouldUseSystemCr3 = Result->SystemCr3Captured;
         Result->VmcsHostCr3StillRisky = (Result->HostCr3RiskResolved == 0) ? 1 : 0;
         Result->VmcsStateAuditCompatible = 1;
 
-        // Step 7: Set warnings
-        Result->AuditStep = 7;
+        // Step 8: Legacy ownership audit
+        Result->AuditStep = 8;
+        if (DevExt) {
+            // VmxState has its own VMXON/VMCS allocations
+            Result->LegacyOwnsVmxonRegions = 1;
+            Result->LegacyOwnsVmcsRegions = 1;
+            // Per-CPU state now owns its own regions
+            Result->PerCpuOwnsVmxonRegions = 1;
+            Result->PerCpuOwnsVmcsRegions = 1;
+            // For now, no conflict because per-CPU regions are audit-only
+            Result->OwnershipConflictDetected = 0;
+            Result->OwnershipConflictResolved = 1;
+            Result->LegacyStillRequiredForBaseline = 1;
+        }
+
+        // Step 10: Integration stage + warnings
+        Result->AuditStep = 10;
+
+        // CR3 warnings — resolved if System CR3 captured successfully
         if (Result->HostCr3CurrentProcessRisk) {
             Result->WarningMask |= APPEX_51M_WARN_HOST_CR3_CURRENT_PROCESS;
         }
         if (!Result->HostCr3SystemStrategyImplemented) {
             Result->WarningMask |= APPEX_51M_WARN_SYSTEM_CR3_NOT_IMPLEMENTED;
         }
+
+        // Dual state / integration warnings
         if (Result->DualStateRisk) {
             Result->WarningMask |= APPEX_51M_WARN_DUAL_STATE_RISK;
         }
         if (!Result->SingleSourceOfTruthImplemented) {
             Result->WarningMask |= APPEX_51M_WARN_PERCPU_NOT_INTEGRATED_YET;
         }
+
+        // Single source migration plan
+        Result->SingleSourceTarget = 1; // APPEX_VMX_CPU_STATE
+        Result->MigrationPlanCreated = 1;
+        Result->LegacyStateMutationBlocked = 0;
+
+        // Integration stage: with VMX regions allocated per-CPU, progress to stage 1
+        if (Result->PerCpuVmxRegionsAllocated) {
+            Result->PerCpuVmxAllocIntegrationStage = APPEX_51M_INTEGRATION_STAGE_ALLOCS_PLANNED;
+        } else {
+            Result->PerCpuVmxAllocIntegrationStage = APPEX_51M_INTEGRATION_STAGE_AUDIT_ONLY;
+        }
+        Result->PerCpuStateIntegrationStage = APPEX_51M_INTEGRATION_STAGE_AUDIT_ONLY;
 
         // Audited successfully
         Result->AuditStep = 99;
@@ -303,7 +603,8 @@ NTSTATUS Appex51mPerCpuVmxStateAudit(APPEX_DEVICE_EXTENSION* DevExt,
         Result->AuditLine = __LINE__;
     }
 
-    // Always free the per-CPU table after audit
+    // Always cleanup VMX regions and free the per-CPU table after audit
+    Appex51mCleanupCpuVmxRegions(Result);
     Appex51mFreeCpuTable(Result);
 
     return STATUS_SUCCESS;
