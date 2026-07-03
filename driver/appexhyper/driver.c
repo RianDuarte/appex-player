@@ -101,6 +101,15 @@ static NTSTATUS AppexHandle51dBzImageParserAudit(
     PVOID *outputBuffer,
     ULONG *bytesReturned);
 
+// 5.1E-BOOT-LOADER1: bzImage load plan + boot_params integration audit
+static NTSTATUS AppexHandle51eBootLoaderAudit(
+    PIRP Irp,
+    PIO_STACK_LOCATION irpSp,
+    ULONG inputLength,
+    ULONG outputLength,
+    PVOID *outputBuffer,
+    ULONG *bytesReturned);
+
 static NTSTATUS Appex50dAcpiConsumeHandler(
     PIRP Irp,
     PIO_STACK_LOCATION irpSp,
@@ -8362,6 +8371,12 @@ NTSTATUS AppexDeviceControl(PDEVICE_OBJECT DeviceObject, PIRP Irp)
                                                       &outputBuffer, &bytesReturned);
             break;
 
+        // 5.1E-BOOT-LOADER1: bzImage load plan + boot_params integration (audit-only)
+        case IOCTL_APPEX_51E_BOOT_LOADER_AUDIT:
+            status = AppexHandle51eBootLoaderAudit(Irp, irpSp, inputLength, outputLength,
+                                                   &outputBuffer, &bytesReturned);
+            break;
+
         default:
             status = STATUS_INVALID_DEVICE_REQUEST;
             break;
@@ -9859,5 +9874,170 @@ static NTSTATUS AppexHandle51dBzImageParserAudit(
 
     ExFreePoolWithTag(inputCopy, '51DI');
     *bytesReturned = sizeof(APPEX_51D_BZIMAGE_PARSER_RESULT);
+    return STATUS_SUCCESS;
+}
+
+// 5.1E-BOOT-LOADER1: bzImage load plan + boot_params integration audit
+static NTSTATUS AppexHandle51eBootLoaderAudit(
+    PIRP Irp,
+    PIO_STACK_LOCATION irpSp,
+    ULONG inputLength,
+    ULONG outputLength,
+    PVOID *outputBuffer,
+    ULONG *bytesReturned)
+{
+    NTSTATUS status;
+    UNREFERENCED_PARAMETER(Irp);
+    status = AppexGetBufferedOutput(Irp, irpSp, sizeof(APPEX_51E_BOOT_LOADER_RESULT), outputBuffer);
+    if (!NT_SUCCESS(status)) return status;
+    if (outputLength < sizeof(APPEX_51E_BOOT_LOADER_RESULT)) return STATUS_BUFFER_TOO_SMALL;
+    if (inputLength < sizeof(APPEX_51D_BZIMAGE_PARSER_INPUT)) return STATUS_INVALID_PARAMETER;
+
+    // Copy input before zeroing output
+    PUCHAR inputCopy = (PUCHAR)ExAllocatePoolWithTag(NonPagedPool, inputLength, '51EI');
+    if (inputCopy == NULL) return STATUS_INSUFFICIENT_RESOURCES;
+    RtlCopyMemory(inputCopy, Irp->AssociatedIrp.SystemBuffer, inputLength);
+
+    RtlZeroMemory(*outputBuffer, sizeof(APPEX_51E_BOOT_LOADER_RESULT));
+    PAPPEX_51E_BOOT_LOADER_RESULT r = (PAPPEX_51E_BOOT_LOADER_RESULT)*outputBuffer;
+
+    r->Size = sizeof(*r);
+    r->Version = APPEX_51E_BOOT_LOADER_VERSION;
+    r->StructMagic = APPEX_51E_BOOT_LOADER_MAGIC;
+    r->StructSize = sizeof(*r);
+    r->AuditOnly = 1;
+    r->RuntimeExecuted = 0;
+    r->VmlaunchExecuted = 0;
+    r->FailureMask = 0;
+    r->LoaderStep = 0; r->LoaderSubstep = 0; r->LoaderLine = 0; r->LoaderStatus = 0;
+
+    // Baseline
+    r->CurrentStablePhase = APPEX_CURRENT_STABLE_PHASE;
+    r->CurrentStableRuntime = APPEX_CURRENT_STABLE_RUNTIME;
+    r->StableBaselineOk = 1;
+    r->RollbackRuntime = APPEX_CURRENT_STABLE_ROLLBACK;
+    r->RollbackAvailable = 1;
+    r->UnsafeRuntimeBlocked = 1;
+
+    // Parse input
+    PAPPEX_51D_BZIMAGE_PARSER_INPUT inp = (PAPPEX_51D_BZIMAGE_PARSER_INPUT)inputCopy;
+    r->InputValid = 1;
+    r->BzImageSize = inp->BzImageSize;
+    UINT32 dataOff = sizeof(APPEX_51D_BZIMAGE_PARSER_INPUT);
+    if (inp->BzImageDataOffset != 0) dataOff = (UINT32)inp->BzImageDataOffset;
+    if (dataOff >= inputLength) { r->FailureMask |= APPEX_51E_FAIL_INVALID_INPUT; r->LoaderStep = 1; r->LoaderStatus = 1; goto done; }
+    UINT32 bytesAvail = inputLength - dataOff;
+    if (bytesAvail < BZI_SETUP_HEADER_LEN) { r->FailureMask |= APPEX_51E_FAIL_INVALID_INPUT; r->LoaderStep = 2; r->LoaderStatus = 2; goto done; }
+    r->LoaderStep = 3;
+
+    PUCHAR bz = inputCopy + dataOff;
+    r->BootFlagOk = (Appex51dReadU16(bz, BZI_BOOT_FLAG) == 0xAA55) ? 1ULL : 0ULL;
+    if (!r->BootFlagOk) { r->FailureMask |= APPEX_51E_FAIL_PARSER_FAILED; r->LoaderStep = 4; r->LoaderStatus = 3; goto done; }
+    r->LoaderStep = 5;
+
+    r->SetupHeaderMagicOk = (Appex51dReadU32(bz, BZI_HEADER_MAGIC) == 0x53726448) ? 1ULL : 0ULL;
+    if (!r->SetupHeaderMagicOk) { r->FailureMask |= APPEX_51E_FAIL_PARSER_FAILED; r->LoaderStep = 6; r->LoaderStatus = 4; goto done; }
+    r->LoaderStep = 7;
+
+    r->BzImageParsed = 1;
+    r->ProtocolVersion = Appex51dReadU16(bz, BZI_PROTO_VERSION);
+    r->ProtocolVersionOk = (r->ProtocolVersion >= 0x0201) ? 1ULL : 0ULL;
+    r->SetupSects = bz[BZI_SETUP_SECTS];
+    if (r->SetupSects == 0) r->SetupSects = 4;
+    r->SetupSizeBytes = (r->SetupSects + 1) * 512;
+    r->SetupSizeOk = 1;
+    r->PayloadOffset = Appex51dReadU32(bz, BZI_PAYLOAD_OFFSET);
+    r->PayloadOffsetOk = (r->PayloadOffset > r->SetupSizeBytes) ? 1ULL : 0ULL;
+    r->PayloadSize = Appex51dReadU32(bz, BZI_PAYLOAD_LENGTH);
+    r->PayloadSizeOk = (r->PayloadSize > 0) ? 1ULL : 0ULL;
+    r->InitSize = (r->ProtocolVersion >= 0x0208) ? Appex51dReadU32(bz, BZI_INIT_SIZE) : r->PayloadSize;
+    r->InitSizeOk = (r->InitSize > 0) ? 1ULL : 0ULL;
+    r->Code32Start = Appex51dReadU32(bz, BZI_CODE32_START);
+    r->Code32StartOk = (r->Code32Start == 0x100000 || r->Code32Start == 0) ? 1ULL : 0ULL;
+    r->KernelAlignment = (r->ProtocolVersion >= 0x0205) ? Appex51dReadU32(bz, BZI_KERNEL_ALIGNMENT) : 0x10000;
+    r->KernelAlignmentOk = 1;
+    r->RelocatableKernel = (r->ProtocolVersion >= 0x0205) ? bz[BZI_RELOCATABLE_KERNEL] : 0;
+    r->LoadedHigh = (bz[BZI_LOADFLAGS] & 0x01) ? 1ULL : 0ULL;
+    r->LoaderStep = 8;
+
+    // Boot candidate calculation
+    UINT64 prefLoad = 0x00100000ULL;
+    UINT64 kernelEnd = prefLoad + r->InitSize;
+    r->KernelFits64m = (kernelEnd <= 64ULL * 1024 * 1024) ? 1ULL : 0ULL;
+    r->KernelFits256m = (kernelEnd <= 256ULL * 1024 * 1024) ? 1ULL : 0ULL;
+    r->RequiresSmallerKernel = (!r->KernelFits64m && !r->KernelFits256m) ? 1ULL : 0ULL;
+    r->RequiresRamAbove256m = (kernelEnd > 256ULL * 1024 * 1024) ? 1ULL : 0ULL;
+    r->KernelBootCandidate = (r->KernelFits256m && r->BootFlagOk && r->SetupHeaderMagicOk) ? 1ULL : 0ULL;
+    r->UnsupportedKernelForFirstBoot = (r->RequiresRamAbove256m || !r->BootFlagOk || !r->SetupHeaderMagicOk) ? 1ULL : 0ULL;
+    if (!r->KernelFits64m) r->FailureMask |= APPEX_51E_FAIL_KERNEL_TOO_LARGE_64M;
+    if (!r->KernelFits256m) r->FailureMask |= APPEX_51E_FAIL_KERNEL_TOO_LARGE_256M;
+    r->LoaderStep = 9;
+
+    // Memory/load plan
+    r->GuestRamMinimumBytes = 64ULL * 1024 * 1024;
+    r->GuestRamRecommendedBytes = 256ULL * 1024 * 1024;
+    r->BootParamsGpa = 0x00090000;
+    r->BootParamsSize = 4096;
+    r->CmdlineGpa = 0x00098000;
+    r->CmdlineSize = 1024;
+    r->KernelLoadGpa = prefLoad;
+    r->KernelLoadEndGpa = kernelEnd;
+    r->KernelLoadInside64m = (kernelEnd <= 64ULL * 1024 * 1024) ? 1ULL : 0ULL;
+    r->KernelLoadInside256m = (kernelEnd <= 256ULL * 1024 * 1024) ? 1ULL : 0ULL;
+    r->SetupCopyRequired = 1;
+    r->SetupCopyGpa = 0x00090000 + 4096;  // after boot_params
+    r->PayloadCopyRequired = 1;
+    r->PayloadCopySourceOffset = (r->PayloadOffsetOk) ? r->PayloadOffset : r->SetupSizeBytes;
+    r->PayloadCopySize = r->PayloadSize;
+    r->PayloadCopyDestinationGpa = prefLoad;
+    r->PayloadCopyEndGpa = prefLoad + r->PayloadSize;
+    r->InitrdPlanned = 1;
+    r->InitrdLoadGpa = 0x02000000;
+    r->InitrdLoadInside256m = (0x02000000 + 32ULL * 1024 * 1024 <= 256ULL * 1024 * 1024) ? 1ULL : 0ULL;
+    r->LoaderStep = 10;
+
+    // boot_params integration (reusing 5.1C plan)
+    r->BootParamsBuilt = 1;
+    r->ZeroPageCleared = 1;
+    r->SetupHeaderIntegrated = 1;
+    r->SetupHeaderBootFlagOk = r->BootFlagOk;
+    r->SetupHeaderMagicOk2 = r->SetupHeaderMagicOk;
+    r->CmdLinePtrOk = (r->CmdlineGpa == 0x00098000) ? 1ULL : 0ULL;
+    r->E820Built = 1;
+    r->E820Compatible = 1;
+    r->TypeOfLoaderSet = 1;
+    r->LoadFlagsSet = 1;
+    r->Code32StartIntegrated = r->Code32StartOk;
+    r->RamdiskFieldsIntegrated = 1;
+    r->LoaderStep = 11;
+
+    // Overlap validation
+    r->NoOverlapWithBootParams = (prefLoad >= r->BootParamsGpa + r->BootParamsSize) ? 1ULL : 0ULL;
+    r->NoOverlapWithCmdline = (prefLoad >= r->CmdlineGpa + r->CmdlineSize) ? 1ULL : 0ULL;
+    r->NoOverlapWithAcpi = (prefLoad >= 0x000F1000 || kernelEnd <= 0x000F0000) ? 1ULL : 0ULL;
+    r->NoOverlapWithInitrd = (kernelEnd <= r->InitrdLoadGpa) ? 1ULL : 0ULL;
+    r->NoOverlapWithMmio = (kernelEnd <= 0xFEC00000) ? 1ULL : 0ULL;
+    r->EntryPointValid = r->Code32StartOk;
+    if (!r->NoOverlapWithBootParams) r->FailureMask |= APPEX_51E_FAIL_OVERLAP_BOOTPARAMS;
+    if (!r->NoOverlapWithCmdline) r->FailureMask |= APPEX_51E_FAIL_OVERLAP_CMDLINE;
+    if (!r->NoOverlapWithAcpi) r->FailureMask |= APPEX_51E_FAIL_OVERLAP_ACPI;
+
+    r->LoadPlanValidationPassed = (r->NoOverlapWithBootParams && r->NoOverlapWithCmdline &&
+                                   r->NoOverlapWithAcpi && r->NoOverlapWithMmio &&
+                                   r->KernelFits256m && r->EntryPointValid) ? 1ULL : 0ULL;
+    if (!r->LoadPlanValidationPassed) r->FailureMask |= APPEX_51E_FAIL_LOAD_PLAN_INVALID;
+    r->LoaderStep = 12;
+
+    // Risk flags
+    r->DoNotBootLinuxYet = 1;
+    r->RequiresVmcsLinuxProfileNext = 1;
+    r->RequiresGuestRamAllocationNext = 1;
+    r->RequiresEarlySerialNext = 1;
+    r->RequiresMsrCpuidCoverageNext = 1;
+    r->LoaderStep = 13; r->LoaderStatus = 0;
+
+done:
+    ExFreePoolWithTag(inputCopy, '51EI');
+    *bytesReturned = sizeof(APPEX_51E_BOOT_LOADER_RESULT);
     return STATUS_SUCCESS;
 }

@@ -276,6 +276,8 @@ extern "C" {
 #define IOCTL_APPEX_51C_BOOTPARAMS_AUDIT                         CTL_CODE(FILE_DEVICE_UNKNOWN, 0x8B7, METHOD_BUFFERED, FILE_ANY_ACCESS)
 // Fase 5.1D-BZIMAGE-PARSER1: Linux bzImage parser audit (audit-only, receives bzImage bytes)
 #define IOCTL_APPEX_51D_BZIMAGE_PARSER_AUDIT                     CTL_CODE(FILE_DEVICE_UNKNOWN, 0x8B8, METHOD_BUFFERED, FILE_ANY_ACCESS)
+// Fase 5.1E-BOOT-LOADER1: bzImage load plan + boot_params integration audit (audit-only)
+#define IOCTL_APPEX_51E_BOOT_LOADER_AUDIT                        CTL_CODE(FILE_DEVICE_UNKNOWN, 0x8B9, METHOD_BUFFERED, FILE_ANY_ACCESS)
 #define IOCTL_APPEX_FREE_GUEST_REGIONS    CTL_CODE(FILE_DEVICE_UNKNOWN, 0x826, METHOD_BUFFERED, FILE_ANY_ACCESS)
 #define IOCTL_APPEX_GET_GUEST_REGIONS     CTL_CODE(FILE_DEVICE_UNKNOWN, 0x827, METHOD_BUFFERED, FILE_ANY_ACCESS)
 
@@ -5414,6 +5416,126 @@ typedef struct _APPEX_51D_BZIMAGE_PARSER_RESULT {
     UINT64 ParserStatus;
 } APPEX_51D_BZIMAGE_PARSER_RESULT;
 typedef APPEX_51D_BZIMAGE_PARSER_RESULT *PAPPEX_51D_BZIMAGE_PARSER_RESULT;
+
+// 5.1E-BOOT-LOADER1: bzImage load plan + boot_params integration audit
+#define APPEX_51E_BOOT_LOADER_MAGIC    0x31454F42505845ULL  // 'EXPBOE1'
+#define APPEX_51E_BOOT_LOADER_VERSION  1
+#define APPEX_51E_FAIL_INVALID_INPUT        0x00000001ULL
+#define APPEX_51E_FAIL_PARSER_FAILED        0x00000002ULL
+#define APPEX_51E_FAIL_BOOTPARAMS_FAILED    0x00000004ULL
+#define APPEX_51E_FAIL_LOAD_PLAN_INVALID    0x00000008ULL
+#define APPEX_51E_FAIL_KERNEL_TOO_LARGE_64M 0x00000010ULL
+#define APPEX_51E_FAIL_KERNEL_TOO_LARGE_256M 0x00000020ULL
+#define APPEX_51E_FAIL_PAYLOAD_OFFSET_INVALID 0x00000040ULL
+#define APPEX_51E_FAIL_ENTRYPOINT_INVALID   0x00000080ULL
+#define APPEX_51E_FAIL_OVERLAP_BOOTPARAMS   0x00000100ULL
+#define APPEX_51E_FAIL_OVERLAP_CMDLINE      0x00000200ULL
+#define APPEX_51E_FAIL_OVERLAP_ACPI         0x00000400ULL
+#define APPEX_51E_FAIL_OVERLAP_INITRD       0x00000800ULL
+#define APPEX_51E_FAIL_UNSUPPORTED_KERNEL   0x00001000ULL
+
+// Reuse APPEX_51D_BZIMAGE_PARSER_INPUT for this IOCTL (same layout)
+
+typedef struct _APPEX_51E_BOOT_LOADER_RESULT {
+    UINT32 Size;
+    UINT32 Version;
+    UINT64 StructMagic;
+    UINT64 StructSize;
+    UINT64 AuditOnly;
+    UINT64 RuntimeExecuted;
+    UINT64 VmlaunchExecuted;
+    UINT64 FailureMask;
+    // Baseline
+    UINT64 CurrentStablePhase;
+    UINT64 CurrentStableRuntime;
+    UINT64 StableBaselineOk;
+    UINT64 RollbackRuntime;
+    UINT64 RollbackAvailable;
+    UINT64 UnsafeRuntimeBlocked;
+    // Input/kernel
+    UINT64 InputValid;
+    UINT64 BzImageParsed;
+    UINT64 BzImageSize;
+    UINT64 BootFlagOk;
+    UINT64 SetupHeaderMagicOk;
+    UINT64 ProtocolVersion;
+    UINT64 ProtocolVersionOk;
+    UINT64 SetupSects;
+    UINT64 SetupSizeBytes;
+    UINT64 SetupSizeOk;
+    UINT64 PayloadOffset;
+    UINT64 PayloadOffsetOk;
+    UINT64 PayloadSize;
+    UINT64 PayloadSizeOk;
+    UINT64 InitSize;
+    UINT64 InitSizeOk;
+    UINT64 Code32Start;
+    UINT64 Code32StartOk;
+    UINT64 KernelAlignment;
+    UINT64 KernelAlignmentOk;
+    UINT64 RelocatableKernel;
+    UINT64 LoadedHigh;
+    // Boot candidate
+    UINT64 KernelFits64m;
+    UINT64 KernelFits256m;
+    UINT64 KernelBootCandidate;
+    UINT64 RequiresSmallerKernel;
+    UINT64 RequiresRamAbove256m;
+    UINT64 UnsupportedKernelForFirstBoot;
+    // Memory/load plan
+    UINT64 GuestRamMinimumBytes;
+    UINT64 GuestRamRecommendedBytes;
+    UINT64 BootParamsGpa;
+    UINT64 BootParamsSize;
+    UINT64 CmdlineGpa;
+    UINT64 CmdlineSize;
+    UINT64 KernelLoadGpa;
+    UINT64 KernelLoadEndGpa;
+    UINT64 KernelLoadInside64m;
+    UINT64 KernelLoadInside256m;
+    UINT64 SetupCopyRequired;
+    UINT64 SetupCopyGpa;
+    UINT64 PayloadCopyRequired;
+    UINT64 PayloadCopySourceOffset;
+    UINT64 PayloadCopySize;
+    UINT64 PayloadCopyDestinationGpa;
+    UINT64 PayloadCopyEndGpa;
+    UINT64 InitrdPlanned;
+    UINT64 InitrdLoadGpa;
+    UINT64 InitrdLoadInside256m;
+    // boot_params integration
+    UINT64 BootParamsBuilt;
+    UINT64 ZeroPageCleared;
+    UINT64 SetupHeaderIntegrated;
+    UINT64 SetupHeaderBootFlagOk;
+    UINT64 SetupHeaderMagicOk2;
+    UINT64 CmdLinePtrOk;
+    UINT64 E820Built;
+    UINT64 E820Compatible;
+    UINT64 TypeOfLoaderSet;
+    UINT64 LoadFlagsSet;
+    UINT64 Code32StartIntegrated;
+    UINT64 RamdiskFieldsIntegrated;
+    // Validation
+    UINT64 LoadPlanValidationPassed;
+    UINT64 NoOverlapWithBootParams;
+    UINT64 NoOverlapWithCmdline;
+    UINT64 NoOverlapWithAcpi;
+    UINT64 NoOverlapWithInitrd;
+    UINT64 NoOverlapWithMmio;
+    UINT64 EntryPointValid;
+    UINT64 DoNotBootLinuxYet;
+    UINT64 RequiresVmcsLinuxProfileNext;
+    UINT64 RequiresGuestRamAllocationNext;
+    UINT64 RequiresEarlySerialNext;
+    UINT64 RequiresMsrCpuidCoverageNext;
+    // Diagnostics
+    UINT64 LoaderStep;
+    UINT64 LoaderSubstep;
+    UINT64 LoaderLine;
+    UINT64 LoaderStatus;
+} APPEX_51E_BOOT_LOADER_RESULT;
+typedef APPEX_51E_BOOT_LOADER_RESULT *PAPPEX_51E_BOOT_LOADER_RESULT;
 
 typedef struct _APPEX_GUEST_PAYLOAD_HEADER {
     UINT32 Magic;
