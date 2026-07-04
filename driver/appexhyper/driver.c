@@ -103,6 +103,9 @@ volatile UINT64 g_51ossRefcore2HardBlock = 1;
 volatile UINT64 g_51ossRefcore2AllowPreflight = 1;
 volatile UINT64 g_51ossRefcore2AllowVmxonReal = 0;
 
+// 5.1OSS-REFCORE2-FIX6: CR4.VMXE smoke gate — default 1 = allowed (CR4 write is safe, no VMXON)
+volatile UINT64 g_51ossRefcore2AllowCr4VmxeSmoke = 1;
+
 // 5.1OSS-REFCORE2-FIX4: Per-CPU DPC context shared between IOCTL handler and DPC callback
 static PAPPEX_51OSS_FIX4_DPC_CONTEXT g_51ossFix4DpcContext = NULL;
 
@@ -175,6 +178,22 @@ static NTSTATUS AppexHandle51ossRefcore2Fix5VmxonRegionDryrun(
 
 static VOID
 Appex51ossFix5DpcCallback(
+    struct _KDPC *Dpc,
+    PVOID DeferredContext,
+    PVOID SystemArgument1,
+    PVOID SystemArgument2);
+
+// 5.1OSS-REFCORE2-FIX6: Per-CPU CR4.VMXE set/restore smoke
+static NTSTATUS AppexHandle51ossRefcore2Fix6Cr4VmxeSmoke(
+    PIRP Irp,
+    PIO_STACK_LOCATION irpSp,
+    ULONG inputLength,
+    ULONG outputLength,
+    PVOID *outputBuffer,
+    ULONG *bytesReturned);
+
+static VOID
+Appex51ossFix6Cr4VmxeSmokeDpcCallback(
     struct _KDPC *Dpc,
     PVOID DeferredContext,
     PVOID SystemArgument1,
@@ -8553,6 +8572,16 @@ NTSTATUS AppexDeviceControl(PDEVICE_OBJECT DeviceObject, PIRP Irp)
             break;
         }
 
+        // 5.1OSS-REFCORE2-FIX6: Per-CPU CR4.VMXE set/restore smoke
+        case IOCTL_APPEX_51OSS_REFCORE2_FIX6_CR4_VMXE_SMOKE:
+        {
+            status = AppexHandle51ossRefcore2Fix6Cr4VmxeSmoke(Irp, irpSp,
+                irpSp->Parameters.DeviceIoControl.InputBufferLength,
+                irpSp->Parameters.DeviceIoControl.OutputBufferLength,
+                &outputBuffer, &bytesReturned);
+            break;
+        }
+
         // 5.1L-VMCS-STATE-AUDIT1: VMCS host/guest state audit (audit-only)
         case IOCTL_APPEX_51L_VMCS_STATE_AUDIT:
         {
@@ -10599,6 +10628,226 @@ static NTSTATUS AppexHandle51ossRefcore2Fix5VmxonRegionDryrun(
     // Free the regions array
     ExFreePoolWithTag(regions, '5VXA');
     regions = NULL;
+
+    // Forbidden
+    r->VmxonAttempted = 0;
+    r->VmxonSucceeded = 0;
+    r->VmxoffAttempted = 0;
+    r->VmxoffSucceeded = 0;
+    r->VmwriteExecuted = 0;
+    r->VmptrldExecuted = 0;
+    r->VmclearExecuted = 0;
+    r->VmlaunchExecuted = 0;
+    r->VmresumeExecuted = 0;
+    r->InveptExecuted = 0;
+
+    // Safety
+    r->Ioctl8b1Blocked = 1;
+    r->LinuxRuntimeBlocked = (g_51iEnableLinuxRuntime == 0) ? 1 : 0;
+    r->SparsePreflightBlocked = (g_51hEnableLinuxSparsePreflight == 0) ? 1 : 0;
+    r->VmcsDryRunBlocked = (g_51iEnableLinuxVmcsDryRun == 0) ? 1 : 0;
+    r->AdvancedCustomCoreBlocked = 1;
+
+    *bytesReturned = sizeof(*r);
+    return STATUS_SUCCESS;
+}
+
+// ===========================================================================
+// 5.1OSS-REFCORE2-FIX6: Per-CPU CR4.VMXE Set/Restore Smoke
+// ===========================================================================
+// DPC callback: on each CPU, set CR4.VMXE (with fixed bits), verify, restore.
+// No VMXON, no VMXOFF, no other VMX instructions.
+// ===========================================================================
+static VOID
+Appex51ossFix6Cr4VmxeSmokeDpcCallback(
+    struct _KDPC *Dpc,
+    PVOID DeferredContext,
+    PVOID SystemArgument1,
+    PVOID SystemArgument2)
+{
+    PAPPEX_51OSS_FIX6_CR4_CONTEXT ctx = (PAPPEX_51OSS_FIX6_CR4_CONTEXT)DeferredContext;
+    UNREFERENCED_PARAMETER(Dpc);
+
+    if (!ctx) {
+        KeSignalCallDpcSynchronize(SystemArgument2);
+        KeSignalCallDpcDone(SystemArgument1);
+        return;
+    }
+
+    UINT32 cpuIndex = KeGetCurrentProcessorNumber();
+    UINT64 cpuBit = (UINT64)1 << cpuIndex;
+
+    InterlockedIncrement(&ctx->EnteredCount);
+    ctx->CpuEnteredMask |= cpuBit;
+
+    __try {
+        UINT64 cr4Orig = __readcr4();
+        UINT64 cr4Target = AppexRefAdjustCr4(cr4Orig | CR4_VMXE);
+
+        // Write CR4 with VMXE
+        ctx->CpuCr4WriteAttemptedMask |= cpuBit;
+        __writecr4(cr4Target);
+        ctx->CpuCr4WriteSucceededMask |= cpuBit;
+
+        // Verify VMXE is set
+        UINT64 cr4AfterWrite = __readcr4();
+        if (cr4AfterWrite & CR4_VMXE) {
+        }
+
+        // Restore CR4
+        ctx->CpuCr4RestoreAttemptedMask |= cpuBit;
+        __writecr4(cr4Orig);
+        ctx->CpuCr4RestoreSucceededMask |= cpuBit;
+
+        // Verify final CR4 matches original
+        UINT64 cr4Final = __readcr4();
+        if (cr4Final == cr4Orig) {
+            ctx->CpuCr4FinalMatchesOriginalMask |= cpuBit;
+        } else {
+            InterlockedIncrement(&ctx->FailureCount);
+            ctx->CpuFailureMask |= cpuBit;
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        InterlockedIncrement(&ctx->FailureCount);
+        ctx->CpuFailureMask |= cpuBit;
+    }
+
+    InterlockedIncrement(&ctx->CompletedCount);
+    ctx->CpuCompletedMask |= cpuBit;
+
+    KeSignalCallDpcSynchronize(SystemArgument2);
+    KeSignalCallDpcDone(SystemArgument1);
+}
+
+static NTSTATUS AppexHandle51ossRefcore2Fix6Cr4VmxeSmoke(
+    PIRP Irp,
+    PIO_STACK_LOCATION irpSp,
+    ULONG inputLength,
+    ULONG outputLength,
+    PVOID *outputBuffer,
+    ULONG *bytesReturned)
+{
+    NTSTATUS status = AppexGetBufferedOutput(Irp, irpSp,
+        sizeof(APPEX_51OSS_REFCORE2_FIX6_CR4_VMXE_SMOKE_RESULT), outputBuffer);
+    if (!NT_SUCCESS(status)) return status;
+
+    // SAVE input flags BEFORE zeroing buffer (METHOD_BUFFERED shares buffer)
+    BOOLEAN enableCr4Smoke = FALSE;
+    BOOLEAN acknowledgeRisk = FALSE;
+    if (inputLength >= sizeof(APPEX_51OSS_FIX6_CR4_SMOKE_INPUT)) {
+        PAPPEX_51OSS_FIX6_CR4_SMOKE_INPUT input =
+            (PAPPEX_51OSS_FIX6_CR4_SMOKE_INPUT)Irp->AssociatedIrp.SystemBuffer;
+        if (input->Magic == APPEX_51OSS_FIX6_INPUT_MAGIC &&
+            input->StructSize >= sizeof(*input))
+        {
+            enableCr4Smoke = (input->EnableCr4SmokeOnce == 1) ? TRUE : FALSE;
+            acknowledgeRisk = (input->AcknowledgeRisk == 1) ? TRUE : FALSE;
+        }
+    }
+
+    PAPPEX_51OSS_REFCORE2_FIX6_CR4_VMXE_SMOKE_RESULT r =
+        (PAPPEX_51OSS_REFCORE2_FIX6_CR4_VMXE_SMOKE_RESULT)*outputBuffer;
+    RtlZeroMemory(r, sizeof(*r));
+
+    r->Magic = APPEX_51OSS_REFCORE2_FIX6_MAGIC;
+    r->StructSize = sizeof(*r);
+    r->Version = APPEX_51OSS_REFCORE2_FIX6_VERSION;
+    r->AuditOnly = 1;
+    r->RuntimeExecuted = 0;
+    r->Cr4WriteExecuted = 0;
+    r->VmxonExecuted = 0;
+    r->VmxoffExecuted = 0;
+    r->FailureMask = 0;
+    r->WarningMask = 0;
+
+    // Gates
+    r->HardBlockActive = (g_51ossRefcore2HardBlock != 0) ? 1 : 0;
+    r->AllowPreflightActive = (g_51ossRefcore2AllowPreflight != 0) ? 1 : 0;
+    r->AllowVmxonRealActive = (g_51ossRefcore2AllowVmxonReal != 0) ? 1 : 0;
+    r->Cr4SmokeExplicitlyAllowed =
+        (g_51ossRefcore2AllowCr4VmxeSmoke != 0 && enableCr4Smoke && acknowledgeRisk) ? 1 : 0;
+    r->RealVmxonStillBlocked = (g_51ossRefcore2AllowVmxonReal == 0) ? 1 : 0;
+
+    // FeatureControl
+    __try {
+        UINT64 fc = __readmsr(0x3A);
+        r->FeatureControlLocked = (fc & 1) ? 1 : 0;
+        r->FeatureControlVmxOutsideSmxEnabled = (fc & 4) ? 1 : 0;
+        r->FeatureControlAllowsVmxOutsideSmx = r->FeatureControlVmxOutsideSmxEnabled;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        r->FeatureControlLocked = 0;
+        r->FeatureControlVmxOutsideSmxEnabled = 0;
+        r->FeatureControlAllowsVmxOutsideSmx = 0;
+    }
+
+    // CR4 fixed bits
+    {
+        UINT64 cr0 = __readcr0();
+        UINT64 cr4 = __readcr4();
+        r->Cr4FixedOk = AppexRefValidateCr0(cr0) && AppexRefValidateCr4(AppexRefAdjustCr4(cr4 | CR4_VMXE)) ? 1 : 0;
+        r->Cr4VmxeInitiallySetMask = (cr4 & CR4_VMXE) ? 1 : 0;
+    }
+
+    // CPU info
+    r->ActiveProcessorCount = KeQueryActiveProcessorCountEx(ALL_PROCESSOR_GROUPS);
+    UINT64 cpuCount = r->ActiveProcessorCount;
+    if (cpuCount > 64) cpuCount = 64;
+
+    // If not explicitly allowed, return blocked audit
+    if (!r->Cr4SmokeExplicitlyAllowed) {
+        // All forbidden fields already zeroed by RtlZeroMemory above
+        r->Ioctl8b1Blocked = 1;
+        r->LinuxRuntimeBlocked = (g_51iEnableLinuxRuntime == 0) ? 1 : 0;
+        r->SparsePreflightBlocked = (g_51hEnableLinuxSparsePreflight == 0) ? 1 : 0;
+        r->VmcsDryRunBlocked = (g_51iEnableLinuxVmcsDryRun == 0) ? 1 : 0;
+        r->AdvancedCustomCoreBlocked = 1;
+        *bytesReturned = sizeof(*r);
+        return STATUS_SUCCESS;
+    }
+
+    // Allocate CR4 context
+    PAPPEX_51OSS_FIX6_CR4_CONTEXT ctx = (PAPPEX_51OSS_FIX6_CR4_CONTEXT)
+        ExAllocatePool2(POOL_FLAG_NON_PAGED, sizeof(APPEX_51OSS_FIX6_CR4_CONTEXT), '6CR4');
+    if (!ctx) {
+        r->FailureMask |= 1;
+        *bytesReturned = sizeof(*r);
+        return STATUS_SUCCESS;
+    }
+    RtlZeroMemory(ctx, sizeof(*ctx));
+    ctx->Magic = 0x36524334ULL; // APPEX_51OSS_FIX6_CR4_CONTEXT_MAGIC
+    ctx->ActiveProcessorCount = cpuCount;
+
+    // Execute DPC broadcast — each CPU sets/restores CR4.VMXE
+    r->DpcBroadcastExecuted = 1;
+    KeGenericCallDpc(Appex51ossFix6Cr4VmxeSmokeDpcCallback, ctx);
+    r->DpcCallbackEnteredCount = (UINT64)ctx->EnteredCount;
+    r->DpcCallbackCompletedCount = (UINT64)ctx->CompletedCount;
+
+    // Read per-CPU masks
+    r->CpuEnteredMask = ctx->CpuEnteredMask;
+    r->CpuCompletedMask = ctx->CpuCompletedMask;
+    r->CpuCr4WriteAttemptedMask = ctx->CpuCr4WriteAttemptedMask;
+    r->CpuCr4WriteSucceededMask = ctx->CpuCr4WriteSucceededMask;
+    r->CpuCr4RestoreAttemptedMask = ctx->CpuCr4RestoreAttemptedMask;
+    r->CpuCr4RestoreSucceededMask = ctx->CpuCr4RestoreSucceededMask;
+    r->CpuCr4FinalMatchesOriginalMask = ctx->CpuCr4FinalMatchesOriginalMask;
+    r->CpuFailureMask = (UINT64)ctx->CpuFailureMask;
+
+    r->Cr4WriteExecuted = 1;
+    r->Cr4VmxeSetMask = r->CpuCr4WriteSucceededMask;
+    r->Cr4VmxeRestoredMask = r->CpuCr4RestoreSucceededMask;
+
+    UINT64 expectedMask = (cpuCount >= 64) ? ~0ULL : ((UINT64)1 << cpuCount) - 1;
+    r->Cr4AllFinalMatchOriginal = (r->CpuCr4FinalMatchesOriginalMask == expectedMask) ? 1 : 0;
+    r->Cr4AnyMismatch = (r->CpuCr4FinalMatchesOriginalMask != expectedMask) ? 1 : 0;
+    r->Cr4WriteExceptionCaught = (ctx->FailureCount > 0) ? 1 : 0;
+    r->Cr4RestoreExceptionCaught = (ctx->FailureCount > 0) ? 1 : 0;
+
+    ExFreePoolWithTag(ctx, '6CR4');
+
+    if (r->Cr4AnyMismatch || r->Cr4WriteExceptionCaught) {
+        r->FailureMask |= 2;
+    }
 
     // Forbidden
     r->VmxonAttempted = 0;

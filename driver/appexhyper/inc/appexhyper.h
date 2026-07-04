@@ -312,6 +312,9 @@ extern "C" {
 // Fase 5.1OSS-REFCORE2-FIX5: Per-CPU VMXON region + CR4.VMXE dry-run (audit-only, no VMXON)
 #define IOCTL_APPEX_51OSS_REFCORE2_FIX5_VMXON_REGION_DRYRUN CTL_CODE(FILE_DEVICE_UNKNOWN, 0x8C7, METHOD_BUFFERED, FILE_ANY_ACCESS)
 
+// Fase 5.1OSS-REFCORE2-FIX6: Per-CPU CR4.VMXE set/restore smoke (CR4 write only, no VMXON)
+#define IOCTL_APPEX_51OSS_REFCORE2_FIX6_CR4_VMXE_SMOKE CTL_CODE(FILE_DEVICE_UNKNOWN, 0x8C8, METHOD_BUFFERED, FILE_ANY_ACCESS)
+
 // Driver version
 #define APPEX_DRIVER_VERSION_MAJOR 0
 #define APPEX_DRIVER_VERSION_MINOR 1
@@ -7879,6 +7882,112 @@ typedef struct _APPEX_51OSS_REFCORE2_FIX5_VMXON_REGION_DRYRUN_RESULT {
 } APPEX_51OSS_REFCORE2_FIX5_VMXON_REGION_DRYRUN_RESULT;
 
 typedef APPEX_51OSS_REFCORE2_FIX5_VMXON_REGION_DRYRUN_RESULT *PAPPEX_51OSS_REFCORE2_FIX5_VMXON_REGION_DRYRUN_RESULT;
+
+// ===========================================================================
+// Fase 5.1OSS-REFCORE2-FIX6: Per-CPU CR4.VMXE Set/Restore Smoke
+// ===========================================================================
+#define APPEX_51OSS_REFCORE2_FIX6_MAGIC            0x36525346ULL
+#define APPEX_51OSS_REFCORE2_FIX6_VERSION          1
+#define APPEX_51OSS_FIX6_INPUT_MAGIC               0x3658494EULL
+
+// Input struct for 0x8C8
+typedef struct _APPEX_51OSS_FIX6_CR4_SMOKE_INPUT {
+    UINT64 Magic;
+    UINT64 StructSize;
+    UINT64 EnableCr4SmokeOnce;
+    UINT64 AcknowledgeRisk;
+} APPEX_51OSS_FIX6_CR4_SMOKE_INPUT;
+
+typedef APPEX_51OSS_FIX6_CR4_SMOKE_INPUT *PAPPEX_51OSS_FIX6_CR4_SMOKE_INPUT;
+
+// DPC context for 0x8C8
+typedef struct _APPEX_51OSS_FIX6_CR4_CONTEXT {
+    UINT64 Magic;
+    UINT64 ActiveProcessorCount;
+    volatile LONG EnteredCount;
+    volatile LONG CompletedCount;
+    volatile LONG FailureCount;
+    volatile UINT64 CpuEnteredMask;
+    volatile UINT64 CpuCompletedMask;
+    volatile UINT64 CpuCr4WriteAttemptedMask;
+    volatile UINT64 CpuCr4WriteSucceededMask;
+    volatile UINT64 CpuCr4RestoreAttemptedMask;
+    volatile UINT64 CpuCr4RestoreSucceededMask;
+    volatile UINT64 CpuCr4FinalMatchesOriginalMask;
+    volatile UINT64 CpuFailureMask;
+} APPEX_51OSS_FIX6_CR4_CONTEXT;
+
+typedef APPEX_51OSS_FIX6_CR4_CONTEXT *PAPPEX_51OSS_FIX6_CR4_CONTEXT;
+
+typedef struct _APPEX_51OSS_REFCORE2_FIX6_CR4_VMXE_SMOKE_RESULT {
+    UINT32 Magic;
+    UINT32 StructSize;
+    UINT32 Version;
+    UINT32 AuditOnly;
+    UINT64 RuntimeExecuted;
+    UINT64 Cr4WriteExecuted;
+    UINT64 VmxonExecuted;
+    UINT64 VmxoffExecuted;
+    UINT64 FailureMask;
+    UINT64 WarningMask;
+
+    // Gates
+    UINT64 HardBlockActive;
+    UINT64 AllowPreflightActive;
+    UINT64 AllowVmxonRealActive;
+    UINT64 Cr4SmokeExplicitlyAllowed;
+    UINT64 RealVmxonStillBlocked;
+
+    // CPU / DPC
+    UINT64 ActiveProcessorCount;
+    UINT64 DpcBroadcastExecuted;
+    UINT64 DpcCallbackEnteredCount;
+    UINT64 DpcCallbackCompletedCount;
+    UINT64 CpuEnteredMask;
+    UINT64 CpuCompletedMask;
+    UINT64 CpuCr4WriteAttemptedMask;
+    UINT64 CpuCr4WriteSucceededMask;
+    UINT64 CpuCr4RestoreAttemptedMask;
+    UINT64 CpuCr4RestoreSucceededMask;
+    UINT64 CpuCr4FinalMatchesOriginalMask;
+    UINT64 CpuFailureMask;
+
+    // FeatureControl
+    UINT64 FeatureControlLocked;
+    UINT64 FeatureControlVmxOutsideSmxEnabled;
+    UINT64 FeatureControlAllowsVmxOutsideSmx;
+
+    // CR4
+    UINT64 Cr4FixedOk;
+    UINT64 Cr4VmxeInitiallySetMask;
+    UINT64 Cr4VmxeSetMask;
+    UINT64 Cr4VmxeRestoredMask;
+    UINT64 Cr4AllFinalMatchOriginal;
+    UINT64 Cr4AnyMismatch;
+    UINT64 Cr4WriteExceptionCaught;
+    UINT64 Cr4RestoreExceptionCaught;
+
+    // Forbidden
+    UINT64 VmxonAttempted;
+    UINT64 VmxonSucceeded;
+    UINT64 VmxoffAttempted;
+    UINT64 VmxoffSucceeded;
+    UINT64 VmwriteExecuted;
+    UINT64 VmptrldExecuted;
+    UINT64 VmclearExecuted;
+    UINT64 VmlaunchExecuted;
+    UINT64 VmresumeExecuted;
+    UINT64 InveptExecuted;
+
+    // Safety
+    UINT64 Ioctl8b1Blocked;
+    UINT64 LinuxRuntimeBlocked;
+    UINT64 SparsePreflightBlocked;
+    UINT64 VmcsDryRunBlocked;
+    UINT64 AdvancedCustomCoreBlocked;
+} APPEX_51OSS_REFCORE2_FIX6_CR4_VMXE_SMOKE_RESULT;
+
+typedef APPEX_51OSS_REFCORE2_FIX6_CR4_VMXE_SMOKE_RESULT *PAPPEX_51OSS_REFCORE2_FIX6_CR4_VMXE_SMOKE_RESULT;
 
 #ifdef __cplusplus
 }
