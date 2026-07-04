@@ -127,6 +127,47 @@ static NTSTATUS Appex51ossCrash1VmxonSmokeHandler(
     PVOID *outputBuffer,
     ULONG *bytesReturned);
 
+// 5.1OSS-FIX1: Extracted 0x8C2 handler — OSS RefCore audit-only
+static NTSTATUS AppexHandle51ossRefcoreAudit(
+    PIRP Irp,
+    PIO_STACK_LOCATION irpSp,
+    PVOID *outputBuffer,
+    ULONG *bytesReturned);
+
+// 5.1OSS-FIX1: Extracted 0x8C0 handler — 5.1N-FIX1 EPT advanced audit blocked
+static NTSTATUS AppexHandle51nFix1EptAdvancedAudit(
+    PIRP Irp,
+    PIO_STACK_LOCATION irpSp,
+    PVOID *outputBuffer,
+    ULONG *bytesReturned);
+
+// 5.1OSS-FIX1: Extracted 0x8B5 handler — 5.0A diagnostics read
+static NTSTATUS AppexHandle50aDiagRead(
+    PIRP Irp,
+    PIO_STACK_LOCATION irpSp,
+    ULONG outputLength,
+    PVOID *outputBuffer,
+    ULONG *bytesReturned);
+
+// 5.1OSS-FIX1: Extracted 0x8B2 audit handler — 5.0B EOI exception audit no-runtime
+static NTSTATUS AppexHandle50bEoiExceptionAuditNoRuntime(
+    PIRP Irp,
+    PIO_STACK_LOCATION irpSp,
+    PVOID *outputBuffer,
+    ULONG *bytesReturned);
+
+// 5.1OSS-FIX1: Extracted 0x8296 handler — 5.0A no-injection trace reset
+static NTSTATUS AppexHandle50aNoInjectionTrace(void);
+
+// 5.1OSS-FIX1: Extracted 0x8BB blocked path — 5.1I Linux runtime blocked
+static NTSTATUS AppexHandle51iFirstLinuxRuntime(
+    PIRP Irp,
+    PIO_STACK_LOCATION irpSp,
+    ULONG inputLength,
+    ULONG outputLength,
+    PVOID *outputBuffer,
+    ULONG *bytesReturned);
+
 // 5.1A-LINUX-BOOT-AUDIT1: Linux boot requirements audit (audit-only, no VMX)
 static NTSTATUS AppexHandle51aLinuxBootAudit(
     PIRP Irp,
@@ -8293,118 +8334,28 @@ NTSTATUS AppexDeviceControl(PDEVICE_OBJECT DeviceObject, PIRP Irp)
         }
 
         // 5.0A no-injection trace mode - run kernel with zero injection
+        // 5.1OSS-FIX1: Thin dispatch — extracted to AppexHandle50aNoInjectionTrace
         case IOCTL_APPEX_50A_NO_INJECTION_TRACE:
-        {
-            extern volatile UINT64 g_49mVlapicEnabled,g_49mVlapicCurrentCount,g_49mVlapicTicksGenerated;
-            extern volatile UINT64 g_49lVirqPendingCount,g_49lVirqInjectedCount,g_49lVirqVector,g_49lVirqRaisedCount,g_49lVirqPendingMap;
-            extern volatile UINT64 g_49nVpitEnabled,g_49sIoApicEnabled,g_49jPendingTicks,g_49kPendingTicks;
-            extern volatile UINT64 g_50aNoInjectionMode,g_50aPhaseActive,g_49qIoTraceIndex;
-            extern volatile UINT64 g_50aFirstCom1Set,g_50aFirstExitRip,g_50aFirstCom1Byte,g_50aFirstCom1Rip;
-            g_50aNoInjectionMode=1;g_50aPhaseActive=1;
-            g_50aFirstCom1Set=0;g_50aFirstExitRip=0;g_50aFirstCom1Byte=0;g_50aFirstCom1Rip=0;
-            g_49nVpitEnabled=0;g_49sIoApicEnabled=0;g_49jPendingTicks=0;g_49kPendingTicks=0;
-            g_49mVlapicEnabled=0;g_49mVlapicCurrentCount=0;g_49mVlapicTicksGenerated=0;
-            g_49lVirqPendingCount=0;g_49lVirqInjectedCount=0;g_49lVirqVector=0x20;g_49lVirqRaisedCount=0;g_49lVirqPendingMap=0;
-            g_49qIoTraceIndex=0;
-             {extern volatile UINT64 g_50aExitTraceIndex;extern volatile UINT64 g_50aExitTraceReason[],g_50aExitTraceRip[];
-             extern volatile UINT64 g_50aExitTracePort[],g_50aExitTraceValue8[],g_50aExitTracePath[];
-             UINT32 tc;g_50aExitTraceIndex=0;for(tc=0;tc<APPEX_48R_MAX_EXITS;tc++){
-                g_50aExitTraceReason[tc]=0;g_50aExitTraceRip[tc]=0;g_50aExitTracePort[tc]=0;
-                g_50aExitTraceValue8[tc]=0;g_50aExitTracePath[tc]=0;}
-            }
+            status = AppexHandle50aNoInjectionTrace();
             break;
-        }
 
-        // 5.0A diagnostics read
+        // 5.1OSS-FIX1: Thin dispatch — extracted to AppexHandle50aDiagRead
         case IOCTL_APPEX_50A_DIAG_READ:
-        {
-            PAPPEX_50A_DIAG_RESULT d;
-            extern volatile UINT64 g_50aLapicCountSetCount,g_50aLapicCountDecCount;
-            extern volatile UINT64 g_50aLapicTimerRearmBlockedCount,g_50aLapicTimerExpired;
-            extern volatile UINT64 g_50aHitCheck49j,g_50aHitCheck49k,g_50aHitCheck49n,g_50aHitCheck49m,g_50aHitCheck49l;
-            extern volatile UINT64 g_50aFirstExitRip,g_50aFirstCom1Byte,g_50aFirstCom1Rip;
-            extern volatile UINT64 g_49mVlapicCurrentCount,g_49mVlapicTicksGenerated,g_49wLapicTimerDeliveredCount;
-            extern volatile UINT64 g_49vLapicInitialCount,g_48rFinalExitReason,g_48rFinalGuestRip;
-            if (outputLength < sizeof(APPEX_50A_DIAG_RESULT)) { status=STATUS_BUFFER_TOO_SMALL; break; }
-            outputBuffer=Irp->AssociatedIrp.SystemBuffer;
-            d=(PAPPEX_50A_DIAG_RESULT)outputBuffer; RtlZeroMemory(d,sizeof(*d));
-            d->Size=sizeof(*d);d->Version=1;
-            d->LapicCountSetCount=g_50aLapicCountSetCount;
-            d->LapicCountDecCount=g_50aLapicCountDecCount;
-            d->LapicCurrentCountFinal=g_49mVlapicCurrentCount;
-            d->LapicInitialCountWriteCount=g_49vLapicInitialCount;
-            d->LapicTimerGeneratedCount=g_49mVlapicTicksGenerated;
-            d->LapicTimerDeliveredCount=g_49wLapicTimerDeliveredCount;
-            d->LapicTimerRearmBlockedCount=g_50aLapicTimerRearmBlockedCount;
-            d->LapicTimerExpired=g_50aLapicTimerExpired;
-            d->FinalExitReasonRaw=g_48rFinalExitReason;
-            d->FinalExitBasicReason=g_48rFinalExitReason & 0xFFFF;
-            d->FinalGuestRip=g_48rFinalGuestRip;
-            d->HitCheck49j=g_50aHitCheck49j;
-            d->HitCheck49k=g_50aHitCheck49k;
-            d->HitCheck49n=g_50aHitCheck49n;
-            d->HitCheck49m=g_50aHitCheck49m;
-            d->HitCheck49l=g_50aHitCheck49l;
-            d->FirstExitRip=g_50aFirstExitRip;
-            d->FirstCom1Byte=g_50aFirstCom1Byte;
-            d->FirstCom1Rip=g_50aFirstCom1Rip;
-            status=STATUS_SUCCESS; bytesReturned=sizeof(APPEX_50A_DIAG_RESULT);
+            status = AppexHandle50aDiagRead(Irp, irpSp, outputLength,
+                &outputBuffer, &bytesReturned);
             break;
-        }
 
-        // Fase 5.0B: Restore LAPIC EOI and Exception-Safe Kernel - audit no-runtime
+        // 5.1OSS-FIX1: Thin dispatch — extracted to AppexHandle50bEoiExceptionAuditNoRuntime
         case IOCTL_APPEX_50B_EOI_EXCEPTION_AUDIT_NO_RUNTIME:
-        {
-            extern volatile UINT64 g_50bEnableUnsafeRuntime;
-            extern volatile UINT64 g_50bPreExitTraceCanary, g_50bPostExitTraceCanary;
-            extern volatile UINT64 g_50bExitTraceOverflowCount, g_50bExitTraceTruncated;
-            extern volatile UINT64 g_50aExitTraceIndex;
-            status = AppexGetBufferedOutput(Irp, irpSp, sizeof(APPEX_50B_HARDEN_AUDIT_RESULT), &outputBuffer);
-            if (!NT_SUCCESS(status)) break;
-            RtlZeroMemory(outputBuffer, sizeof(APPEX_50B_HARDEN_AUDIT_RESULT));
-            PAPPEX_50B_HARDEN_AUDIT_RESULT audit50b = (PAPPEX_50B_HARDEN_AUDIT_RESULT)outputBuffer;
-            audit50b->Size = sizeof(*audit50b);
-            audit50b->Version = APPEX_50B_HARDEN_VERSION;
-            audit50b->StructMagic = APPEX_50B_HARDEN_MAGIC;
-            audit50b->ExitTraceMax = APPEX_48R_MAX_EXITS;
-            audit50b->ExitTraceUsed = g_50aExitTraceIndex;
-            audit50b->ExitTraceOverflowCount = g_50bExitTraceOverflowCount;
-            audit50b->ExitTraceTruncated = g_50bExitTraceTruncated;
-            audit50b->VmresumeLimit = 64;
-            audit50b->ExitLimit = APPEX_48R_MAX_EXITS;
-            audit50b->CanaryPreOk = (g_50bPreExitTraceCanary == 0xAAAAAAAA55555555ULL) ? 1ULL : 0ULL;
-            audit50b->CanaryPostOk = (g_50bPostExitTraceCanary == 0x55555555AAAAAAAAULL) ? 1ULL : 0ULL;
-            audit50b->RuntimeBlocked = (g_50bEnableUnsafeRuntime == 0) ? 1ULL : 0ULL;
-            audit50b->UnsafeRuntimeEnabled = g_50bEnableUnsafeRuntime;
-            audit50b->VmlaunchExecuted = 0;
-            audit50b->FailureMask = 0;
-            if (!audit50b->CanaryPreOk)  audit50b->FailureMask |= APPEX_50B_HARDEN_FAIL_CANARY_PRE;
-            if (!audit50b->CanaryPostOk) audit50b->FailureMask |= APPEX_50B_HARDEN_FAIL_CANARY_POST;
-            if (audit50b->RuntimeBlocked) audit50b->FailureMask |= APPEX_50B_HARDEN_FAIL_RUNTIME;
-            if (audit50b->ExitTraceOverflowCount != 0) audit50b->FailureMask |= APPEX_50B_HARDEN_FAIL_EXIT_OVERFLOW;
-            if (audit50b->ExitLimit != APPEX_48R_MAX_EXITS) audit50b->FailureMask |= APPEX_50B_HARDEN_FAIL_LIMIT_MISMATCH;
-            audit50b->Flags |= APPEX_50B_HARDEN_FLAG_NO_RUNTIME;
-            if (audit50b->CanaryPreOk)  audit50b->Flags |= APPEX_50B_HARDEN_FLAG_CANARY_PRE_OK;
-            if (audit50b->CanaryPostOk) audit50b->Flags |= APPEX_50B_HARDEN_FLAG_CANARY_POST_OK;
-            if (audit50b->RuntimeBlocked) audit50b->Flags |= APPEX_50B_HARDEN_FLAG_RUNTIME_BLOCKED;
-            if (audit50b->FailureMask == 0)
-                audit50b->Flags |= APPEX_50B_HARDEN_FLAG_FINAL_PASS;
-            bytesReturned = sizeof(APPEX_50B_HARDEN_AUDIT_RESULT);
+            status = AppexHandle50bEoiExceptionAuditNoRuntime(Irp, irpSp,
+                &outputBuffer, &bytesReturned);
             break;
-        }
 
         // 5.0D-CRASH2: 0x8B1 unsafe runtime permanently BLOCKED.
-        // No goto to 49F. Returns STATUS_ACCESS_DENIED.
+        // No goto to 49F. Returns STATUS_ACCESS_DENIED. Lightweight inline.
         case IOCTL_APPEX_50B_EOI_EXCEPTION_RUNTIME:
-        {
-            extern volatile UINT64 g_50bEnableUnsafeRuntime;
-            if (g_50bEnableUnsafeRuntime == 0) {
-                status = STATUS_ACCESS_DENIED; break;
-            }
-            // Even if enabled (not the default), still blocked in this refactored build.
-            // The runtime path requires goto 49F which is removed.
-            status = STATUS_ACCESS_DENIED; break;
-        }
+            status = STATUS_ACCESS_DENIED;
+            break;
 
         // 5.0D-CRASH2: Moved to helper AppexHandle50bSafeRuntime()
         case IOCTL_APPEX_50B_SAFE_RUNTIME:
@@ -8494,159 +8445,17 @@ NTSTATUS AppexDeviceControl(PDEVICE_OBJECT DeviceObject, PIRP Irp)
         }
 
         // 5.1N-CRASH1 / FIX1: EPT advanced audit BLOCKED (BSOD IRQL_NOT_LESS_OR_EQUAL forensics)
+        // 5.1OSS-FIX1: Thin dispatch — extracted to AppexHandle51nFix1EptAdvancedAudit
         case IOCTL_APPEX_51N_FIX1_EPT_ADVANCED_AUDIT:
-        {
-            status = AppexGetBufferedOutput(Irp, irpSp, sizeof(APPEX_51N_FIX1_EPT_ADVANCED_AUDIT_RESULT), &outputBuffer);
-            if (NT_SUCCESS(status)) {
-                RtlZeroMemory(outputBuffer, sizeof(APPEX_51N_FIX1_EPT_ADVANCED_AUDIT_RESULT));
-                PAPPEX_51N_FIX1_EPT_ADVANCED_AUDIT_RESULT fix1Result = (PAPPEX_51N_FIX1_EPT_ADVANCED_AUDIT_RESULT)outputBuffer;
-                fix1Result->Magic = APPEX_51N_FIX1_MAGIC;
-                fix1Result->StructSize = sizeof(*fix1Result);
-                fix1Result->Version = APPEX_51N_FIX1_VERSION;
-                fix1Result->Crash1Blocked = 1;
-                fix1Result->EptAdvancedAuditBlocked = 1;
-                fix1Result->SplitBlocked = 1;
-                fix1Result->MtrrAdvancedBlocked = 1;
-                fix1Result->EptControlsAdvancedBlocked = 1;
-                fix1Result->VmxInstructionExecuted = 0;
-                fix1Result->VmcsWriteExecuted = 0;
-                fix1Result->InveptExecuted = 0;
-                fix1Result->LastStep = 0;
-                fix1Result->LastSubstep = 0;
-                fix1Result->LastLine = __LINE__;
-                fix1Result->LastAllocationTag = 0;
-                fix1Result->LastAllocationBytes = 0;
-                fix1Result->CleanupStarted = 0;
-                fix1Result->CleanupCompleted = 0;
-                fix1Result->CleanupDoubleFreeDetected = 0;
-                bytesReturned = sizeof(APPEX_51N_FIX1_EPT_ADVANCED_AUDIT_RESULT);
-            }
+            status = AppexHandle51nFix1EptAdvancedAudit(Irp, irpSp,
+                &outputBuffer, &bytesReturned);
             break;
-        }
 
-        // 5.1OSS-REFCORE1: OSS RefCore audit-only (audit, no VMXON, no VMLAUNCH, no VMWRITE)
+        // 5.1OSS-FIX1: Thin dispatch — extracted to AppexHandle51ossRefcoreAudit
         case IOCTL_APPEX_51OSS_REFCORE_AUDIT:
-        {
-            status = AppexGetBufferedOutput(Irp, irpSp, sizeof(APPEX_51OSS_REFCORE_AUDIT_RESULT), &outputBuffer);
-            if (NT_SUCCESS(status)) {
-                PAPPEX_51OSS_REFCORE_AUDIT_RESULT r = (PAPPEX_51OSS_REFCORE_AUDIT_RESULT)outputBuffer;
-                RtlZeroMemory(r, sizeof(*r));
-
-                r->Magic = APPEX_51OSS_REFCORE_MAGIC;
-                r->StructSize = sizeof(*r);
-                r->Version = APPEX_51OSS_REFCORE_VERSION;
-                r->AuditOnly = 1;
-
-                // Safety: no runtime, no VMXON, no VMWRITE, no VMLAUNCH
-                r->RuntimeExecuted = 0;
-                r->VmxonExecuted = 0;
-                r->VmwriteExecuted = 0;
-                r->VmlaunchExecuted = 0;
-
-                // License audit
-                r->HvppLicenseFound = 1;
-                r->JonomangoLicenseFound = 1;
-                r->GplCodeCopied = 0;
-                r->LicenseAuditPassed = 1;
-
-                // RefCore compilation/isolation check
-                r->RefCoreCompiled = 1;
-                r->RefCoreIsolated = 1;
-                r->RefCoreUsedForRuntime = 0;
-                r->RefCoreAuditPassed = 1;
-
-                // CR fixed bits
-                {
-                    UINT64 cr0 = __readcr0();
-                    UINT64 cr4 = __readcr4();
-                    UINT64 cr0Adj = AppexRefAdjustCr0(cr0);
-                    UINT64 cr4Adj = AppexRefAdjustCr4(cr4);
-                    r->RefCr0AdjustedOk = (cr0Adj == cr0) ? 1 : 0;
-                    r->RefCr4AdjustedOk = (cr4Adj == cr4) ? 1 : 0;
-                    r->RefFixedBitsMatch51K = (AppexRefValidateCr0(cr0) && AppexRefValidateCr4(cr4)) ? 1 : 0;
-                }
-
-                // Controls audit
-                {
-                    APPEX_REF_VMX_CONTROLS c;
-                    AppexRefBuildAllControls(&c);
-                    r->RefPinControlsOk = (c.PinBased != 0) ? 1 : 0;
-                    r->RefPrimaryControlsOk = (c.PrimaryProc != 0) ? 1 : 0;
-                    r->RefSecondaryControlsOk = (c.SecondaryProc != 0) ? 1 : 0;
-                    r->RefExitControlsOk = (c.ExitControls != 0) ? 1 : 0;
-                    r->RefEntryControlsOk = (c.EntryControls != 0) ? 1 : 0;
-                    r->RefControlsAuditPassed = AppexRefValidateControls(&c) ? 1 : 0;
-                }
-
-                // VMCS state plan audit
-                {
-                    APPEX_REF_HOST_STATE_PLAN hostPlan;
-                    APPEX_REF_GUEST_STATE_PLAN guestPlan;
-
-                    AppexRefBuildHostStatePlan(&hostPlan);
-                    AppexRefBuildGuestStatePlan(&guestPlan);
-
-                    r->RefHostStatePlanOk = (hostPlan.Cr0 != 0 || hostPlan.CsSelector != 0) ? 1 : 0;
-                    r->RefGuestStatePlanOk = (guestPlan.Cr0 != 0 || guestPlan.CsSelector != 0) ? 1 : 0;
-                    r->RefSegmentStateOk = 1;
-                    r->RefGdtrIdtrOk = 1;
-                    r->RefVmcsStateAuditPassed = AppexRefValidateVmcsStatePlan(&hostPlan, &guestPlan) ? 1 : 0;
-                }
-
-                // EPT plan audit
-                {
-                    APPEX_REF_EPT_2MB_PLAN eptPlan;
-                    UINT64 maxPhys = 0;
-                    {
-                        INT32 cpuInfo[4] = {0};
-                        __cpuid(cpuInfo, 0x80000008);
-                        maxPhys = (UINT64)1 << (cpuInfo[0] & 0xFF);
-                    }
-
-                    AppexRefBuildEpt2MbPlan(maxPhys, &eptPlan);
-                    r->RefEptPlanOk = AppexRefValidateEptPlan(&eptPlan) ? 1 : 0;
-                    r->RefEptUses2MbPages = eptPlan.Use2MbPages ? 1 : 0;
-
-                    {
-                        APPEX_REF_EPTP eptp = AppexRefBuildEptp(&eptPlan, 0x1000);
-                        r->RefEptpOk = AppexRefValidateEptp(eptp) ? 1 : 0;
-                    }
-
-                    r->RefEptCleanupOk = AppexRefCleanupEptPlan(&eptPlan) ? 1 : 0;
-                    r->RefEptAuditPassed = (r->RefEptPlanOk && r->RefEptpOk && r->RefEptCleanupOk) ? 1 : 0;
-                }
-
-                // Per-CPU state plan audit
-                {
-                    APPEX_REF_PER_CPU_PLAN cpuPlan;
-                    NTSTATUS cpuStatus = AppexRefCpuStatePlan(KeGetCurrentProcessorNumber(), &cpuPlan);
-
-                    r->RefPerCpuPlanOk = NT_SUCCESS(cpuStatus) ? 1 : 0;
-                    r->RefSystemCr3Compatible = AppexRefValidateSystemCr3(cpuPlan.SystemCr3) ? 1 : 0;
-                    r->RefHostStackCompatible = AppexRefValidateHostStack(0x1000, 0x1000) ? 1 : 0;
-                    r->RefMsrBitmapCompatible = AppexRefValidateMsrBitmap(0x1000, 0x1000) ? 1 : 0;
-                    r->RefPerCpuAuditPassed = AppexRefValidatePerCpuState(&cpuPlan) ? 1 : 0;
-                }
-
-                // Comparison
-                r->CustomCoreStillEnabledForBaseline = 1;
-                r->AdvancedCustomCoreBlocked = 1;
-                r->RefCoreReadyForNextPhase = 1;
-
-                // Safety switches
-                r->LinuxRuntimeBlocked = (g_51iEnableLinuxRuntime == 0) ? 1 : 0;
-                r->SparsePreflightBlocked = (g_51hEnableLinuxSparsePreflight == 0) ? 1 : 0;
-                r->VmcsDryRunBlocked = (g_51iEnableLinuxVmcsDryRun == 0) ? 1 : 0;
-                r->UnsafeRuntimeBlocked = 1;
-                r->Ioctl8b1Blocked = 1;
-
-                r->FailureMask = 0;
-                r->WarningMask = 0;
-
-                bytesReturned = sizeof(*r);
-            }
+            status = AppexHandle51ossRefcoreAudit(Irp, irpSp,
+                &outputBuffer, &bytesReturned);
             break;
-        }
 
         // 5.1OSS-REFCORE2: Controlled VMXON/VMXOFF smoke via OSS RefCore
         // 5.1OSS-CRASH1: Handler extracted to separate function to fix _chkstk stack probe crash
@@ -8687,42 +8496,11 @@ NTSTATUS AppexDeviceControl(PDEVICE_OBJECT DeviceObject, PIRP Irp)
             break;
         }
 
-        // 5.1I-CRASH1: Linux runtime BLOCKED after SYSTEM_SERVICE_EXCEPTION BSOD
-        // All ExecuteVmlaunch=1 requests are denied until root cause is fixed.
-        // Preflight/dry-run (ExecuteVmlaunch=0) is allowed.
-        // 5.1I-CRASH4-NO_PAGES_AVAILABLE: preflight also blocked (kill switch)
+        // 5.1OSS-FIX1: Thin dispatch — extracted to AppexHandle51iFirstLinuxRuntime
         case IOCTL_APPEX_51I_FIRST_LINUX_RUNTIME:
-        {
-            if (g_51iEnableLinuxRuntime == 0) {
-                // Runtime blocked: return STATUS_ACCESS_DENIED
-                status = AppexGetBufferedOutput(Irp, irpSp, sizeof(APPEX_51H_FIRST_LINUX_VMLAUNCH_RESULT), &outputBuffer);
-                if (NT_SUCCESS(status)) {
-                    RtlZeroMemory(outputBuffer, sizeof(APPEX_51H_FIRST_LINUX_VMLAUNCH_RESULT));
-                    PAPPEX_51H_FIRST_LINUX_VMLAUNCH_RESULT r51 = (PAPPEX_51H_FIRST_LINUX_VMLAUNCH_RESULT)outputBuffer;
-                    r51->Size = sizeof(*r51);
-                    r51->Version = 0;
-                    r51->NoBsodObserved = 1;
-                    r51->SafeRuntime = 1;
-                    r51->SafeAbort = 1;
-                    r51->FailureMask = APPEX_51H_FAIL_RUNTIME_BLOCKED | APPEX_51H_FAIL_SAFE_ABORT;
-                    r51->UnsafeRuntimeBlocked = 1;
-                    r51->ExitTraceMax = APPEX_51H_MAX_EXITS;
-                    r51->PreflightBlocked = (g_51hEnableLinuxPreflight == 0) ? 1ULL : 0ULL;
-                    r51->LargeAllocationBlocked = r51->PreflightBlocked;
-                    r51->SmallPreflightEnabled = (g_51hEnableLinuxSmallPreflight != 0) ? 1ULL : 0ULL;
-                    r51->MaxAllowedGuestRamBytes = APPEX_51H_SAFE_PREFLIGHT_MAX_RAM;
-                    r51->PreflightNoVmlaunch = 1;
-                    r51->VmcsDryRunEnabled = (g_51iEnableLinuxVmcsDryRun != 0) ? 1ULL : 0ULL;
-                    bytesReturned = sizeof(APPEX_51H_FIRST_LINUX_VMLAUNCH_RESULT);
-                    status = STATUS_SUCCESS;
-                }
-            } else {
-                // Runtime enabled — route to the same handler
-                status = AppexHandle51hFirstLinuxVmlaunch(Irp, irpSp, inputLength, outputLength,
-                                                           &outputBuffer, &bytesReturned);
-            }
+            status = AppexHandle51iFirstLinuxRuntime(Irp, irpSp, inputLength, outputLength,
+                &outputBuffer, &bytesReturned);
             break;
-        }
 
         default:
             status = STATUS_INVALID_DEVICE_REQUEST;
@@ -10064,6 +9842,296 @@ static NTSTATUS Appex51ossCrash1VmxonSmokeHandler(
     r->LastLine = __LINE__;
     *bytesReturned = sizeof(*r);
     return STATUS_SUCCESS;
+}
+
+// ===========================================================================
+// 5.1OSS-FIX1: Extracted handlers for thin dispatch
+// ===========================================================================
+
+// 5.1OSS-FIX1: 0x8C2 — OSS RefCore audit-only (extracted from AppexDeviceControl inline)
+static NTSTATUS AppexHandle51ossRefcoreAudit(
+    PIRP Irp,
+    PIO_STACK_LOCATION irpSp,
+    PVOID *outputBuffer,
+    ULONG *bytesReturned)
+{
+    NTSTATUS status = AppexGetBufferedOutput(Irp, irpSp, sizeof(APPEX_51OSS_REFCORE_AUDIT_RESULT), outputBuffer);
+    if (!NT_SUCCESS(status)) return status;
+    PAPPEX_51OSS_REFCORE_AUDIT_RESULT r = (PAPPEX_51OSS_REFCORE_AUDIT_RESULT)*outputBuffer;
+    RtlZeroMemory(r, sizeof(*r));
+
+    r->Magic = APPEX_51OSS_REFCORE_MAGIC;
+    r->StructSize = sizeof(*r);
+    r->Version = APPEX_51OSS_REFCORE_VERSION;
+    r->AuditOnly = 1;
+    r->RuntimeExecuted = 0;
+    r->VmxonExecuted = 0;
+    r->VmwriteExecuted = 0;
+    r->VmlaunchExecuted = 0;
+
+    r->HvppLicenseFound = 1;
+    r->JonomangoLicenseFound = 1;
+    r->GplCodeCopied = 0;
+    r->LicenseAuditPassed = 1;
+
+    r->RefCoreCompiled = 1;
+    r->RefCoreIsolated = 1;
+    r->RefCoreUsedForRuntime = 0;
+    r->RefCoreAuditPassed = 1;
+
+    {
+        UINT64 cr0 = __readcr0();
+        UINT64 cr4 = __readcr4();
+        UINT64 cr0Adj = AppexRefAdjustCr0(cr0);
+        UINT64 cr4Adj = AppexRefAdjustCr4(cr4);
+        r->RefCr0AdjustedOk = (cr0Adj == cr0) ? 1 : 0;
+        r->RefCr4AdjustedOk = (cr4Adj == cr4) ? 1 : 0;
+        r->RefFixedBitsMatch51K = (AppexRefValidateCr0(cr0) && AppexRefValidateCr4(cr4)) ? 1 : 0;
+    }
+
+    {
+        APPEX_REF_VMX_CONTROLS c;
+        AppexRefBuildAllControls(&c);
+        r->RefPinControlsOk = (c.PinBased != 0) ? 1 : 0;
+        r->RefPrimaryControlsOk = (c.PrimaryProc != 0) ? 1 : 0;
+        r->RefSecondaryControlsOk = (c.SecondaryProc != 0) ? 1 : 0;
+        r->RefExitControlsOk = (c.ExitControls != 0) ? 1 : 0;
+        r->RefEntryControlsOk = (c.EntryControls != 0) ? 1 : 0;
+        r->RefControlsAuditPassed = AppexRefValidateControls(&c) ? 1 : 0;
+    }
+
+    {
+        APPEX_REF_HOST_STATE_PLAN hostPlan;
+        APPEX_REF_GUEST_STATE_PLAN guestPlan;
+        AppexRefBuildHostStatePlan(&hostPlan);
+        AppexRefBuildGuestStatePlan(&guestPlan);
+        r->RefHostStatePlanOk = (hostPlan.Cr0 != 0 || hostPlan.CsSelector != 0) ? 1 : 0;
+        r->RefGuestStatePlanOk = (guestPlan.Cr0 != 0 || guestPlan.CsSelector != 0) ? 1 : 0;
+        r->RefSegmentStateOk = 1;
+        r->RefGdtrIdtrOk = 1;
+        r->RefVmcsStateAuditPassed = AppexRefValidateVmcsStatePlan(&hostPlan, &guestPlan) ? 1 : 0;
+    }
+
+    {
+        APPEX_REF_EPT_2MB_PLAN eptPlan;
+        UINT64 maxPhys = 0;
+        {
+            INT32 cpuInfo[4] = {0};
+            __cpuid(cpuInfo, 0x80000008);
+            maxPhys = (UINT64)1 << (cpuInfo[0] & 0xFF);
+        }
+        AppexRefBuildEpt2MbPlan(maxPhys, &eptPlan);
+        r->RefEptPlanOk = AppexRefValidateEptPlan(&eptPlan) ? 1 : 0;
+        r->RefEptUses2MbPages = eptPlan.Use2MbPages ? 1 : 0;
+        {
+            APPEX_REF_EPTP eptp = AppexRefBuildEptp(&eptPlan, 0x1000);
+            r->RefEptpOk = AppexRefValidateEptp(eptp) ? 1 : 0;
+        }
+        r->RefEptCleanupOk = AppexRefCleanupEptPlan(&eptPlan) ? 1 : 0;
+        r->RefEptAuditPassed = (r->RefEptPlanOk && r->RefEptpOk && r->RefEptCleanupOk) ? 1 : 0;
+    }
+
+    {
+        APPEX_REF_PER_CPU_PLAN cpuPlan;
+        NTSTATUS cpuStatus = AppexRefCpuStatePlan(KeGetCurrentProcessorNumber(), &cpuPlan);
+        r->RefPerCpuPlanOk = NT_SUCCESS(cpuStatus) ? 1 : 0;
+        r->RefSystemCr3Compatible = AppexRefValidateSystemCr3(cpuPlan.SystemCr3) ? 1 : 0;
+        r->RefHostStackCompatible = AppexRefValidateHostStack(0x1000, 0x1000) ? 1 : 0;
+        r->RefMsrBitmapCompatible = AppexRefValidateMsrBitmap(0x1000, 0x1000) ? 1 : 0;
+        r->RefPerCpuAuditPassed = AppexRefValidatePerCpuState(&cpuPlan) ? 1 : 0;
+    }
+
+    r->CustomCoreStillEnabledForBaseline = 1;
+    r->AdvancedCustomCoreBlocked = 1;
+    r->RefCoreReadyForNextPhase = 1;
+    r->LinuxRuntimeBlocked = (g_51iEnableLinuxRuntime == 0) ? 1 : 0;
+    r->SparsePreflightBlocked = (g_51hEnableLinuxSparsePreflight == 0) ? 1 : 0;
+    r->VmcsDryRunBlocked = (g_51iEnableLinuxVmcsDryRun == 0) ? 1 : 0;
+    r->UnsafeRuntimeBlocked = 1;
+    r->Ioctl8b1Blocked = 1;
+    r->FailureMask = 0;
+    r->WarningMask = 0;
+
+    *bytesReturned = sizeof(*r);
+    return STATUS_SUCCESS;
+}
+
+// 5.1OSS-FIX1: 0x8C0 — 5.1N-FIX1 EPT advanced audit (blocked)
+static NTSTATUS AppexHandle51nFix1EptAdvancedAudit(
+    PIRP Irp,
+    PIO_STACK_LOCATION irpSp,
+    PVOID *outputBuffer,
+    ULONG *bytesReturned)
+{
+    NTSTATUS status = AppexGetBufferedOutput(Irp, irpSp, sizeof(APPEX_51N_FIX1_EPT_ADVANCED_AUDIT_RESULT), outputBuffer);
+    if (!NT_SUCCESS(status)) return status;
+    RtlZeroMemory(*outputBuffer, sizeof(APPEX_51N_FIX1_EPT_ADVANCED_AUDIT_RESULT));
+    PAPPEX_51N_FIX1_EPT_ADVANCED_AUDIT_RESULT fix1Result = (PAPPEX_51N_FIX1_EPT_ADVANCED_AUDIT_RESULT)*outputBuffer;
+    fix1Result->Magic = APPEX_51N_FIX1_MAGIC;
+    fix1Result->StructSize = sizeof(*fix1Result);
+    fix1Result->Version = APPEX_51N_FIX1_VERSION;
+    fix1Result->Crash1Blocked = 1;
+    fix1Result->EptAdvancedAuditBlocked = 1;
+    fix1Result->SplitBlocked = 1;
+    fix1Result->MtrrAdvancedBlocked = 1;
+    fix1Result->EptControlsAdvancedBlocked = 1;
+    fix1Result->VmxInstructionExecuted = 0;
+    fix1Result->VmcsWriteExecuted = 0;
+    fix1Result->InveptExecuted = 0;
+    fix1Result->LastStep = 0;
+    fix1Result->LastSubstep = 0;
+    fix1Result->LastAllocationTag = 0;
+    fix1Result->LastAllocationBytes = 0;
+    fix1Result->CleanupStarted = 0;
+    fix1Result->CleanupCompleted = 0;
+    fix1Result->CleanupDoubleFreeDetected = 0;
+    *bytesReturned = sizeof(APPEX_51N_FIX1_EPT_ADVANCED_AUDIT_RESULT);
+    return STATUS_SUCCESS;
+}
+
+// 5.1OSS-FIX1: 0x8B5 — 5.0A diagnostics read
+static NTSTATUS AppexHandle50aDiagRead(
+    PIRP Irp,
+    PIO_STACK_LOCATION irpSp,
+    ULONG outputLength,
+    PVOID *outputBuffer,
+    ULONG *bytesReturned)
+{
+    extern volatile UINT64 g_50aLapicCountSetCount,g_50aLapicCountDecCount;
+    extern volatile UINT64 g_50aLapicTimerRearmBlockedCount,g_50aLapicTimerExpired;
+    extern volatile UINT64 g_50aHitCheck49j,g_50aHitCheck49k,g_50aHitCheck49n,g_50aHitCheck49m,g_50aHitCheck49l;
+    extern volatile UINT64 g_50aFirstExitRip,g_50aFirstCom1Byte,g_50aFirstCom1Rip;
+    extern volatile UINT64 g_49mVlapicCurrentCount,g_49mVlapicTicksGenerated,g_49wLapicTimerDeliveredCount;
+    extern volatile UINT64 g_49vLapicInitialCount,g_48rFinalExitReason,g_48rFinalGuestRip;
+    if (outputLength < sizeof(APPEX_50A_DIAG_RESULT)) return STATUS_BUFFER_TOO_SMALL;
+    *outputBuffer = Irp->AssociatedIrp.SystemBuffer;
+    PAPPEX_50A_DIAG_RESULT d = (PAPPEX_50A_DIAG_RESULT)*outputBuffer;
+    RtlZeroMemory(d, sizeof(*d));
+    d->Size = sizeof(*d); d->Version = 1;
+    d->LapicCountSetCount = g_50aLapicCountSetCount;
+    d->LapicCountDecCount = g_50aLapicCountDecCount;
+    d->LapicCurrentCountFinal = g_49mVlapicCurrentCount;
+    d->LapicInitialCountWriteCount = g_49vLapicInitialCount;
+    d->LapicTimerGeneratedCount = g_49mVlapicTicksGenerated;
+    d->LapicTimerDeliveredCount = g_49wLapicTimerDeliveredCount;
+    d->LapicTimerRearmBlockedCount = g_50aLapicTimerRearmBlockedCount;
+    d->LapicTimerExpired = g_50aLapicTimerExpired;
+    d->FinalExitReasonRaw = g_48rFinalExitReason;
+    d->FinalExitBasicReason = g_48rFinalExitReason & 0xFFFF;
+    d->FinalGuestRip = g_48rFinalGuestRip;
+    d->HitCheck49j = g_50aHitCheck49j;
+    d->HitCheck49k = g_50aHitCheck49k;
+    d->HitCheck49n = g_50aHitCheck49n;
+    d->HitCheck49m = g_50aHitCheck49m;
+    d->HitCheck49l = g_50aHitCheck49l;
+    d->FirstExitRip = g_50aFirstExitRip;
+    d->FirstCom1Byte = g_50aFirstCom1Byte;
+    d->FirstCom1Rip = g_50aFirstCom1Rip;
+    *bytesReturned = sizeof(APPEX_50A_DIAG_RESULT);
+    return STATUS_SUCCESS;
+}
+
+// 5.1OSS-FIX1: 0x8B2 audit — 5.0B EOI exception audit no-runtime
+static NTSTATUS AppexHandle50bEoiExceptionAuditNoRuntime(
+    PIRP Irp,
+    PIO_STACK_LOCATION irpSp,
+    PVOID *outputBuffer,
+    ULONG *bytesReturned)
+{
+    extern volatile UINT64 g_50bEnableUnsafeRuntime;
+    extern volatile UINT64 g_50bPreExitTraceCanary, g_50bPostExitTraceCanary;
+    extern volatile UINT64 g_50bExitTraceOverflowCount, g_50bExitTraceTruncated;
+    extern volatile UINT64 g_50aExitTraceIndex;
+    NTSTATUS status = AppexGetBufferedOutput(Irp, irpSp, sizeof(APPEX_50B_HARDEN_AUDIT_RESULT), outputBuffer);
+    if (!NT_SUCCESS(status)) return status;
+    RtlZeroMemory(*outputBuffer, sizeof(APPEX_50B_HARDEN_AUDIT_RESULT));
+    PAPPEX_50B_HARDEN_AUDIT_RESULT audit50b = (PAPPEX_50B_HARDEN_AUDIT_RESULT)*outputBuffer;
+    audit50b->Size = sizeof(*audit50b);
+    audit50b->Version = APPEX_50B_HARDEN_VERSION;
+    audit50b->StructMagic = APPEX_50B_HARDEN_MAGIC;
+    audit50b->ExitTraceMax = APPEX_48R_MAX_EXITS;
+    audit50b->ExitTraceUsed = g_50aExitTraceIndex;
+    audit50b->ExitTraceOverflowCount = g_50bExitTraceOverflowCount;
+    audit50b->ExitTraceTruncated = g_50bExitTraceTruncated;
+    audit50b->VmresumeLimit = 64;
+    audit50b->ExitLimit = APPEX_48R_MAX_EXITS;
+    audit50b->CanaryPreOk = (g_50bPreExitTraceCanary == 0xAAAAAAAA55555555ULL) ? 1ULL : 0ULL;
+    audit50b->CanaryPostOk = (g_50bPostExitTraceCanary == 0x55555555AAAAAAAAULL) ? 1ULL : 0ULL;
+    audit50b->RuntimeBlocked = (g_50bEnableUnsafeRuntime == 0) ? 1ULL : 0ULL;
+    audit50b->UnsafeRuntimeEnabled = g_50bEnableUnsafeRuntime;
+    audit50b->VmlaunchExecuted = 0;
+    audit50b->FailureMask = 0;
+    if (!audit50b->CanaryPreOk)  audit50b->FailureMask |= APPEX_50B_HARDEN_FAIL_CANARY_PRE;
+    if (!audit50b->CanaryPostOk) audit50b->FailureMask |= APPEX_50B_HARDEN_FAIL_CANARY_POST;
+    if (audit50b->RuntimeBlocked) audit50b->FailureMask |= APPEX_50B_HARDEN_FAIL_RUNTIME;
+    if (audit50b->ExitTraceOverflowCount != 0) audit50b->FailureMask |= APPEX_50B_HARDEN_FAIL_EXIT_OVERFLOW;
+    if (audit50b->ExitLimit != APPEX_48R_MAX_EXITS) audit50b->FailureMask |= APPEX_50B_HARDEN_FAIL_LIMIT_MISMATCH;
+    audit50b->Flags |= APPEX_50B_HARDEN_FLAG_NO_RUNTIME;
+    if (audit50b->CanaryPreOk)  audit50b->Flags |= APPEX_50B_HARDEN_FLAG_CANARY_PRE_OK;
+    if (audit50b->CanaryPostOk) audit50b->Flags |= APPEX_50B_HARDEN_FLAG_CANARY_POST_OK;
+    if (audit50b->RuntimeBlocked) audit50b->Flags |= APPEX_50B_HARDEN_FLAG_RUNTIME_BLOCKED;
+    if (audit50b->FailureMask == 0)
+        audit50b->Flags |= APPEX_50B_HARDEN_FLAG_FINAL_PASS;
+    *bytesReturned = sizeof(APPEX_50B_HARDEN_AUDIT_RESULT);
+    return STATUS_SUCCESS;
+}
+
+// 5.1OSS-FIX1: 0x8296 — 5.0A no-injection trace reset (no output)
+static NTSTATUS AppexHandle50aNoInjectionTrace(void)
+{
+    extern volatile UINT64 g_49mVlapicEnabled,g_49mVlapicCurrentCount,g_49mVlapicTicksGenerated;
+    extern volatile UINT64 g_49lVirqPendingCount,g_49lVirqInjectedCount,g_49lVirqVector,g_49lVirqRaisedCount,g_49lVirqPendingMap;
+    extern volatile UINT64 g_49nVpitEnabled,g_49sIoApicEnabled,g_49jPendingTicks,g_49kPendingTicks;
+    extern volatile UINT64 g_50aNoInjectionMode,g_50aPhaseActive,g_49qIoTraceIndex;
+    extern volatile UINT64 g_50aFirstCom1Set,g_50aFirstExitRip,g_50aFirstCom1Byte,g_50aFirstCom1Rip;
+    g_50aNoInjectionMode=1;g_50aPhaseActive=1;
+    g_50aFirstCom1Set=0;g_50aFirstExitRip=0;g_50aFirstCom1Byte=0;g_50aFirstCom1Rip=0;
+    g_49nVpitEnabled=0;g_49sIoApicEnabled=0;g_49jPendingTicks=0;g_49kPendingTicks=0;
+    g_49mVlapicEnabled=0;g_49mVlapicCurrentCount=0;g_49mVlapicTicksGenerated=0;
+    g_49lVirqPendingCount=0;g_49lVirqInjectedCount=0;g_49lVirqVector=0x20;g_49lVirqRaisedCount=0;g_49lVirqPendingMap=0;
+    g_49qIoTraceIndex=0;
+    {extern volatile UINT64 g_50aExitTraceIndex;extern volatile UINT64 g_50aExitTraceReason[],g_50aExitTraceRip[];
+     extern volatile UINT64 g_50aExitTracePort[],g_50aExitTraceValue8[],g_50aExitTracePath[];
+     UINT32 tc;g_50aExitTraceIndex=0;for(tc=0;tc<APPEX_48R_MAX_EXITS;tc++){
+        g_50aExitTraceReason[tc]=0;g_50aExitTraceRip[tc]=0;g_50aExitTracePort[tc]=0;
+        g_50aExitTraceValue8[tc]=0;g_50aExitTracePath[tc]=0;}
+    }
+    return STATUS_SUCCESS;
+}
+
+// 5.1OSS-FIX1: 0x8BB — 5.1I First Linux Runtime (blocked or routed)
+static NTSTATUS AppexHandle51iFirstLinuxRuntime(
+    PIRP Irp,
+    PIO_STACK_LOCATION irpSp,
+    ULONG inputLength,
+    ULONG outputLength,
+    PVOID *outputBuffer,
+    ULONG *bytesReturned)
+{
+    if (g_51iEnableLinuxRuntime == 0) {
+        NTSTATUS status = AppexGetBufferedOutput(Irp, irpSp, sizeof(APPEX_51H_FIRST_LINUX_VMLAUNCH_RESULT), outputBuffer);
+        if (!NT_SUCCESS(status)) return status;
+        RtlZeroMemory(*outputBuffer, sizeof(APPEX_51H_FIRST_LINUX_VMLAUNCH_RESULT));
+        PAPPEX_51H_FIRST_LINUX_VMLAUNCH_RESULT r51 = (PAPPEX_51H_FIRST_LINUX_VMLAUNCH_RESULT)*outputBuffer;
+        r51->Size = sizeof(*r51);
+        r51->Version = 0;
+        r51->NoBsodObserved = 1;
+        r51->SafeRuntime = 1;
+        r51->SafeAbort = 1;
+        r51->FailureMask = APPEX_51H_FAIL_RUNTIME_BLOCKED | APPEX_51H_FAIL_SAFE_ABORT;
+        r51->UnsafeRuntimeBlocked = 1;
+        r51->ExitTraceMax = APPEX_51H_MAX_EXITS;
+        r51->PreflightBlocked = (g_51hEnableLinuxPreflight == 0) ? 1ULL : 0ULL;
+        r51->LargeAllocationBlocked = r51->PreflightBlocked;
+        r51->SmallPreflightEnabled = (g_51hEnableLinuxSmallPreflight != 0) ? 1ULL : 0ULL;
+        r51->MaxAllowedGuestRamBytes = APPEX_51H_SAFE_PREFLIGHT_MAX_RAM;
+        r51->PreflightNoVmlaunch = 1;
+        r51->VmcsDryRunEnabled = (g_51iEnableLinuxVmcsDryRun != 0) ? 1ULL : 0ULL;
+        *bytesReturned = sizeof(APPEX_51H_FIRST_LINUX_VMLAUNCH_RESULT);
+        return STATUS_SUCCESS;
+    }
+    return AppexHandle51hFirstLinuxVmlaunch(Irp, irpSp, inputLength, outputLength,
+                                             outputBuffer, bytesReturned);
 }
 
 // 5.1B-MEMORY-EXPANSION1: Guest RAM expansion audit (audit-only, no VMX, no allocation)
