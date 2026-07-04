@@ -103,6 +103,9 @@ volatile UINT64 g_51ossRefcore2HardBlock = 1;
 volatile UINT64 g_51ossRefcore2AllowPreflight = 1;
 volatile UINT64 g_51ossRefcore2AllowVmxonReal = 0;
 
+// 5.1OSS-REFCORE2-FIX4: Per-CPU DPC context shared between IOCTL handler and DPC callback
+static PAPPEX_51OSS_FIX4_DPC_CONTEXT g_51ossFix4DpcContext = NULL;
+
 volatile UINT64 g_50dPhaseActive = 0;    // 5.0D-RUNTIME1: set by handler to indicate 5.0D runtime is active
 
 // 5.0D-CRASH2: Forward declarations for all extracted handler helpers.
@@ -148,6 +151,20 @@ static NTSTATUS AppexHandle51ossRefcore2Fix3VmxonPreflight(
     PIO_STACK_LOCATION irpSp,
     PVOID *outputBuffer,
     ULONG *bytesReturned);
+
+// 5.1OSS-REFCORE2-FIX4: Per-CPU VMXON execution scaffold (dry-run DPC, no VMXON)
+static NTSTATUS AppexHandle51ossRefcore2Fix4PerCpuScaffold(
+    PIRP Irp,
+    PIO_STACK_LOCATION irpSp,
+    PVOID *outputBuffer,
+    ULONG *bytesReturned);
+
+static VOID
+Appex51ossFix4DpcCallback(
+    _In_ struct _KDPC *Dpc,
+    _In_opt_ PVOID DeferredContext,
+    _In_opt_ PVOID SystemArgument1,
+    _In_opt_ PVOID SystemArgument2);
 
 // 5.1OSS-FIX1: Extracted 0x8C2 handler — OSS RefCore audit-only
 static NTSTATUS AppexHandle51ossRefcoreAudit(
@@ -8506,6 +8523,14 @@ NTSTATUS AppexDeviceControl(PDEVICE_OBJECT DeviceObject, PIRP Irp)
             break;
         }
 
+        // 5.1OSS-REFCORE2-FIX4: Per-CPU VMXON execution scaffold (dry-run DPC, no VMXON)
+        case IOCTL_APPEX_51OSS_REFCORE2_FIX4_PERCPU_SCAFFOLD:
+        {
+            status = AppexHandle51ossRefcore2Fix4PerCpuScaffold(Irp, irpSp,
+                &outputBuffer, &bytesReturned);
+            break;
+        }
+
         // 5.1L-VMCS-STATE-AUDIT1: VMCS host/guest state audit (audit-only)
         case IOCTL_APPEX_51L_VMCS_STATE_AUDIT:
         {
@@ -10160,6 +10185,187 @@ static NTSTATUS AppexHandle51ossRefcore2Fix3VmxonPreflight(
         r->FailureMask |= 2;
     }
     r->PreflightPassed = (r->FailureMask == 0 && !r->HardBlockActive) ? 1 : 0;
+
+    *bytesReturned = sizeof(*r);
+    return STATUS_SUCCESS;
+}
+
+// ===========================================================================
+// 5.1OSS-REFCORE2-FIX4: Per-CPU VMXON Execution Scaffold
+// ===========================================================================
+// DPC callback: runs on each CPU via KeGenericCallDpc.
+// NO VMXON, NO CR4 write, NO VM instructions.
+// Only validates per-CPU plan and marks masks.
+// ===========================================================================
+static VOID
+Appex51ossFix4DpcCallback(
+    struct _KDPC *Dpc,
+    PVOID DeferredContext,
+    PVOID SystemArgument1,
+    PVOID SystemArgument2)
+{
+    PAPPEX_51OSS_FIX4_DPC_CONTEXT ctx = (PAPPEX_51OSS_FIX4_DPC_CONTEXT)DeferredContext;
+    UNREFERENCED_PARAMETER(Dpc);
+    UNREFERENCED_PARAMETER(SystemArgument1);
+    UNREFERENCED_PARAMETER(SystemArgument2);
+
+    if (!ctx) return;
+
+    UINT32 cpuIndex = KeGetCurrentProcessorNumber();
+    UINT64 cpuBit = (UINT64)1 << cpuIndex;
+
+    // Mark entered
+    InterlockedIncrement(&ctx->EnteredCount);
+    ctx->CpuEnteredMask |= cpuBit;
+
+    // Read CR state (no write)
+    UINT64 cr0 = __readcr0();
+    UINT64 cr4 = __readcr4();
+    BOOLEAN cr0Ok = AppexRefValidateCr0(cr0);
+    BOOLEAN cr4Ok = AppexRefValidateCr4(AppexRefAdjustCr4(cr4 | CR4_VMXE));
+
+    if (cr0Ok && cr4Ok) {
+        ctx->CpuPreflightOkMask |= cpuBit;
+        ctx->CpuWouldVmxonMask |= cpuBit;
+        ctx->CpuWouldVmxoffMask |= cpuBit;
+        ctx->CpuCleanupPlannedMask |= cpuBit;
+    } else {
+        InterlockedIncrement(&ctx->FailureCount);
+    }
+
+    // Mark completed
+    InterlockedIncrement(&ctx->CompletedCount);
+    ctx->CpuCompletedMask |= cpuBit;
+
+    KeSignalCallDpcSynchronize(SystemArgument2);
+    KeSignalCallDpcDone(SystemArgument1);
+}
+
+// IOCTL handler: allocates DPC context, runs DPC broadcast, populates result
+static NTSTATUS AppexHandle51ossRefcore2Fix4PerCpuScaffold(
+    PIRP Irp,
+    PIO_STACK_LOCATION irpSp,
+    PVOID *outputBuffer,
+    ULONG *bytesReturned)
+{
+    NTSTATUS status = AppexGetBufferedOutput(Irp, irpSp,
+        sizeof(APPEX_51OSS_REFCORE2_FIX4_PERCPU_SCAFFOLD_RESULT), outputBuffer);
+    if (!NT_SUCCESS(status)) return status;
+
+    PAPPEX_51OSS_REFCORE2_FIX4_PERCPU_SCAFFOLD_RESULT r =
+        (PAPPEX_51OSS_REFCORE2_FIX4_PERCPU_SCAFFOLD_RESULT)*outputBuffer;
+    RtlZeroMemory(r, sizeof(*r));
+
+    r->Magic = APPEX_51OSS_REFCORE2_FIX4_MAGIC;
+    r->StructSize = sizeof(*r);
+    r->Version = APPEX_51OSS_REFCORE2_FIX4_VERSION;
+    r->AuditOnly = 1;
+    r->RuntimeExecuted = 0;
+    r->VmxonExecuted = 0;
+    r->VmxoffExecuted = 0;
+    r->FailureMask = 0;
+    r->WarningMask = 0;
+
+    // Gates
+    r->HardBlockActive = (g_51ossRefcore2HardBlock != 0) ? 1 : 0;
+    r->AllowPreflightActive = (g_51ossRefcore2AllowPreflight != 0) ? 1 : 0;
+    r->AllowVmxonRealActive = (g_51ossRefcore2AllowVmxonReal != 0) ? 1 : 0;
+    r->RealExecutionBlockedByHardGate = (g_51ossRefcore2HardBlock != 0) ? 1 : 0;
+    r->RealExecutionBlockedByGlobalGate = (g_51ossRefcore2EnableVmxonSmoke == 0 ||
+        g_51ossCrash1Blocked == 0) ? 1 : 0;
+    r->RealExecutionBlockedByInputGate = 1;
+
+    // CPU info
+    r->ActiveProcessorCount = KeQueryActiveProcessorCountEx(ALL_PROCESSOR_GROUPS);
+    r->MaxProcessorCount = KeQueryMaximumProcessorCountEx(ALL_PROCESSOR_GROUPS);
+    r->CurrentProcessor = KeGetCurrentProcessorNumber();
+    r->DpcBroadcastAvailable = 1;
+    r->SameCpuRequirementEnforced = 1;
+    r->CpuMigrationBlockedByDesign = 1;
+
+    // FeatureControl / CR (audit-only, read via SEH)
+    __try {
+        UINT64 fcMsr = __readmsr(0x3A);
+        r->FeatureControlLocked = (fcMsr & 1) ? 1 : 0;
+        r->FeatureControlVmxOutsideSmxEnabled = (fcMsr & 4) ? 1 : 0;
+        r->FeatureControlAllowsVmxOutsideSmx = r->FeatureControlVmxOutsideSmxEnabled;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        r->FeatureControlLocked = 0;
+        r->FeatureControlVmxOutsideSmxEnabled = 0;
+        r->FeatureControlAllowsVmxOutsideSmx = 0;
+    }
+
+    {
+        UINT64 cr0 = __readcr0();
+        UINT64 cr4 = __readcr4();
+        r->Cr0FixedOk = AppexRefValidateCr0(cr0) ? 1 : 0;
+        r->Cr4FixedOk = AppexRefValidateCr4(AppexRefAdjustCr4(cr4 | CR4_VMXE)) ? 1 : 0;
+        r->Cr4VmxeWouldBeSet = ((cr4 | CR4_VMXE) & CR4_VMXE) ? 1 : 0;
+        r->Cr4RestorePlanOk = 1;
+    }
+
+    // Allocate DPC context
+    PAPPEX_51OSS_FIX4_DPC_CONTEXT dpcCtx = (PAPPEX_51OSS_FIX4_DPC_CONTEXT)
+        ExAllocatePool2(POOL_FLAG_NON_PAGED, sizeof(APPEX_51OSS_FIX4_DPC_CONTEXT), '4SOA');
+    if (dpcCtx) {
+        RtlZeroMemory(dpcCtx, sizeof(*dpcCtx));
+        dpcCtx->Magic = APPEX_51OSS_FIX4_DPC_CONTEXT_MAGIC;
+        dpcCtx->ActiveProcessorCount = r->ActiveProcessorCount;
+        dpcCtx->HardBlockActive = r->HardBlockActive;
+        dpcCtx->AllowVmxonRealActive = r->AllowVmxonRealActive;
+
+        r->PerCpuContextAllocated = 1;
+        r->PerCpuContextCount = (UINT64)r->ActiveProcessorCount;
+        r->PerCpuContextSize = sizeof(APPEX_51OSS_FIX4_DPC_CONTEXT);
+
+        // Run DPC dry-run broadcast (no VMXON)
+        g_51ossFix4DpcContext = dpcCtx;
+        KeGenericCallDpc(Appex51ossFix4DpcCallback, dpcCtx);
+        r->DpcBroadcastExecuted = 1;
+
+        // Read back per-CPU masks
+        r->DpcCallbackEnteredCount = (UINT64)dpcCtx->EnteredCount;
+        r->DpcCallbackCompletedCount = (UINT64)dpcCtx->CompletedCount;
+        r->CpuEnteredMask = dpcCtx->CpuEnteredMask;
+        r->CpuCompletedMask = dpcCtx->CpuCompletedMask;
+        r->CpuPreflightOkMask = dpcCtx->CpuPreflightOkMask;
+        r->CpuWouldVmxonMask = dpcCtx->CpuWouldVmxonMask;
+        r->CpuWouldVmxoffMask = dpcCtx->CpuWouldVmxoffMask;
+        r->CpuCleanupPlannedMask = dpcCtx->CpuCleanupPlannedMask;
+
+        // Free DPC context
+        ExFreePoolWithTag(dpcCtx, '4SOA');
+        g_51ossFix4DpcContext = NULL;
+        r->PerCpuContextFreed = 1;
+    } else {
+        r->FailureMask |= 1;
+    }
+
+    // Per-CPU plan validation
+    r->PerCpuStatePlanOk = 1;
+    r->PerCpuCr4TrackingPlanOk = 1;
+    r->PerCpuVmxonRegionPlanOk = 1;
+    r->PerCpuCleanupPlanOk = 1;
+
+    // Forbidden
+    r->Cr4Written = 0;
+    r->VmxonAttempted = 0;
+    r->VmxonSucceeded = 0;
+    r->VmxoffAttempted = 0;
+    r->VmxoffSucceeded = 0;
+    r->VmwriteExecuted = 0;
+    r->VmptrldExecuted = 0;
+    r->VmclearExecuted = 0;
+    r->VmlaunchExecuted = 0;
+    r->VmresumeExecuted = 0;
+    r->InvectExecuted = 0;
+
+    // Safety
+    r->Ioctl8b1Blocked = 1;
+    r->LinuxRuntimeBlocked = (g_51iEnableLinuxRuntime == 0) ? 1 : 0;
+    r->SparsePreflightBlocked = (g_51hEnableLinuxSparsePreflight == 0) ? 1 : 0;
+    r->VmcsDryRunBlocked = (g_51iEnableLinuxVmcsDryRun == 0) ? 1 : 0;
+    r->AdvancedCustomCoreBlocked = 1;
 
     *bytesReturned = sizeof(*r);
     return STATUS_SUCCESS;

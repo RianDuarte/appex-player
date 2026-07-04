@@ -306,6 +306,9 @@ extern "C" {
 // Fase 5.1OSS-REFCORE2-FIX3: VMXON preflight + hard gate contract (audit-only)
 #define IOCTL_APPEX_51OSS_REFCORE2_FIX3_VMXON_PREFLIGHT CTL_CODE(FILE_DEVICE_UNKNOWN, 0x8C5, METHOD_BUFFERED, FILE_ANY_ACCESS)
 
+// Fase 5.1OSS-REFCORE2-FIX4: Per-CPU VMXON execution scaffold (audit-only, no VMXON)
+#define IOCTL_APPEX_51OSS_REFCORE2_FIX4_PERCPU_SCAFFOLD CTL_CODE(FILE_DEVICE_UNKNOWN, 0x8C6, METHOD_BUFFERED, FILE_ANY_ACCESS)
+
 // Driver version
 #define APPEX_DRIVER_VERSION_MAJOR 0
 #define APPEX_DRIVER_VERSION_MINOR 1
@@ -7655,6 +7658,112 @@ typedef struct _APPEX_51OSS_REFCORE2_FIX3_VMXON_PREFLIGHT_RESULT {
 } APPEX_51OSS_REFCORE2_FIX3_VMXON_PREFLIGHT_RESULT;
 
 typedef APPEX_51OSS_REFCORE2_FIX3_VMXON_PREFLIGHT_RESULT *PAPPEX_51OSS_REFCORE2_FIX3_VMXON_PREFLIGHT_RESULT;
+
+// ===========================================================================
+// Fase 5.1OSS-REFCORE2-FIX4: Per-CPU VMXON Execution Scaffold
+// ===========================================================================
+#define APPEX_51OSS_REFCORE2_FIX4_MAGIC            0x34525346ULL
+#define APPEX_51OSS_REFCORE2_FIX4_VERSION          1
+#define APPEX_51OSS_FIX4_DPC_CONTEXT_MAGIC         0x34435044ULL
+
+// DPC context — allocated via pool, not on stack
+typedef struct _APPEX_51OSS_FIX4_DPC_CONTEXT {
+    UINT64 Magic;
+    UINT64 ActiveProcessorCount;
+    UINT64 HardBlockActive;
+    UINT64 AllowVmxonRealActive;
+    volatile LONG EnteredCount;
+    volatile LONG CompletedCount;
+    volatile LONG FailureCount;
+    volatile UINT64 CpuEnteredMask;
+    volatile UINT64 CpuCompletedMask;
+    volatile UINT64 CpuPreflightOkMask;
+    volatile UINT64 CpuWouldVmxonMask;
+    volatile UINT64 CpuWouldVmxoffMask;
+    volatile UINT64 CpuCleanupPlannedMask;
+} APPEX_51OSS_FIX4_DPC_CONTEXT;
+
+typedef APPEX_51OSS_FIX4_DPC_CONTEXT *PAPPEX_51OSS_FIX4_DPC_CONTEXT;
+
+typedef struct _APPEX_51OSS_REFCORE2_FIX4_PERCPU_SCAFFOLD_RESULT {
+    UINT32 Magic;
+    UINT32 StructSize;
+    UINT32 Version;
+    UINT32 AuditOnly;
+    UINT64 RuntimeExecuted;
+    UINT64 VmxonExecuted;
+    UINT64 VmxoffExecuted;
+    UINT64 FailureMask;
+    UINT64 WarningMask;
+
+    // Gates
+    UINT64 HardBlockActive;
+    UINT64 AllowPreflightActive;
+    UINT64 AllowVmxonRealActive;
+    UINT64 RealExecutionBlockedByHardGate;
+    UINT64 RealExecutionBlockedByGlobalGate;
+    UINT64 RealExecutionBlockedByInputGate;
+
+    // CPU
+    UINT64 ActiveProcessorCount;
+    UINT64 MaxProcessorCount;
+    UINT64 CurrentProcessor;
+    UINT64 DpcBroadcastAvailable;
+    UINT64 DpcBroadcastExecuted;
+    UINT64 DpcCallbackEnteredCount;
+    UINT64 DpcCallbackCompletedCount;
+    UINT64 SameCpuRequirementEnforced;
+    UINT64 CpuMigrationBlockedByDesign;
+
+    // Per-CPU plan (scaffold)
+    UINT64 PerCpuContextAllocated;
+    UINT64 PerCpuContextFreed;
+    UINT64 PerCpuContextCount;
+    UINT64 PerCpuContextSize;
+    UINT64 PerCpuStatePlanOk;
+    UINT64 PerCpuCr4TrackingPlanOk;
+    UINT64 PerCpuVmxonRegionPlanOk;
+    UINT64 PerCpuCleanupPlanOk;
+
+    // Per-CPU masks
+    UINT64 CpuEnteredMask;
+    UINT64 CpuCompletedMask;
+    UINT64 CpuPreflightOkMask;
+    UINT64 CpuWouldVmxonMask;
+    UINT64 CpuWouldVmxoffMask;
+    UINT64 CpuCleanupPlannedMask;
+
+    // FeatureControl / CR
+    UINT64 FeatureControlLocked;
+    UINT64 FeatureControlVmxOutsideSmxEnabled;
+    UINT64 FeatureControlAllowsVmxOutsideSmx;
+    UINT64 Cr0FixedOk;
+    UINT64 Cr4FixedOk;
+    UINT64 Cr4VmxeWouldBeSet;
+    UINT64 Cr4RestorePlanOk;
+
+    // Forbidden
+    UINT64 Cr4Written;
+    UINT64 VmxonAttempted;
+    UINT64 VmxonSucceeded;
+    UINT64 VmxoffAttempted;
+    UINT64 VmxoffSucceeded;
+    UINT64 VmwriteExecuted;
+    UINT64 VmptrldExecuted;
+    UINT64 VmclearExecuted;
+    UINT64 VmlaunchExecuted;
+    UINT64 VmresumeExecuted;
+    UINT64 InvectExecuted;
+
+    // Safety
+    UINT64 Ioctl8b1Blocked;
+    UINT64 LinuxRuntimeBlocked;
+    UINT64 SparsePreflightBlocked;
+    UINT64 VmcsDryRunBlocked;
+    UINT64 AdvancedCustomCoreBlocked;
+} APPEX_51OSS_REFCORE2_FIX4_PERCPU_SCAFFOLD_RESULT;
+
+typedef APPEX_51OSS_REFCORE2_FIX4_PERCPU_SCAFFOLD_RESULT *PAPPEX_51OSS_REFCORE2_FIX4_PERCPU_SCAFFOLD_RESULT;
 
 #ifdef __cplusplus
 }
