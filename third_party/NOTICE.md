@@ -24,6 +24,20 @@
   - `appex_ref_ept.c/h` — EPT paging structure concepts from `ept.cpp/h`
   - `appex_ref_vmx.c/h` — VMXON/VMCS region allocation concepts
 
+## BSD 2-Clause Licensed Code (Conceptual Reference)
+
+### SimpleVisor (https://github.com/ionescu007/SimpleVisor)
+- **License**: BSD 2-Clause
+- **Copyright**: Copyright (c) 2016 Alex Ionescu
+- **License file**: `third_party/SimpleVisor/LICENSE` (extracted from README.md)
+- **Used as**: Conceptual reference for per-CPU VMX lifecycle design
+- **Adapted patterns** (concept only, no code copied):
+  - Per-CPU VP_DATA embedding VMXON region in page-aligned structure
+  - `KeGenericCallDpc` broadcast for parallel per-CPU VMXON/VMXOFF
+  - Unload via callback to each CPU for VMXOFF+CR4+GDTR/IDTR restore
+  - CR0/CR4 fixed-bit application before VMXON
+  - VP_DATA lifecycle: allocate → probe → enter root → setup VMCS → launch
+
 ## What Was NOT Copied
 
 - **HyperDbg** (GPL v3): Only used as conceptual reference for VMX/EPT debugging patterns. No code copied.

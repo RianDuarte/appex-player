@@ -45,6 +45,13 @@ typedef struct _APPEX_51OSS_REFCORE2_VMXON_SMOKE_RESULT {
     UINT64  VmxonSmokeBlocked;
     UINT64  VmxonRegionAllocationBlocked;
     UINT64  Cr4VmxeSetBlocked;
+
+    // 5.1OSS-REFCORE2-FIX1: Three-gate gating fields
+    UINT64  GlobalEnableRequired;
+    UINT64  GlobalEnableActive;
+    UINT64  InputEnableReceived;
+    UINT64  AcknowledgeRiskReceived;
+
     UINT64  CurrentIrql;
     UINT64  CurrentIrqlOk;
     UINT64  HypervisorPresent;
@@ -162,11 +169,19 @@ int main()
         Check("bytesReturned == sizeof(r)", bytesReturned, sizeof(r));
 
         printf("  Crash kill switch fields:\n");
-        Check("Crash1Blocked", r.Crash1Blocked, 1);
-        Check("Refcore2Blocked", r.Refcore2Blocked, 1);
-        Check("VmxonSmokeBlocked", r.VmxonSmokeBlocked, 1);
-        Check("VmxonRegionAllocationBlocked", r.VmxonRegionAllocationBlocked, 1);
-        Check("Cr4VmxeSetBlocked", r.Cr4VmxeSetBlocked, 1);
+        Check("Crash1Blocked", r.Crash1Blocked, 0);
+        Check("Refcore2Blocked", r.Refcore2Blocked, 0);
+        // VmxonSmokeBlocked reflects Gates 1&2 only. Gate 3 (input flags)
+        // is the active block here, reflected by SmokeExecuted=0 / AuditOnly=1.
+        Check("VmxonSmokeBlocked", r.VmxonSmokeBlocked, 0);
+        Check("VmxonRegionAllocationBlocked", r.VmxonRegionAllocationBlocked, 0);
+        Check("Cr4VmxeSetBlocked", r.Cr4VmxeSetBlocked, 0);
+
+        printf("  FIX1 gating fields:\n");
+        Check("GlobalEnableRequired", r.GlobalEnableRequired, 1);
+        Check("GlobalEnableActive", r.GlobalEnableActive, 1);
+        Check("InputEnableReceived", r.InputEnableReceived, 0);
+        Check("AcknowledgeRiskReceived", r.AcknowledgeRiskReceived, 0);
 
         printf("  No VMX instructions executed:\n");
         Check("AuditOnly", r.AuditOnly, 1);
@@ -210,7 +225,7 @@ int main()
             printf("[FAIL] Second IOCTL failed — driver may be unstable. Error=%lu\n", GetLastError());
             g_fail++; g_total++;
         } else {
-            Check("SecondCall_Crash1Blocked", r.Crash1Blocked, 1);
+            Check("SecondCall_Crash1Blocked", r.Crash1Blocked, 0);
             Check("SecondCall_ExceptionCaught", r.ExceptionCaught, 0);
         }
         printf("\n");

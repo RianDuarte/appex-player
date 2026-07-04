@@ -300,6 +300,9 @@ extern "C" {
 // Fase 5.1OSS-REFCORE2: Controlled VMXON/VMXOFF smoke via refcore
 #define IOCTL_APPEX_51OSS_REFCORE2_VMXON_SMOKE CTL_CODE(FILE_DEVICE_UNKNOWN, 0x8C3, METHOD_BUFFERED, FILE_ANY_ACCESS)
 
+// Fase 5.1OSS-REFCORE2-FIX2: SimpleVisor-style per-CPU VMX lifecycle audit (audit-only)
+#define IOCTL_APPEX_51OSS_REFCORE2_FIX2_LIFECYCLE_AUDIT CTL_CODE(FILE_DEVICE_UNKNOWN, 0x8C4, METHOD_BUFFERED, FILE_ANY_ACCESS)
+
 // Driver version
 #define APPEX_DRIVER_VERSION_MAJOR 0
 #define APPEX_DRIVER_VERSION_MINOR 1
@@ -7402,6 +7405,14 @@ typedef struct _APPEX_51OSS_REFCORE2_VMXON_SMOKE_RESULT {
     UINT64  VmxonRegionAllocationBlocked;
     UINT64  Cr4VmxeSetBlocked;
 
+    // 5.1OSS-REFCORE2-FIX1: Three-gate gating fields
+    // GlobalEnableRequired=1 means driver requires global enable to run smoke
+    // GlobalEnableActive reflects g_51ossRefcore2EnableVmxonSmoke state
+    UINT64  GlobalEnableRequired;
+    UINT64  GlobalEnableActive;
+    UINT64  InputEnableReceived;
+    UINT64  AcknowledgeRiskReceived;
+
     // Preconditions
     UINT64  CurrentIrql;
     UINT64  CurrentIrqlOk;
@@ -7470,6 +7481,79 @@ typedef struct _APPEX_51OSS_REFCORE2_VMXON_SMOKE_RESULT {
     UINT64  ExceptionCaught;
 } APPEX_51OSS_REFCORE2_VMXON_SMOKE_RESULT;
 typedef APPEX_51OSS_REFCORE2_VMXON_SMOKE_RESULT *PAPPEX_51OSS_REFCORE2_VMXON_SMOKE_RESULT;
+
+// ===========================================================================
+// Fase 5.1OSS-REFCORE2-FIX2: SimpleVisor-style per-CPU VMX Lifecycle Audit
+// ===========================================================================
+#define APPEX_51OSS_REFCORE2_FIX2_MAGIC            0x32465352ULL
+#define APPEX_51OSS_REFCORE2_FIX2_VERSION          1
+
+#define APPEX_REF2_FIX2_FAIL_NONE                  0x0ULL
+#define APPEX_REF2_FIX2_WARN_NONE                  0x0ULL
+
+typedef struct _APPEX_51OSS_REFCORE2_FIX2_LIFECYCLE_AUDIT_RESULT {
+    // Identification
+    UINT32 Magic;
+    UINT32 StructSize;
+    UINT32 Version;
+    UINT32 AuditOnly;
+    UINT64 RuntimeExecuted;
+    UINT64 VmxonExecuted;
+    UINT64 VmxoffExecuted;
+    UINT64 FailureMask;
+    UINT64 WarningMask;
+
+    // License audit
+    UINT64 SimpleVisorLicenseFound;
+    UINT64 SimpleVisorLicenseTypeKnown;
+    UINT64 SimpleVisorCodeCopyAllowed;
+    UINT64 SimpleVisorCodeCopied;
+    UINT64 NoticeUpdated;
+
+    // Crash2 analysis
+    UINT64 Crash2DumpAnalyzed;
+    UINT64 Crash2BugCheck;
+    UINT64 Crash2AppearsInStack;
+    UINT64 Crash2LikelyPerCpuIssue;
+    UINT64 Crash2LikelyCr4Issue;
+    UINT64 Crash2LikelyCleanupIssue;
+    UINT64 Crash2LikelyPoolIssue;
+
+    // Lifecycle design
+    UINT64 PerCpuVmxonRequired;
+    UINT64 PerCpuVmxoffRequired;
+    UINT64 SameCpuVmxonVmxoffRequired;
+    UINT64 CpuMigrationMustBeBlocked;
+    UINT64 AffinityPlanAvailable;
+    UINT64 KeIpiGenericCallPlanAvailable;
+    UINT64 PerCpuStateAvailable;
+    UINT64 PerCpuVmxonRegionAvailable;
+    UINT64 PerCpuCr4TrackingAvailable;
+    UINT64 PerCpuCleanupAvailable;
+
+    // Safety
+    UINT64 Refcore2HardBlocked;
+    UINT64 VmxonSmokeBlocked;
+    UINT64 VmxonRegionAllocationBlocked;
+    UINT64 Cr4VmxeSetBlocked;
+    UINT64 VmwriteBlocked;
+    UINT64 VmptrldBlocked;
+    UINT64 VmclearBlocked;
+    UINT64 VmlaunchBlocked;
+    UINT64 InveptBlocked;
+    UINT64 Ioctl8b1Blocked;
+    UINT64 LinuxRuntimeBlocked;
+
+    // Comparison
+    UINT64 SimpleVisorLifecycleReviewed;
+    UINT64 HvppLifecycleReviewed;
+    UINT64 JonomangoLifecycleReviewed;
+    UINT64 HyperPlatformLifecycleReviewed;
+    UINT64 CurrentAppexLifecycleMismatchFound;
+    UINT64 FixPlanReady;
+} APPEX_51OSS_REFCORE2_FIX2_LIFECYCLE_AUDIT_RESULT;
+
+typedef APPEX_51OSS_REFCORE2_FIX2_LIFECYCLE_AUDIT_RESULT *PAPPEX_51OSS_REFCORE2_FIX2_LIFECYCLE_AUDIT_RESULT;
 
 #ifdef __cplusplus
 }

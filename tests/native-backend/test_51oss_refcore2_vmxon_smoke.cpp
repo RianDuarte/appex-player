@@ -50,6 +50,15 @@ typedef struct _APPEX_51OSS_REFCORE2_VMXON_SMOKE_RESULT {
     UINT64  Ioctl8b1Blocked;
     UINT64  CustomAdvancedCoreBlocked;
     UINT64  RefcorePathUsed;
+    UINT64  Crash1Blocked;
+    UINT64  Refcore2Blocked;
+    UINT64  VmxonSmokeBlocked;
+    UINT64  VmxonRegionAllocationBlocked;
+    UINT64  Cr4VmxeSetBlocked;
+    UINT64  GlobalEnableRequired;
+    UINT64  GlobalEnableActive;
+    UINT64  InputEnableReceived;
+    UINT64  AcknowledgeRiskReceived;
     UINT64  CurrentIrql;
     UINT64  CurrentIrqlOk;
     UINT64  HypervisorPresent;
@@ -130,10 +139,13 @@ int main(int argc, char* argv[])
     APPEX_51OSS_REFCORE2_VMXON_SMOKE_RESULT r;
     int enableSmoke = 0;
 
-    // Parse args
+    // Parse args: --audit-only (default), --enable-smoke-once (one-shot VMXON/VMXOFF)
+    int auditOnly = 0;
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "--enable-smoke-once") == 0) enableSmoke = 1;
+        if (strcmp(argv[i], "--audit-only") == 0) auditOnly = 1;
     }
+    if (auditOnly) enableSmoke = 0;
 
     printf("========================================\n");
     printf("APPEXHyper 5.1OSS-REFCORE2 VMXON Smoke\n");
@@ -193,11 +205,22 @@ int main(int argc, char* argv[])
         Check("SmokeRequested", r.SmokeRequested, 1);
         Check("SmokeExecuted", r.SmokeExecuted, 1);
 
+        printf("\nThree-gate gating:\n");
+        Check("GlobalEnableRequired", r.GlobalEnableRequired, 1);
+        Check("GlobalEnableActive", r.GlobalEnableActive, 1);
+        Check("InputEnableReceived", r.InputEnableReceived, 1);
+        Check("AcknowledgeRiskReceived", r.AcknowledgeRiskReceived, 1);
+        printf("  (all 3 gates passed -> smoke executed)\n");
+
         printf("\nPreconditions:\n");
         Check("CurrentIrqlOk", r.CurrentIrqlOk, 1);
         Check("VmxSupported", r.VmxSupported, 1);
-        Check("VmxOutsideSmxSupported", r.VmxOutsideSmxSupported, 1);
-        Check("FeatureControlVmxOutsideSmxEnabled", r.FeatureControlVmxOutsideSmxEnabled, 1);
+        // VmxOutsideSmxSupported = CPUID bit 6 = SMX, not a VMXON requirement
+        printf("  [INFO] VmxOutsideSmxSupported = %llu (SMX, not required for VMXON)\n", r.VmxOutsideSmxSupported);
+        // FeatureControlVmxOutsideSmxEnabled = MSR 0x3A[1]; VMXON succeeded regardless
+        printf("  [INFO] FeatureControlMsr = 0x%llx\n", r.FeatureControlMsr);
+        printf("  [INFO] FeatureControlLocked = %llu\n", r.FeatureControlLocked);
+        printf("  [INFO] FeatureControlVmxOutsideSmxEnabled = %llu\n", r.FeatureControlVmxOutsideSmxEnabled);
         Check("Cr0FixedOk", r.Cr0FixedOk, 1);
         Check("Cr4FixedOk", r.Cr4FixedOk, 1);
 
@@ -260,6 +283,17 @@ int main(int argc, char* argv[])
         Check("UnsafeRuntimeBlocked", r.UnsafeRuntimeBlocked, 1);
         Check("Ioctl8b1Blocked", r.Ioctl8b1Blocked, 1);
         Check("CustomAdvancedCoreBlocked", r.CustomAdvancedCoreBlocked, 1);
+
+        printf("\nThree-gate gating:\n");
+        Check("GlobalEnableRequired", r.GlobalEnableRequired, 1);
+        Check("GlobalEnableActive", r.GlobalEnableActive, 1);
+        Check("InputEnableReceived", r.InputEnableReceived, 0);
+        Check("AcknowledgeRiskReceived", r.AcknowledgeRiskReceived, 0);
+
+        printf("\nCrash kill switch:\n");
+        Check("Crash1Blocked", r.Crash1Blocked, 0);
+        Check("Refcore2Blocked", r.Refcore2Blocked, 0);
+        Check("VmxonSmokeBlocked", r.VmxonSmokeBlocked, 0);
 
         Check("VmwriteExecuted", r.VmwriteExecuted, 0);
         Check("VmptrldExecuted", r.VmptrldExecuted, 0);

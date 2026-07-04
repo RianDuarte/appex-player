@@ -124,6 +124,57 @@ AppexRefValidateVmxonRegion(
     _In_ PAPPEX_REF_VMXON_REGION Region
 );
 
+//
+// 5.1OSS-REFCORE2-FIX2: Per-CPU VMX Lifecycle Plan
+//
+typedef struct _APPEX_REF_VMX_CPU_LIFECYCLE {
+    UINT32 CpuIndex;
+    UINT64 VmxonRegionRawVa;
+    UINT64 VmxonRegionAlignedVa;
+    UINT64 VmxonRegionPa;
+    UINT64 VmxonRevisionId;
+    UINT64 Cr4Before;
+    UINT64 Cr4WithVmxe;
+    UINT64 Cr4After;
+    UINT8  VmxonActive;
+    UINT8  VmxoffRequired;
+    UINT8  CleanupRequired;
+    UINT8  SameCpuRequired;
+} APPEX_REF_VMX_CPU_LIFECYCLE;
+
+typedef APPEX_REF_VMX_CPU_LIFECYCLE *PAPPEX_REF_VMX_CPU_LIFECYCLE;
+
+BOOLEAN
+NTAPI
+AppexRefPlanPerCpuVmxLifecycle(
+    _In_ UINT32 CpuIndex,
+    _Out_ PAPPEX_REF_VMX_CPU_LIFECYCLE Lifecycle
+);
+
+BOOLEAN
+NTAPI
+AppexRefValidatePerCpuVmxLifecycle(
+    _In_ PAPPEX_REF_VMX_CPU_LIFECYCLE Lifecycle
+);
+
+BOOLEAN
+NTAPI
+AppexRefValidateSameCpuRequirement(
+    _In_ PAPPEX_REF_VMX_CPU_LIFECYCLE Lifecycle
+);
+
+BOOLEAN
+NTAPI
+AppexRefValidateCr4LifecyclePlan(
+    _In_ PAPPEX_REF_VMX_CPU_LIFECYCLE Lifecycle
+);
+
+BOOLEAN
+NTAPI
+AppexRefValidateVmxonRegionPerCpuPlan(
+    _In_ PAPPEX_REF_VMX_CPU_LIFECYCLE Lifecycle
+);
+
 #ifdef __cplusplus
 }
 #endif
