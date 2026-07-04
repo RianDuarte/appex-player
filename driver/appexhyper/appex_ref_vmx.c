@@ -101,3 +101,117 @@ AppexRefReadCrFixedBits(
     Cr4->MustBe1 = __readmsr(IA32_VMX_CR4_FIXED0);
     Cr4->MustBe0 = ~__readmsr(IA32_VMX_CR4_FIXED1);
 }
+
+_Use_decl_annotations_
+NTSTATUS
+NTAPI
+AppexRefAllocateVmxonRegion(
+    PAPPEX_REF_VMXON_REGION Region
+)
+{
+    UINT64 vmxBasic;
+
+    RtlZeroMemory(Region, sizeof(*Region));
+
+    Region->RawAllocation = ExAllocatePool2(POOL_FLAG_NON_PAGED,
+                                            APPEX_REF_VMXON_ALLOC_SIZE,
+                                            APPEX_REF_VMXON_REGION_TAG);
+    if (!Region->RawAllocation) {
+        return STATUS_INSUFFICIENT_RESOURCES;
+    }
+
+    Region->AlignedRegion = (PVOID)(((ULONG_PTR)Region->RawAllocation +
+                                      PAGE_SIZE - 1) & ~(ULONG_PTR)(PAGE_SIZE - 1));
+
+    vmxBasic = __readmsr(IA32_VMX_BASIC);
+    Region->RevisionId = (UINT32)vmxBasic & 0x7FFFFFFF;
+    Region->Canary = APPEX_REF_VMXON_CANARY;
+
+    RtlZeroMemory(Region->AlignedRegion, PAGE_SIZE);
+    *(volatile UINT32*)Region->AlignedRegion = Region->RevisionId;
+
+    Region->PhysicalAddress = MmGetPhysicalAddress(Region->AlignedRegion).QuadPart;
+
+    Region->Initialized = TRUE;
+    Region->Freed = FALSE;
+
+    return STATUS_SUCCESS;
+}
+
+_Use_decl_annotations_
+VOID
+NTAPI
+AppexRefFreeVmxonRegion(
+    PAPPEX_REF_VMXON_REGION Region
+)
+{
+    if (!Region || !Region->RawAllocation || Region->Freed) {
+        return;
+    }
+
+    ExFreePoolWithTag(Region->RawAllocation, APPEX_REF_VMXON_REGION_TAG);
+    Region->Freed = TRUE;
+    Region->AlignedRegion = NULL;
+    Region->PhysicalAddress = 0;
+    Region->Initialized = FALSE;
+}
+
+_Use_decl_annotations_
+BOOLEAN
+NTAPI
+AppexRefPrepareVmxonRegion(
+    PAPPEX_REF_VMXON_REGION Region
+)
+{
+    UINT64 vmxBasic;
+
+    if (!Region || !Region->RawAllocation) {
+        return FALSE;
+    }
+
+    vmxBasic = __readmsr(IA32_VMX_BASIC);
+    Region->RevisionId = (UINT32)vmxBasic & 0x7FFFFFFF;
+    Region->Canary = APPEX_REF_VMXON_CANARY;
+
+    RtlZeroMemory(Region->AlignedRegion, PAGE_SIZE);
+    *(volatile UINT32*)Region->AlignedRegion = Region->RevisionId;
+
+    Region->PhysicalAddress = MmGetPhysicalAddress(Region->AlignedRegion).QuadPart;
+    Region->Initialized = TRUE;
+
+    return TRUE;
+}
+
+_Use_decl_annotations_
+BOOLEAN
+NTAPI
+AppexRefValidateVmxonRegion(
+    PAPPEX_REF_VMXON_REGION Region
+)
+{
+    if (!Region || !Region->Initialized || Region->Freed) {
+        return FALSE;
+    }
+
+    if (!Region->AlignedRegion) {
+        return FALSE;
+    }
+
+    if ((ULONG_PTR)Region->AlignedRegion & (PAGE_SIZE - 1)) {
+        return FALSE;
+    }
+
+    if (Region->PhysicalAddress == 0) {
+        return FALSE;
+    }
+
+    if (Region->PhysicalAddress & (PAGE_SIZE - 1)) {
+        return FALSE;
+    }
+
+    if (*(volatile UINT32*)Region->AlignedRegion != Region->RevisionId) {
+        return FALSE;
+    }
+
+    return TRUE;
+}

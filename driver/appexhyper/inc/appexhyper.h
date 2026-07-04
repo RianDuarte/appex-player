@@ -297,6 +297,8 @@ extern "C" {
 #define IOCTL_APPEX_51N_FIX1_EPT_ADVANCED_AUDIT CTL_CODE(FILE_DEVICE_UNKNOWN, 0x8C0, METHOD_BUFFERED, FILE_ANY_ACCESS)
 // Fase 5.1OSS-REFCORE1: OSS refcore audit-only
 #define IOCTL_APPEX_51OSS_REFCORE_AUDIT       CTL_CODE(FILE_DEVICE_UNKNOWN, 0x8C2, METHOD_BUFFERED, FILE_ANY_ACCESS)
+// Fase 5.1OSS-REFCORE2: Controlled VMXON/VMXOFF smoke via refcore
+#define IOCTL_APPEX_51OSS_REFCORE2_VMXON_SMOKE CTL_CODE(FILE_DEVICE_UNKNOWN, 0x8C3, METHOD_BUFFERED, FILE_ANY_ACCESS)
 
 // Driver version
 #define APPEX_DRIVER_VERSION_MAJOR 0
@@ -7333,6 +7335,141 @@ typedef struct _APPEX_51OSS_REFCORE_AUDIT_RESULT {
     UINT64  Ioctl8b1Blocked;
 } APPEX_51OSS_REFCORE_AUDIT_RESULT;
 typedef APPEX_51OSS_REFCORE_AUDIT_RESULT *PAPPEX_51OSS_REFCORE_AUDIT_RESULT;
+
+// Fase 5.1OSS-REFCORE2: Controlled VMXON/VMXOFF Smoke Test
+#define APPEX_51OSS_REFCORE2_MAGIC            0x324F5353ULL
+#define APPEX_51OSS_REFCORE2_VERSION          1
+
+// Failure masks
+#define APPEX_REF2_FAIL_IRQL                  0x0000000000000001ULL
+#define APPEX_REF2_FAIL_HYPERVISOR_PRESENT    0x0000000000000002ULL
+#define APPEX_REF2_FAIL_VMX_NOT_SUPPORTED     0x0000000000000004ULL
+#define APPEX_REF2_FAIL_FEATURE_CONTROL       0x0000000000000008ULL
+#define APPEX_REF2_FAIL_CR_FIXED_BITS         0x0000000000000010ULL
+#define APPEX_REF2_FAIL_VMXON_ALLOC           0x0000000000000020ULL
+#define APPEX_REF2_FAIL_VMXON_REGION_INVALID  0x0000000000000040ULL
+#define APPEX_REF2_FAIL_CR4_VMXE_SET          0x0000000000000080ULL
+#define APPEX_REF2_FAIL_VMXON                 0x0000000000000100ULL
+#define APPEX_REF2_FAIL_VMXOFF                0x0000000000000200ULL
+#define APPEX_REF2_FAIL_CR4_RESTORE           0x0000000000000400ULL
+#define APPEX_REF2_FAIL_CLEANUP               0x0000000000000800ULL
+#define APPEX_REF2_FAIL_FORBIDDEN_INSTRUCTION 0x0000000000001000ULL
+#define APPEX_REF2_FAIL_EXCEPTION_CAUGHT      0x0000000000002000ULL
+
+// Warning masks
+#define APPEX_REF2_WARN_HYPERVISOR_PRESENT    0x0000000000000001ULL
+#define APPEX_REF2_WARN_CR4_VMXE_ALREADY_SET  0x0000000000000002ULL
+#define APPEX_REF2_WARN_CR4_CHANGED           0x0000000000000004ULL
+#define APPEX_REF2_WARN_SMOKE_DISABLED_DEFAULT 0x0000000000000008ULL
+
+// Input struct for 0x8C3
+typedef struct _APPEX_51OSS_REFCORE2_INPUT {
+    UINT32  Magic;
+    UINT32  StructSize;
+    UINT32  Version;
+    UINT32  EnableSmoke;
+    UINT64  AcknowledgeRisk;
+    UINT64  Reserved[8];
+} APPEX_51OSS_REFCORE2_INPUT;
+typedef APPEX_51OSS_REFCORE2_INPUT *PAPPEX_51OSS_REFCORE2_INPUT;
+
+// Output struct for 0x8C3
+typedef struct _APPEX_51OSS_REFCORE2_VMXON_SMOKE_RESULT {
+    // Identification
+    UINT32  Magic;
+    UINT32  StructSize;
+    UINT32  Version;
+    UINT32  AuditOnly;
+    UINT64  SmokeRequested;
+    UINT64  SmokeExecuted;
+    UINT64  FailureMask;
+    UINT64  WarningMask;
+
+    // Safety
+    UINT64  LinuxRuntimeBlocked;
+    UINT64  SparsePreflightBlocked;
+    UINT64  VmcsDryRunBlocked;
+    UINT64  UnsafeRuntimeBlocked;
+    UINT64  Ioctl8b1Blocked;
+    UINT64  CustomAdvancedCoreBlocked;
+    UINT64  RefcorePathUsed;
+
+    // 5.1OSS-CRASH1: Crash forensics kill switch fields
+    // All default 0 (BLOCKED) after PAGE_FAULT_IN_NONPAGED_AREA BSOD
+    UINT64  Crash1Blocked;
+    UINT64  Refcore2Blocked;
+    UINT64  VmxonSmokeBlocked;
+    UINT64  VmxonRegionAllocationBlocked;
+    UINT64  Cr4VmxeSetBlocked;
+
+    // Preconditions
+    UINT64  CurrentIrql;
+    UINT64  CurrentIrqlOk;
+    UINT64  HypervisorPresent;
+    UINT64  VmxSupported;
+    UINT64  VmxOutsideSmxSupported;
+    UINT64  FeatureControlMsr;
+    UINT64  FeatureControlLocked;
+    UINT64  FeatureControlVmxOutsideSmxEnabled;
+    UINT64  Cr0Raw;
+    UINT64  Cr0Adjusted;
+    UINT64  Cr0FixedOk;
+    UINT64  Cr4Raw;
+    UINT64  Cr4Adjusted;
+    UINT64  Cr4FixedOk;
+    UINT64  Cr4VmxeInitiallySet;
+
+    // VMXON region
+    UINT64  VmxBasic;
+    UINT64  VmxRevisionId;
+    UINT64  VmxonRegionAllocated;
+    UINT64  VmxonRegionRawVa;
+    UINT64  VmxonRegionAlignedVa;
+    UINT64  VmxonRegionPa;
+    UINT64  VmxonRegionAligned;
+    UINT64  VmxonRevisionIdWritten;
+    UINT64  VmxonCanaryOk;
+    UINT64  VmxonRegionValid;
+
+    // Execution
+    UINT64  Cr4VmxeSetAttempted;
+    UINT64  Cr4VmxeSetSucceeded;
+    UINT64  VmxonAttempted;
+    UINT64  VmxonSucceeded;
+    UINT64  VmxInstructionError;
+    UINT64  VmxoffAttempted;
+    UINT64  VmxoffSucceeded;
+    UINT64  VmxonActiveAtCleanup;
+    UINT64  Cr4RestoreAttempted;
+    UINT64  Cr4Restored;
+    UINT64  Cr4Final;
+    UINT64  Cr4VmxeFinalSet;
+
+    // Forbidden
+    UINT64  VmwriteExecuted;
+    UINT64  VmptrldExecuted;
+    UINT64  VmclearExecuted;
+    UINT64  VmlaunchExecuted;
+    UINT64  InveptExecuted;
+
+    // Cleanup
+    UINT64  CleanupStarted;
+    UINT64  CleanupCompleted;
+    UINT64  VmxonRegionFreed;
+    UINT64  FreedByRawVa;
+    UINT64  FreedByAlignedVa;
+    UINT64  DoubleFreeDetected;
+    UINT64  PointersNulled;
+    UINT64  CleanupPassed;
+
+    // Diagnostics
+    UINT64  LastStep;
+    UINT64  LastSubstep;
+    UINT64  LastLine;
+    UINT64  ExceptionCode;
+    UINT64  ExceptionCaught;
+} APPEX_51OSS_REFCORE2_VMXON_SMOKE_RESULT;
+typedef APPEX_51OSS_REFCORE2_VMXON_SMOKE_RESULT *PAPPEX_51OSS_REFCORE2_VMXON_SMOKE_RESULT;
 
 #ifdef __cplusplus
 }

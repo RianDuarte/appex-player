@@ -23,6 +23,7 @@ extern "C" {
 // IA32_VMX_CR4_FIXED1 = 0x489
 //
 
+#define IA32_VMX_BASIC       0x480
 #define IA32_VMX_CR0_FIXED0  0x486
 #define IA32_VMX_CR0_FIXED1  0x487
 #define IA32_VMX_CR4_FIXED0  0x488
@@ -79,6 +80,48 @@ NTAPI
 AppexRefReadCrFixedBits(
     _Out_ PAPPEX_REF_CR0_FIXED Cr0,
     _Out_ PAPPEX_REF_CR4_FIXED Cr4
+);
+
+//
+// VMXON region helpers
+//
+#define APPEX_REF_VMXON_REGION_TAG     'RXVX'
+#define APPEX_REF_VMXON_ALLOC_SIZE     (PAGE_SIZE * 2)
+#define APPEX_REF_VMXON_CANARY         0x4E4F4D58564D58ULL
+
+typedef struct _APPEX_REF_VMXON_REGION {
+    PVOID   RawAllocation;
+    PVOID   AlignedRegion;
+    UINT64  PhysicalAddress;
+    UINT32  RevisionId;
+    UINT64  Canary;
+    BOOLEAN Initialized;
+    BOOLEAN Freed;
+} APPEX_REF_VMXON_REGION;
+typedef APPEX_REF_VMXON_REGION *PAPPEX_REF_VMXON_REGION;
+
+NTSTATUS
+NTAPI
+AppexRefAllocateVmxonRegion(
+    _Out_ PAPPEX_REF_VMXON_REGION Region
+);
+
+VOID
+NTAPI
+AppexRefFreeVmxonRegion(
+    _Inout_ PAPPEX_REF_VMXON_REGION Region
+);
+
+BOOLEAN
+NTAPI
+AppexRefPrepareVmxonRegion(
+    _Inout_ PAPPEX_REF_VMXON_REGION Region
+);
+
+BOOLEAN
+NTAPI
+AppexRefValidateVmxonRegion(
+    _In_ PAPPEX_REF_VMXON_REGION Region
 );
 
 #ifdef __cplusplus

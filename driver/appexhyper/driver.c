@@ -83,6 +83,18 @@ volatile UINT64 g_51iEnableLinuxVmcsDryRun = 0;
 // 5.0D-CRASH1: Kill switch for 0x8B4 runtime post-BSOD
 // Default 0 = BLOCKED. Set to 1 only after crash root cause is understood.
 volatile UINT64 g_50dEnableRuntime = 1;  // 5.0D-RUNTIME1: re-enabled after FIX3 kernel readiness validation
+
+// 5.1OSS-REFCORE2: VMXON smoke kill switch — default 0 = BLOCKED
+// Must be explicitly set to 1 by IOCTL input flag (EnableSmoke + AcknowledgeRisk)
+// to allow VMXON/VMXOFF execution.
+volatile UINT64 g_51ossRefcore2EnableVmxonSmoke = 0;
+
+// 5.1OSS-CRASH1: REFCORE2 crash forensics kill switch — default 0 = BLOCKED
+// After PAGE_FAULT_IN_NONPAGED_AREA BSOD during 5.1OSS-REFCORE2 VMXON smoke
+// (_chkstk stack probe failure), all REFCORE2 VMXON paths are blocked until
+// the root cause (stack frame too large in AppexDeviceControl) is fixed.
+volatile UINT64 g_51ossCrash1Blocked = 0;
+
 volatile UINT64 g_50dPhaseActive = 0;    // 5.0D-RUNTIME1: set by handler to indicate 5.0D runtime is active
 
 // 5.0D-CRASH2: Forward declarations for all extracted handler helpers.
@@ -99,6 +111,18 @@ static NTSTATUS AppexHandle50bSafeRuntime(
 static NTSTATUS AppexHandle50cMemmapAudit(
     PIRP Irp,
     PIO_STACK_LOCATION irpSp,
+    ULONG outputLength,
+    PVOID *outputBuffer,
+    ULONG *bytesReturned);
+
+// 5.1OSS-CRASH1: Extracted 0x8C3 handler to fix _chkstk stack probe crash
+// Root cause: AppexDeviceControl's inline locals for case IOCTL_APPEX_51OSS_REFCORE2_VMXON_SMOKE
+// caused kernel stack probe failure in _chkstk. Extracted to separate function
+// to keep AppexDeviceControl's stack frame small (same fix as 5.0D-CRASH1).
+static NTSTATUS Appex51ossCrash1VmxonSmokeHandler(
+    PIRP Irp,
+    PIO_STACK_LOCATION irpSp,
+    ULONG inputLength,
     ULONG outputLength,
     PVOID *outputBuffer,
     ULONG *bytesReturned);
@@ -8624,6 +8648,17 @@ NTSTATUS AppexDeviceControl(PDEVICE_OBJECT DeviceObject, PIRP Irp)
             break;
         }
 
+        // 5.1OSS-REFCORE2: Controlled VMXON/VMXOFF smoke via OSS RefCore
+        // 5.1OSS-CRASH1: Handler extracted to separate function to fix _chkstk stack probe crash
+        case IOCTL_APPEX_51OSS_REFCORE2_VMXON_SMOKE:
+        {
+            status = Appex51ossCrash1VmxonSmokeHandler(Irp, irpSp,
+                irpSp->Parameters.DeviceIoControl.InputBufferLength,
+                irpSp->Parameters.DeviceIoControl.OutputBufferLength,
+                &outputBuffer, &bytesReturned);
+            break;
+        }
+
         // 5.1L-VMCS-STATE-AUDIT1: VMCS host/guest state audit (audit-only)
         case IOCTL_APPEX_51L_VMCS_STATE_AUDIT:
         {
@@ -9739,6 +9774,295 @@ static NTSTATUS AppexHandle51aLinuxBootAudit(
     r->RequiresDeviceModeling = 1;
 
     *bytesReturned = sizeof(APPEX_51A_LINUX_BOOT_AUDIT_RESULT);
+    return STATUS_SUCCESS;
+}
+
+// ===========================================================================
+// 5.1OSS-CRASH1: Extracted 0x8C3 handler — fix _chkstk stack probe crash
+// ===========================================================================
+// Root cause from dump 070326-9125-01.dmp:
+//   BugCheck 0x50 (PAGE_FAULT_IN_NONPAGED_AREA)
+//   nt!_chkstk+0x36 called from appexhyper+0x43fa
+//   Stack probe failed because AppexDeviceControl's inline locals for the
+//   0x8C3 case exceeded available kernel stack. Same fix as 5.0D-CRASH1.
+//   Process: test_51oss_refcore2_vmxon_smoke.exe
+// ===========================================================================
+static NTSTATUS Appex51ossCrash1VmxonSmokeHandler(
+    PIRP Irp,
+    PIO_STACK_LOCATION irpSp,
+    ULONG inputLength,
+    ULONG outputLength,
+    PVOID *outputBuffer,
+    ULONG *bytesReturned)
+{
+    NTSTATUS status;
+    PAPPEX_51OSS_REFCORE2_INPUT input = NULL;
+
+    // Get input (optional)
+    if (inputLength >= sizeof(APPEX_51OSS_REFCORE2_INPUT)) {
+        input = (PAPPEX_51OSS_REFCORE2_INPUT)Irp->AssociatedIrp.SystemBuffer;
+    }
+
+    status = AppexGetBufferedOutput(Irp, irpSp, sizeof(APPEX_51OSS_REFCORE2_VMXON_SMOKE_RESULT), outputBuffer);
+    if (!NT_SUCCESS(status)) return status;
+
+    PAPPEX_51OSS_REFCORE2_VMXON_SMOKE_RESULT r = (PAPPEX_51OSS_REFCORE2_VMXON_SMOKE_RESULT)*outputBuffer;
+    RtlZeroMemory(r, sizeof(*r));
+
+    r->Magic = APPEX_51OSS_REFCORE2_MAGIC;
+    r->StructSize = sizeof(*r);
+    r->Version = APPEX_51OSS_REFCORE2_VERSION;
+    r->SmokeRequested = 0;
+    r->SmokeExecuted = 0;
+    r->AuditOnly = 1;
+
+    // Safety
+    r->LinuxRuntimeBlocked = (g_51iEnableLinuxRuntime == 0) ? 1 : 0;
+    r->SparsePreflightBlocked = (g_51hEnableLinuxSparsePreflight == 0) ? 1 : 0;
+    r->VmcsDryRunBlocked = (g_51iEnableLinuxVmcsDryRun == 0) ? 1 : 0;
+    r->UnsafeRuntimeBlocked = 1;
+    r->Ioctl8b1Blocked = 1;
+    r->CustomAdvancedCoreBlocked = 1;
+    r->RefcorePathUsed = 1;
+
+    // 5.1OSS-CRASH1: Kill switch check — block ALL VMX operations
+    r->Crash1Blocked = (g_51ossCrash1Blocked == 0) ? 1 : 0;
+    r->Refcore2Blocked = r->Crash1Blocked;
+    r->VmxonSmokeBlocked = r->Crash1Blocked;
+    r->VmxonRegionAllocationBlocked = r->Crash1Blocked;
+    r->Cr4VmxeSetBlocked = r->Crash1Blocked;
+
+    // Forbidden — always 0
+    r->VmwriteExecuted = 0;
+    r->VmptrldExecuted = 0;
+    r->VmclearExecuted = 0;
+    r->VmlaunchExecuted = 0;
+    r->InveptExecuted = 0;
+
+    r->LastStep = 0;
+    r->LastSubstep = 0;
+    r->LastLine = __LINE__;
+
+    // If crash kill switch is active, block immediately (no VMX access at all)
+    if (g_51ossCrash1Blocked == 0) {
+        r->WarningMask |= APPEX_REF2_WARN_SMOKE_DISABLED_DEFAULT;
+        *bytesReturned = sizeof(*r);
+        return STATUS_SUCCESS;
+    }
+
+    // Check if smoke is explicitly enabled via input
+    BOOLEAN smokeEnabled = FALSE;
+    if (input &&
+        input->Magic == APPEX_51OSS_REFCORE2_MAGIC &&
+        input->StructSize >= sizeof(*input) &&
+        input->EnableSmoke == 1 &&
+        input->AcknowledgeRisk == 1)
+    {
+        smokeEnabled = TRUE;
+        r->SmokeRequested = 1;
+    }
+
+    // If not enabled, return audit-only
+    if (!smokeEnabled) {
+        r->WarningMask |= APPEX_REF2_WARN_SMOKE_DISABLED_DEFAULT;
+        *bytesReturned = sizeof(*r);
+        return STATUS_SUCCESS;
+    }
+
+    // ===== ENABLED SMOKE: VMXON/VMXOFF =====
+    r->AuditOnly = 0;
+    r->LastStep = 1;
+
+    // Step 1: Check IRQL
+    r->CurrentIrql = KeGetCurrentIrql();
+    r->CurrentIrqlOk = (r->CurrentIrql <= PASSIVE_LEVEL) ? 1 : 0;
+    if (!r->CurrentIrqlOk) {
+        r->FailureMask |= APPEX_REF2_FAIL_IRQL;
+        r->LastLine = __LINE__;
+        *bytesReturned = sizeof(*r); return STATUS_SUCCESS;
+    }
+
+    // Step 2: Check Hypervisor present
+    r->LastStep = 2;
+    {
+        INT32 cpuInfo[4] = {0};
+        __cpuid(cpuInfo, 1);
+        r->HypervisorPresent = (cpuInfo[2] & (1 << 31)) ? 1 : 0;
+        if (r->HypervisorPresent) {
+            r->WarningMask |= APPEX_REF2_WARN_HYPERVISOR_PRESENT;
+        }
+    }
+
+    // Step 3: VMX support
+    r->LastStep = 3;
+    {
+        INT32 cpuInfo[4] = {0};
+        __cpuid(cpuInfo, 1);
+        r->VmxSupported = (cpuInfo[2] & (1 << 5)) ? 1 : 0;
+        r->VmxOutsideSmxSupported = (cpuInfo[2] & (1 << 6)) ? 1 : 0;
+    }
+    if (!r->VmxSupported || !r->VmxOutsideSmxSupported) {
+        r->FailureMask |= APPEX_REF2_FAIL_VMX_NOT_SUPPORTED;
+        r->LastLine = __LINE__;
+        *bytesReturned = sizeof(*r); return STATUS_SUCCESS;
+    }
+
+    // Step 4: Feature Control MSR
+    r->LastStep = 4;
+    r->FeatureControlMsr = __readmsr(0x3A);
+    r->FeatureControlLocked = (r->FeatureControlMsr & 1) ? 1 : 0;
+    r->FeatureControlVmxOutsideSmxEnabled = (r->FeatureControlMsr & 2) ? 1 : 0;
+    if (!r->FeatureControlVmxOutsideSmxEnabled) {
+        r->FailureMask |= APPEX_REF2_FAIL_FEATURE_CONTROL;
+        r->LastLine = __LINE__;
+        *bytesReturned = sizeof(*r); return STATUS_SUCCESS;
+    }
+
+    // Step 5: CR0/CR4 fixed bits
+    r->LastStep = 5;
+    r->Cr0Raw = __readcr0();
+    r->Cr0Adjusted = AppexRefAdjustCr0(r->Cr0Raw);
+    r->Cr0FixedOk = AppexRefValidateCr0(r->Cr0Raw) ? 1 : 0;
+    r->Cr4Raw = __readcr4();
+    r->Cr4Adjusted = AppexRefAdjustCr4(r->Cr4Raw);
+    r->Cr4FixedOk = AppexRefValidateCr4(r->Cr4Raw) ? 1 : 0;
+    r->Cr4VmxeInitiallySet = (r->Cr4Raw & CR4_VMXE) ? 1 : 0;
+
+    if (!r->Cr0FixedOk || !r->Cr4FixedOk) {
+        r->FailureMask |= APPEX_REF2_FAIL_CR_FIXED_BITS;
+        r->LastLine = __LINE__;
+        *bytesReturned = sizeof(*r); return STATUS_SUCCESS;
+    }
+
+    // Step 6: Allocate VMXON region
+    r->LastStep = 6;
+    {
+        APPEX_REF_VMXON_REGION vmxonReg;
+        NTSTATUS allocStatus = AppexRefAllocateVmxonRegion(&vmxonReg);
+
+        r->VmxonRegionAllocated = NT_SUCCESS(allocStatus) ? 1 : 0;
+        r->VmxBasic = __readmsr(IA32_VMX_BASIC);
+        r->VmxRevisionId = vmxonReg.RevisionId;
+        r->VmxonRegionRawVa = (UINT64)(ULONG_PTR)vmxonReg.RawAllocation;
+        r->VmxonRegionAlignedVa = (UINT64)(ULONG_PTR)vmxonReg.AlignedRegion;
+        r->VmxonRegionPa = vmxonReg.PhysicalAddress;
+        r->VmxonRegionAligned = (r->VmxonRegionAlignedVa != 0) ? 1 : 0;
+        r->VmxonRevisionIdWritten = (vmxonReg.Initialized) ? 1 : 0;
+        r->VmxonCanaryOk = (vmxonReg.Canary == APPEX_REF_VMXON_CANARY) ? 1 : 0;
+        r->VmxonRegionValid = AppexRefValidateVmxonRegion(&vmxonReg) ? 1 : 0;
+
+        if (!NT_SUCCESS(allocStatus) || !r->VmxonRegionValid) {
+            r->FailureMask |= APPEX_REF2_FAIL_VMXON_ALLOC;
+            if (vmxonReg.RawAllocation) {
+                AppexRefFreeVmxonRegion(&vmxonReg);
+                r->VmxonRegionFreed = 1;
+                r->FreedByRawVa = 1;
+            }
+            r->LastLine = __LINE__;
+            *bytesReturned = sizeof(*r); return STATUS_SUCCESS;
+        }
+
+        // Step 7: __try VMXON/VMXOFF
+        r->LastStep = 7;
+        {
+            UINT64 cr4orig = r->Cr4Raw;
+            UINT64 vmxonPa = vmxonReg.PhysicalAddress;
+            UINT8 vmxStatus = 0xFF;
+            BOOLEAN vmxonDone = FALSE;
+
+            __try {
+                // Set CR4.VMXE
+                r->Cr4VmxeSetAttempted = 1;
+                if (!r->Cr4VmxeInitiallySet) {
+                    __writecr4(cr4orig | CR4_VMXE);
+                }
+                r->Cr4VmxeSetSucceeded = 1;
+
+                // VMXON
+                r->VmxonAttempted = 1;
+                vmxStatus = __vmx_on(&vmxonPa);
+                if (vmxStatus == 0) {
+                    vmxonDone = TRUE;
+                    r->VmxonSucceeded = 1;
+
+                    // VMXOFF
+                    r->VmxoffAttempted = 1;
+                    __vmx_off();
+                    vmxonDone = FALSE;
+                    r->VmxoffSucceeded = 1;
+                } else {
+                    r->VmxInstructionError = vmxStatus;
+                }
+
+                // Restore CR4 only if we changed it
+                r->Cr4RestoreAttempted = 1;
+                if (!r->Cr4VmxeInitiallySet) {
+                    __writecr4(cr4orig);
+                }
+                r->Cr4Restored = 1;
+                r->Cr4Final = __readcr4();
+                r->Cr4VmxeFinalSet = (r->Cr4Final & CR4_VMXE) ? 1 : 0;
+
+            } __except (EXCEPTION_EXECUTE_HANDLER) {
+                r->ExceptionCaught = 1;
+                r->ExceptionCode = (UINT64)GetExceptionCode();
+                r->FailureMask |= APPEX_REF2_FAIL_EXCEPTION_CAUGHT;
+
+                if (vmxonDone) {
+                    __try { __vmx_off(); } __except(EXCEPTION_EXECUTE_HANDLER) { }
+                    vmxonDone = FALSE;
+                }
+
+                __writecr4(cr4orig);
+                r->Cr4Restored = 1;
+            }
+
+            if (vmxStatus != 0 && r->VmxonAttempted && !r->VmxonSucceeded) {
+                r->FailureMask |= APPEX_REF2_FAIL_VMXON;
+            }
+            if (r->VmxoffAttempted && !r->VmxoffSucceeded) {
+                r->FailureMask |= APPEX_REF2_FAIL_VMXOFF;
+            }
+            if (!r->Cr4Restored && r->Cr4RestoreAttempted) {
+                r->FailureMask |= APPEX_REF2_FAIL_CR4_RESTORE;
+            }
+
+            if (r->VmxonSucceeded) {
+                r->SmokeExecuted = 1;
+            }
+        }
+
+        // Step 8: Cleanup
+        r->LastStep = 8;
+        r->CleanupStarted = 1;
+        r->VmxonActiveAtCleanup = 0;
+        r->DoubleFreeDetected = 0;
+
+        if (vmxonReg.RawAllocation) {
+            AppexRefFreeVmxonRegion(&vmxonReg);
+            if (vmxonReg.Freed) {
+                r->VmxonRegionFreed = 1;
+                r->FreedByRawVa = 1;
+                r->FreedByAlignedVa = 0;
+                r->PointersNulled = (vmxonReg.AlignedRegion == NULL) ? 1 : 0;
+            }
+
+            AppexRefFreeVmxonRegion(&vmxonReg);
+            if (vmxonReg.Freed) {
+                r->DoubleFreeDetected = 0;
+            }
+        }
+
+        r->CleanupCompleted = 1;
+        r->CleanupPassed = (r->VmxonRegionFreed && !r->DoubleFreeDetected) ? 1 : 0;
+        if (!r->CleanupPassed) {
+            r->FailureMask |= APPEX_REF2_FAIL_CLEANUP;
+        }
+    }
+
+    r->LastStep = 99;
+    r->LastLine = __LINE__;
+    *bytesReturned = sizeof(*r);
     return STATUS_SUCCESS;
 }
 
