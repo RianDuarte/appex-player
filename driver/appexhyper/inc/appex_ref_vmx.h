@@ -191,6 +191,23 @@ AppexRefValidateVmxonRegionPerCpuPlan(
     _In_ PAPPEX_REF_VMX_CPU_LIFECYCLE Lifecycle
 );
 
+//
+// 5.1Q-VMCS1: VMCLEAR/VMPTRLD wrappers
+//
+UINT8
+NTAPI
+AppexRefVmclear(
+    _In_ UINT64 VmcsRegionPa,
+    _Out_opt_ UINT64* InstructionError
+);
+
+UINT8
+NTAPI
+AppexRefVmptrld(
+    _In_ UINT64 VmcsRegionPa,
+    _Out_opt_ UINT64* InstructionError
+);
+
 #ifdef __cplusplus
 }
 #endif

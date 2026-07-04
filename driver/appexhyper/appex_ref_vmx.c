@@ -268,3 +268,44 @@ AppexRefVmxoff(
 
     return status;
 }
+
+// ===========================================================================
+// 5.1Q-VMCS1: VMCLEAR/VMPTRLD wrappers (noinline, SEH)
+// ===========================================================================
+__declspec(noinline)
+UINT8
+NTAPI
+AppexRefVmclear(
+    _In_ UINT64 VmcsRegionPa,
+    _Out_opt_ UINT64* InstructionError
+)
+{
+    UINT8 status;
+    __try {
+        status = __vmx_vmclear(&VmcsRegionPa);
+        if (InstructionError) *InstructionError = (status != 0) ? (UINT64)status : 0;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        status = 0xFF;
+        if (InstructionError) *InstructionError = (UINT64)GetExceptionCode();
+    }
+    return status;
+}
+
+__declspec(noinline)
+UINT8
+NTAPI
+AppexRefVmptrld(
+    _In_ UINT64 VmcsRegionPa,
+    _Out_opt_ UINT64* InstructionError
+)
+{
+    UINT8 status;
+    __try {
+        status = __vmx_vmptrld(&VmcsRegionPa);
+        if (InstructionError) *InstructionError = (status != 0) ? (UINT64)status : 0;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        status = 0xFF;
+        if (InstructionError) *InstructionError = (UINT64)GetExceptionCode();
+    }
+    return status;
+}

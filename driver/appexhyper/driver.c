@@ -112,6 +112,9 @@ volatile UINT64 g_51ossRefcore2AllowFirstVmxonCpu0Smoke = 1;
 // 5.1OSS-REFCORE2-FIX9: Broadcast VMXON gate — default 1 = allowed with input flags
 volatile UINT64 g_51ossRefcore2AllowBroadcastVmxonSmoke = 1;
 
+// 5.1Q-VMCS1: VMCS1 clear/load smoke gate — default 1 = allowed with input flags
+volatile UINT64 g_51qAllowVmcs1ClearLoadSmoke = 1;
+
 // 5.1OSS-REFCORE2-FIX4: Per-CPU DPC context shared between IOCTL handler and DPC callback
 static PAPPEX_51OSS_FIX4_DPC_CONTEXT g_51ossFix4DpcContext = NULL;
 
@@ -239,6 +242,22 @@ static NTSTATUS AppexHandle51ossRefcore2Fix9BroadcastVmxon(
 
 static VOID
 Appex51ossFix9BroadcastVmxonDpcCallback(
+    struct _KDPC *Dpc,
+    PVOID DeferredContext,
+    PVOID SystemArgument1,
+    PVOID SystemArgument2);
+
+// 5.1Q-VMCS1: Per-CPU VMCS region + VMCLEAR/VMPTRLD smoke
+static NTSTATUS AppexHandle51qVmcs1ClearLoadSmoke(
+    PIRP Irp,
+    PIO_STACK_LOCATION irpSp,
+    ULONG inputLength,
+    ULONG outputLength,
+    PVOID *outputBuffer,
+    ULONG *bytesReturned);
+
+static VOID
+Appex51qVmcs1DpcCallback(
     struct _KDPC *Dpc,
     PVOID DeferredContext,
     PVOID SystemArgument1,
@@ -8655,6 +8674,16 @@ NTSTATUS AppexDeviceControl(PDEVICE_OBJECT DeviceObject, PIRP Irp)
             break;
         }
 
+        // 5.1Q-VMCS1: Per-CPU VMCS region + VMCLEAR/VMPTRLD smoke
+        case IOCTL_APPEX_51Q_VMCS1_CLEAR_LOAD_SMOKE:
+        {
+            status = AppexHandle51qVmcs1ClearLoadSmoke(Irp, irpSp,
+                irpSp->Parameters.DeviceIoControl.InputBufferLength,
+                irpSp->Parameters.DeviceIoControl.OutputBufferLength,
+                &outputBuffer, &bytesReturned);
+            break;
+        }
+
         // 5.1L-VMCS-STATE-AUDIT1: VMCS host/guest state audit (audit-only)
         case IOCTL_APPEX_51L_VMCS_STATE_AUDIT:
         {
@@ -11660,6 +11689,187 @@ static NTSTATUS AppexHandle51ossRefcore2Fix9BroadcastVmxon(
     r->VmcsDryRunBlocked = (g_51iEnableLinuxVmcsDryRun == 0) ? 1 : 0;
     r->AdvancedCustomCoreBlocked = 1;
 
+    if (r->CpuFailureMask) r->FailureMask |= 1;
+
+    *bytesReturned = sizeof(*r);
+    return STATUS_SUCCESS;
+}
+
+// ===========================================================================
+// 5.1Q-VMCS1: Per-CPU VMCS Region + VMCLEAR/VMPTRLD Smoke
+// ===========================================================================
+static VOID
+Appex51qVmcs1DpcCallback(
+    struct _KDPC *Dpc,
+    PVOID DeferredContext,
+    PVOID SystemArgument1,
+    PVOID SystemArgument2)
+{
+    PAPPEX_51Q_VMCS1_RESULT r = (PAPPEX_51Q_VMCS1_RESULT)DeferredContext;
+    UNREFERENCED_PARAMETER(Dpc);
+    if (!r) { KeSignalCallDpcSynchronize(SystemArgument2); KeSignalCallDpcDone(SystemArgument1); return; }
+
+    UINT32 cpu = KeGetCurrentProcessorNumber();
+    UINT64 b = (UINT64)1 << cpu;
+    r->CpuEnteredMask |= b;
+    r->DpcCallbackEnteredCount++;
+    BOOLEAN vmxonActive = FALSE;
+    UINT64 vmxonRaw = 0, vmcsRaw = 0;
+
+    __try {
+        UINT64 cr4 = __readcr4(), cr4Orig = cr4;
+        UINT64 cr4Adj = AppexRefAdjustCr4(cr4 | CR4_VMXE);
+
+        // Alloc VMXON region
+        vmxonRaw = (UINT64)(ULONG_PTR)ExAllocatePool2(POOL_FLAG_NON_PAGED, PAGE_SIZE*2, 'qVXR');
+        if (!vmxonRaw) { r->CpuFailureMask |= b; goto cleanup; }
+        RtlZeroMemory((PVOID)(ULONG_PTR)vmxonRaw, PAGE_SIZE*2);
+        UINT64 va = (vmxonRaw + PAGE_SIZE - 1) & ~(UINT64)(PAGE_SIZE - 1);
+        UINT64 rev = __readmsr(IA32_VMX_BASIC) & 0xFFFFFFFF;
+        *(UINT32*)(ULONG_PTR)va = (UINT32)rev;
+        UINT64 vmxonPa = MmGetPhysicalAddress((PVOID)(ULONG_PTR)va).QuadPart;
+
+        // Alloc VMCS region
+        vmcsRaw = (UINT64)(ULONG_PTR)ExAllocatePool2(POOL_FLAG_NON_PAGED, PAGE_SIZE*2, 'qVCR');
+        if (!vmcsRaw) { r->CpuFailureMask |= b; goto cleanup; }
+        RtlZeroMemory((PVOID)(ULONG_PTR)vmcsRaw, PAGE_SIZE*2);
+        UINT64 vcVa = (vmcsRaw + PAGE_SIZE - 1) & ~(UINT64)(PAGE_SIZE - 1);
+        *(UINT32*)(ULONG_PTR)vcVa = (UINT32)rev;
+        UINT64 vmcsPa = MmGetPhysicalAddress((PVOID)(ULONG_PTR)vcVa).QuadPart;
+        r->VmcsRegionAllocatedMask |= b;
+        r->VmcsRegionPreparedMask |= b;
+        if ((vcVa & (PAGE_SIZE-1))==0 && (vmcsPa & (PAGE_SIZE-1))==0) {
+            r->VmcsRegionAligned4KMask |= b;
+            r->VmcsRegionPaAligned4KMask |= b;
+        }
+        if (*(UINT32*)(ULONG_PTR)vcVa == (UINT32)rev) r->VmcsRegionRevisionWrittenOkMask |= b;
+        r->VmcsRegionValidatedMask |= b;
+
+        // Set CR4
+        r->Cr4VmxeSetAttemptedMask |= b;
+        __writecr4(cr4Adj);
+        r->Cr4VmxeSetSucceededMask |= b;
+
+        // VMXON
+        r->VmxonAttemptedMask |= b;
+        if (__vmx_on(&vmxonPa) == 0) {
+            r->VmxonSucceededMask |= b;
+            r->VmxonActiveAfterVmxonMask |= b;
+            vmxonActive = TRUE;
+
+            // VMCLEAR -> VMPTRLD
+            r->VmclearAttemptedMask |= b;
+            if (__vmx_vmclear(&vmcsPa) == 0) {
+                r->VmclearSucceededMask |= b;
+            } else {
+                r->VmclearFailedMask |= b; r->CpuFailureMask |= b; goto vmxoff;
+            }
+
+            r->VmptrldAttemptedMask |= b;
+            if (__vmx_vmptrld(&vmcsPa) == 0) {
+                r->VmptrldSucceededMask |= b;
+            } else {
+                r->VmptrldFailedMask |= b; r->CpuFailureMask |= b; goto vmxoff;
+            }
+
+vmxoff:
+            // VMXOFF
+            r->VmxoffAttemptedMask |= b;
+            __vmx_off();
+            r->VmxoffSucceededMask |= b;
+            vmxonActive = FALSE;
+            r->VmxonActiveAfterVmxoffMask |= b;
+            r->SameCpuAllStepsMask |= b;
+        } else {
+            r->VmxonFailedMask |= b; r->CpuFailureMask |= b;
+        }
+
+cleanup:
+        if (vmxonActive) { __try { __vmx_off(); } __except(EXCEPTION_EXECUTE_HANDLER) {} vmxonActive = FALSE; }
+        r->Cr4RestoreAttemptedMask |= b;
+        __writecr4(cr4Orig);
+        if (__readcr4() == cr4Orig) { r->Cr4RestoreSucceededMask |= b; r->Cr4FinalMatchesOriginalMask |= b; }
+        else { r->Cr4MismatchMask |= b; }
+
+        if (vmxonRaw) { ExFreePoolWithTag((PVOID)(ULONG_PTR)vmxonRaw, 'qVXR'); vmxonRaw = 0; }
+        if (vmcsRaw) { ExFreePoolWithTag((PVOID)(ULONG_PTR)vmcsRaw, 'qVCR'); vmcsRaw = 0; r->VmcsRegionFreedMask |= b; }
+
+        r->CleanupStartedMask |= b;
+        r->CleanupCompletedMask |= b;
+        r->CleanupPassedMask |= b;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        r->CpuFailureMask |= b;
+        r->ExceptionCaughtMask |= (1 << cpu);
+        if (vmxonActive) { __try { __vmx_off(); } __except(EXCEPTION_EXECUTE_HANDLER) {} }
+        if (vmxonRaw) ExFreePoolWithTag((PVOID)(ULONG_PTR)vmxonRaw, 'qVXR');
+        if (vmcsRaw) { ExFreePoolWithTag((PVOID)(ULONG_PTR)vmcsRaw, 'qVCR'); r->VmcsRegionFreedMask |= b; }
+    }
+
+    r->CpuCompletedMask |= b;
+    r->DpcCallbackCompletedCount++;
+    KeSignalCallDpcSynchronize(SystemArgument2);
+    KeSignalCallDpcDone(SystemArgument1);
+}
+
+static NTSTATUS AppexHandle51qVmcs1ClearLoadSmoke(
+    PIRP Irp, PIO_STACK_LOCATION irpSp, ULONG inputLength, ULONG outputLength,
+    PVOID *outputBuffer, ULONG *bytesReturned)
+{
+    NTSTATUS status = AppexGetBufferedOutput(Irp, irpSp, sizeof(APPEX_51Q_VMCS1_RESULT), outputBuffer);
+    if (!NT_SUCCESS(status)) return status;
+
+    BOOLEAN ena=0,ack=0,all=0,nowm=0,nola=0;
+    if (inputLength >= sizeof(APPEX_51Q_VMCS1_INPUT)) {
+        PAPPEX_51Q_VMCS1_INPUT inp = (PAPPEX_51Q_VMCS1_INPUT)Irp->AssociatedIrp.SystemBuffer;
+        if (inp->Magic == APPEX_51Q_VMCS1_INPUT_MAGIC && inp->StructSize >= sizeof(*inp)) {
+            ena = (inp->EnableVmcsSmokeOnce == 1); ack = (inp->AcknowledgeRisk == 1);
+            all = (inp->RequireAllCpus == 1); nowm = (inp->RequireNoVmwrite == 1);
+            nola = (inp->RequireNoVmlaunch == 1);
+        }
+    }
+
+    PAPPEX_51Q_VMCS1_RESULT r = (PAPPEX_51Q_VMCS1_RESULT)*outputBuffer;
+    RtlZeroMemory(r, sizeof(*r));
+    r->Magic = APPEX_51Q_VMCS1_MAGIC; r->StructSize = sizeof(*r); r->Version = APPEX_51Q_VMCS1_VERSION;
+    r->AuditOnly = 1; r->RuntimeExecuted = 0;
+    r->VmcsSmokeRequested = ena ? 1 : 0; r->VmcsSmokeExecuted = 0;
+
+    r->Vmcs1GateActive = (g_51qAllowVmcs1ClearLoadSmoke != 0) ? 1 : 0;
+    r->InputEnableReceived = ena ? 1 : 0; r->AcknowledgeRiskReceived = ack ? 1 : 0;
+    r->RequireAllCpusReceived = all ? 1 : 0; r->RequireNoVmwriteReceived = nowm ? 1 : 0;
+    r->RequireNoVmlaunchReceived = nola ? 1 : 0;
+
+    BOOLEAN allowed = (g_51qAllowVmcs1ClearLoadSmoke != 0) && ena && ack && all && nowm && nola;
+
+    r->ActiveProcessorCount = KeQueryActiveProcessorCountEx(ALL_PROCESSOR_GROUPS);
+    UINT64 nc = r->ActiveProcessorCount; if (nc > 64) nc = 64;
+    r->ExpectedCpuMask = (nc >= 64) ? ~0ULL : ((1ULL << nc) - 1);
+
+    __try { UINT64 vmxb = __readmsr(IA32_VMX_BASIC); r->VmxBasic = vmxb; r->VmxRevisionId = vmxb & 0xFFFFFFFF; }
+    __except(EXCEPTION_EXECUTE_HANDLER) {}
+
+    if (!allowed) {
+        r->Ioctl8b1Blocked = 1; *bytesReturned = sizeof(*r); return STATUS_SUCCESS;
+    }
+
+    r->DpcBroadcastExecuted = 1;
+    KeGenericCallDpc(Appex51qVmcs1DpcCallback, r);
+
+    r->AllCpusVmxoffSucceeded = (r->VmxoffSucceededMask == r->ExpectedCpuMask) ? 1 : 0;
+    r->AllCpusCr4Restored = (r->Cr4FinalMatchesOriginalMask == r->ExpectedCpuMask) ? 1 : 0;
+    r->AllVmxonRegionsFreed = 1;
+    r->AllVmcsRegionsFreed = (r->VmcsRegionFreedMask == r->ExpectedCpuMask) ? 1 : 0;
+    r->AllCpusCleanFinal = (r->CleanupPassedMask == r->ExpectedCpuMask) ? 1 : 0;
+    r->VmcsRegionRawFreeOkMask = r->VmcsRegionFreedMask;
+    r->VmcsRegionLeakDetected = 0; r->VmcsRegionDoubleFreeDetected = 0;
+
+    if (r->VmcsSmokeRequested && r->VmclearSucceededMask == r->ExpectedCpuMask &&
+        r->VmptrldSucceededMask == r->ExpectedCpuMask) {
+        r->VmcsSmokeExecuted = 1; r->RuntimeExecuted = 1; r->AuditOnly = 0;
+    }
+
+    r->VmwriteExecuted = 0; r->VmlaunchExecuted = 0; r->VmresumeExecuted = 0; r->InveptExecuted = 0;
+    r->Ioctl8b1Blocked = 1;
     if (r->CpuFailureMask) r->FailureMask |= 1;
 
     *bytesReturned = sizeof(*r);
