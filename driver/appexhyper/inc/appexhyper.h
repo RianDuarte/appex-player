@@ -309,6 +309,9 @@ extern "C" {
 // Fase 5.1OSS-REFCORE2-FIX4: Per-CPU VMXON execution scaffold (audit-only, no VMXON)
 #define IOCTL_APPEX_51OSS_REFCORE2_FIX4_PERCPU_SCAFFOLD CTL_CODE(FILE_DEVICE_UNKNOWN, 0x8C6, METHOD_BUFFERED, FILE_ANY_ACCESS)
 
+// Fase 5.1OSS-REFCORE2-FIX5: Per-CPU VMXON region + CR4.VMXE dry-run (audit-only, no VMXON)
+#define IOCTL_APPEX_51OSS_REFCORE2_FIX5_VMXON_REGION_DRYRUN CTL_CODE(FILE_DEVICE_UNKNOWN, 0x8C7, METHOD_BUFFERED, FILE_ANY_ACCESS)
+
 // Driver version
 #define APPEX_DRIVER_VERSION_MAJOR 0
 #define APPEX_DRIVER_VERSION_MINOR 1
@@ -7764,6 +7767,118 @@ typedef struct _APPEX_51OSS_REFCORE2_FIX4_PERCPU_SCAFFOLD_RESULT {
 } APPEX_51OSS_REFCORE2_FIX4_PERCPU_SCAFFOLD_RESULT;
 
 typedef APPEX_51OSS_REFCORE2_FIX4_PERCPU_SCAFFOLD_RESULT *PAPPEX_51OSS_REFCORE2_FIX4_PERCPU_SCAFFOLD_RESULT;
+
+// ===========================================================================
+// Fase 5.1OSS-REFCORE2-FIX5: Per-CPU VMXON Region + CR4.VMXE Dry-Run
+// ===========================================================================
+#define APPEX_51OSS_REFCORE2_FIX5_MAGIC            0x35525346ULL
+#define APPEX_51OSS_REFCORE2_FIX5_VERSION          1
+
+// Per-CPU VMXON region struct (used internally)
+typedef struct _APPEX_51OSS_FIX5_CPU_VMXON_REGION {
+    UINT32 CpuIndex;
+    UINT64 RawVa;
+    UINT64 AlignedVa;
+    UINT64 PhysicalAddress;
+    UINT64 AllocationSize;
+    UINT64 RevisionId;
+    UINT64 Prepared;
+    UINT64 Validated;
+    UINT64 Freed;
+    UINT64 FreedByRawVa;
+    UINT64 FreedByAlignedVa;
+    UINT64 DoubleFreeDetected;
+} APPEX_51OSS_FIX5_CPU_VMXON_REGION;
+
+typedef APPEX_51OSS_FIX5_CPU_VMXON_REGION *PAPPEX_51OSS_FIX5_CPU_VMXON_REGION;
+
+typedef struct _APPEX_51OSS_REFCORE2_FIX5_VMXON_REGION_DRYRUN_RESULT {
+    UINT32 Magic;
+    UINT32 StructSize;
+    UINT32 Version;
+    UINT32 AuditOnly;
+    UINT64 RuntimeExecuted;
+    UINT64 VmxonExecuted;
+    UINT64 VmxoffExecuted;
+    UINT64 FailureMask;
+    UINT64 WarningMask;
+
+    // Gates
+    UINT64 HardBlockActive;
+    UINT64 AllowPreflightActive;
+    UINT64 AllowVmxonRealActive;
+    UINT64 RealExecutionBlockedByHardGate;
+    UINT64 RealExecutionBlockedByGlobalGate;
+    UINT64 RealExecutionBlockedByInputGate;
+
+    // CPU / DPC
+    UINT64 ActiveProcessorCount;
+    UINT64 DpcBroadcastExecuted;
+    UINT64 DpcCallbackEnteredCount;
+    UINT64 DpcCallbackCompletedCount;
+    UINT64 CpuEnteredMask;
+    UINT64 CpuCompletedMask;
+    UINT64 CpuPreflightOkMask;
+    UINT64 CpuRegionPreparedMask;
+    UINT64 CpuRegionValidatedMask;
+    UINT64 CpuRegionFreedMask;
+    UINT64 CpuWouldSetCr4VmxeMask;
+    UINT64 CpuCleanupPlannedMask;
+
+    // VMX basic
+    UINT64 VmxBasic;
+    UINT64 VmxRevisionId;
+    UINT64 VmxRegionSize;
+    UINT64 VmxRegionMemoryType;
+    UINT64 VmxRegionRevisionWrittenOk;
+
+    // VMXON region
+    UINT64 PerCpuVmxonRegionRequired;
+    UINT64 PerCpuVmxonRegionAllocated;
+    UINT64 PerCpuVmxonRegionPrepared;
+    UINT64 PerCpuVmxonRegionValidated;
+    UINT64 PerCpuVmxonRegionFreed;
+    UINT64 VmxonRegionRawVaNonZero;
+    UINT64 VmxonRegionAlignedVaNonZero;
+    UINT64 VmxonRegionPaNonZero;
+    UINT64 VmxonRegionAligned4K;
+    UINT64 VmxonRegionPaAligned4K;
+    UINT64 VmxonRegionRawVaUsedForFree;
+    UINT64 VmxonRegionAlignedVaNotFreed;
+    UINT64 VmxonRegionDoubleFreeDetected;
+    UINT64 VmxonRegionLeakDetected;
+
+    // CR4 plan
+    UINT64 Cr4Raw;
+    UINT64 Cr4Adjusted;
+    UINT64 Cr4FixedOk;
+    UINT64 Cr4VmxeInitiallySet;
+    UINT64 Cr4VmxeWouldBeSet;
+    UINT64 Cr4Written;
+    UINT64 Cr4RestorePlanOk;
+    UINT64 PerCpuCr4TrackingOk;
+
+    // Forbidden
+    UINT64 VmxonAttempted;
+    UINT64 VmxonSucceeded;
+    UINT64 VmxoffAttempted;
+    UINT64 VmxoffSucceeded;
+    UINT64 VmwriteExecuted;
+    UINT64 VmptrldExecuted;
+    UINT64 VmclearExecuted;
+    UINT64 VmlaunchExecuted;
+    UINT64 VmresumeExecuted;
+    UINT64 InveptExecuted;
+
+    // Safety
+    UINT64 Ioctl8b1Blocked;
+    UINT64 LinuxRuntimeBlocked;
+    UINT64 SparsePreflightBlocked;
+    UINT64 VmcsDryRunBlocked;
+    UINT64 AdvancedCustomCoreBlocked;
+} APPEX_51OSS_REFCORE2_FIX5_VMXON_REGION_DRYRUN_RESULT;
+
+typedef APPEX_51OSS_REFCORE2_FIX5_VMXON_REGION_DRYRUN_RESULT *PAPPEX_51OSS_REFCORE2_FIX5_VMXON_REGION_DRYRUN_RESULT;
 
 #ifdef __cplusplus
 }

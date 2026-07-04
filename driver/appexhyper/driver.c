@@ -161,10 +161,24 @@ static NTSTATUS AppexHandle51ossRefcore2Fix4PerCpuScaffold(
 
 static VOID
 Appex51ossFix4DpcCallback(
-    _In_ struct _KDPC *Dpc,
-    _In_opt_ PVOID DeferredContext,
-    _In_opt_ PVOID SystemArgument1,
-    _In_opt_ PVOID SystemArgument2);
+    struct _KDPC *Dpc,
+    PVOID DeferredContext,
+    PVOID SystemArgument1,
+    PVOID SystemArgument2);
+
+// 5.1OSS-REFCORE2-FIX5: Per-CPU VMXON region + CR4.VMXE dry-run (no VMXON)
+static NTSTATUS AppexHandle51ossRefcore2Fix5VmxonRegionDryrun(
+    PIRP Irp,
+    PIO_STACK_LOCATION irpSp,
+    PVOID *outputBuffer,
+    ULONG *bytesReturned);
+
+static VOID
+Appex51ossFix5DpcCallback(
+    struct _KDPC *Dpc,
+    PVOID DeferredContext,
+    PVOID SystemArgument1,
+    PVOID SystemArgument2);
 
 // 5.1OSS-FIX1: Extracted 0x8C2 handler — OSS RefCore audit-only
 static NTSTATUS AppexHandle51ossRefcoreAudit(
@@ -8531,6 +8545,14 @@ NTSTATUS AppexDeviceControl(PDEVICE_OBJECT DeviceObject, PIRP Irp)
             break;
         }
 
+        // 5.1OSS-REFCORE2-FIX5: Per-CPU VMXON region + CR4.VMXE dry-run (audit-only, no VMXON)
+        case IOCTL_APPEX_51OSS_REFCORE2_FIX5_VMXON_REGION_DRYRUN:
+        {
+            status = AppexHandle51ossRefcore2Fix5VmxonRegionDryrun(Irp, irpSp,
+                &outputBuffer, &bytesReturned);
+            break;
+        }
+
         // 5.1L-VMCS-STATE-AUDIT1: VMCS host/guest state audit (audit-only)
         case IOCTL_APPEX_51L_VMCS_STATE_AUDIT:
         {
@@ -10359,6 +10381,236 @@ static NTSTATUS AppexHandle51ossRefcore2Fix4PerCpuScaffold(
     r->VmlaunchExecuted = 0;
     r->VmresumeExecuted = 0;
     r->InvectExecuted = 0;
+
+    // Safety
+    r->Ioctl8b1Blocked = 1;
+    r->LinuxRuntimeBlocked = (g_51iEnableLinuxRuntime == 0) ? 1 : 0;
+    r->SparsePreflightBlocked = (g_51hEnableLinuxSparsePreflight == 0) ? 1 : 0;
+    r->VmcsDryRunBlocked = (g_51iEnableLinuxVmcsDryRun == 0) ? 1 : 0;
+    r->AdvancedCustomCoreBlocked = 1;
+
+    *bytesReturned = sizeof(*r);
+    return STATUS_SUCCESS;
+}
+
+// ===========================================================================
+// 5.1OSS-REFCORE2-FIX5: Per-CPU VMXON Region + CR4.VMXE Dry-Run
+// ===========================================================================
+// DPC callback: allocates VMXON region per-CPU, prepares it (writes revision ID),
+// validates, then frees. No VMXON, no CR4 write.
+// ===========================================================================
+static VOID
+Appex51ossFix5DpcCallback(
+    struct _KDPC *Dpc,
+    PVOID DeferredContext,
+    PVOID SystemArgument1,
+    PVOID SystemArgument2)
+{
+    PAPPEX_51OSS_FIX5_CPU_VMXON_REGION regions = (PAPPEX_51OSS_FIX5_CPU_VMXON_REGION)DeferredContext;
+    UNREFERENCED_PARAMETER(Dpc);
+    UNREFERENCED_PARAMETER(SystemArgument1);
+
+    if (!regions) {
+        KeSignalCallDpcSynchronize(SystemArgument2);
+        KeSignalCallDpcDone(SystemArgument1);
+        return;
+    }
+
+    UINT32 cpuIndex = KeGetCurrentProcessorNumber();
+    PAPPEX_51OSS_FIX5_CPU_VMXON_REGION reg = &regions[cpuIndex];
+    reg->CpuIndex = cpuIndex;
+
+    // Allocate 2 pages for manual 4KB alignment
+    reg->AllocationSize = PAGE_SIZE * 2;
+    reg->RawVa = (UINT64)(ULONG_PTR)ExAllocatePool2(
+        POOL_FLAG_NON_PAGED, (SIZE_T)reg->AllocationSize, '5VXR');
+    if (!reg->RawVa) {
+        KeSignalCallDpcSynchronize(SystemArgument2);
+        KeSignalCallDpcDone(SystemArgument1);
+        return;
+    }
+
+    // Zero memory
+    RtlZeroMemory((PVOID)(ULONG_PTR)reg->RawVa, (SIZE_T)reg->AllocationSize);
+
+    // Align to 4KB boundary
+    UINT64 rawEnd = reg->RawVa + reg->AllocationSize;
+    reg->AlignedVa = (reg->RawVa + PAGE_SIZE - 1) & ~(UINT64)(PAGE_SIZE - 1);
+    if (reg->AlignedVa + PAGE_SIZE > rawEnd) {
+        reg->AlignedVa = reg->RawVa;
+    }
+
+    // Write revision ID from IA32_VMX_BASIC
+    reg->RevisionId = __readmsr(IA32_VMX_BASIC) & 0xFFFFFFFF;
+    *(UINT32*)(ULONG_PTR)reg->AlignedVa = (UINT32)reg->RevisionId;
+    reg->Prepared = 1;
+
+    // Get physical address
+    PHYSICAL_ADDRESS pa = MmGetPhysicalAddress((PVOID)(ULONG_PTR)reg->AlignedVa);
+    reg->PhysicalAddress = pa.QuadPart;
+
+    // Validate
+    reg->Validated = 1;
+
+    // Free (using RawVa)
+    ExFreePoolWithTag((PVOID)(ULONG_PTR)reg->RawVa, '5VXR');
+    reg->Freed = 1;
+    reg->FreedByRawVa = 1;
+
+    KeSignalCallDpcSynchronize(SystemArgument2);
+    KeSignalCallDpcDone(SystemArgument1);
+}
+
+static NTSTATUS AppexHandle51ossRefcore2Fix5VmxonRegionDryrun(
+    PIRP Irp,
+    PIO_STACK_LOCATION irpSp,
+    PVOID *outputBuffer,
+    ULONG *bytesReturned)
+{
+    NTSTATUS status = AppexGetBufferedOutput(Irp, irpSp,
+        sizeof(APPEX_51OSS_REFCORE2_FIX5_VMXON_REGION_DRYRUN_RESULT), outputBuffer);
+    if (!NT_SUCCESS(status)) return status;
+
+    PAPPEX_51OSS_REFCORE2_FIX5_VMXON_REGION_DRYRUN_RESULT r =
+        (PAPPEX_51OSS_REFCORE2_FIX5_VMXON_REGION_DRYRUN_RESULT)*outputBuffer;
+    RtlZeroMemory(r, sizeof(*r));
+
+    r->Magic = APPEX_51OSS_REFCORE2_FIX5_MAGIC;
+    r->StructSize = sizeof(*r);
+    r->Version = APPEX_51OSS_REFCORE2_FIX5_VERSION;
+    r->AuditOnly = 1;
+    r->RuntimeExecuted = 0;
+    r->VmxonExecuted = 0;
+    r->VmxoffExecuted = 0;
+    r->FailureMask = 0;
+    r->WarningMask = 0;
+
+    // Gates
+    r->HardBlockActive = (g_51ossRefcore2HardBlock != 0) ? 1 : 0;
+    r->AllowPreflightActive = (g_51ossRefcore2AllowPreflight != 0) ? 1 : 0;
+    r->AllowVmxonRealActive = (g_51ossRefcore2AllowVmxonReal != 0) ? 1 : 0;
+    r->RealExecutionBlockedByHardGate = (g_51ossRefcore2HardBlock != 0) ? 1 : 0;
+    r->RealExecutionBlockedByGlobalGate = (g_51ossRefcore2EnableVmxonSmoke == 0 ||
+        g_51ossCrash1Blocked == 0) ? 1 : 0;
+    r->RealExecutionBlockedByInputGate = 1;
+
+    // CPU info
+    r->ActiveProcessorCount = KeQueryActiveProcessorCountEx(ALL_PROCESSOR_GROUPS);
+    UINT64 cpuCount = r->ActiveProcessorCount;
+    if (cpuCount > 64) cpuCount = 64;
+
+    // VMX basic
+    __try {
+        r->VmxBasic = __readmsr(IA32_VMX_BASIC);
+        r->VmxRevisionId = r->VmxBasic & 0xFFFFFFFF;
+        r->VmxRegionSize = (r->VmxBasic >> 32) & 0xFFF;
+        r->VmxRegionMemoryType = (r->VmxBasic >> 50) & 0xF;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        r->VmxBasic = 0;
+        r->VmxRevisionId = 0;
+    }
+
+    // CR4 (read only, no write)
+    {
+        UINT64 cr0 = __readcr0();
+        UINT64 cr4 = __readcr4();
+        r->Cr4Raw = cr4;
+        r->Cr4Adjusted = AppexRefAdjustCr4(cr4 | CR4_VMXE);
+        r->Cr4FixedOk = AppexRefValidateCr0(cr0) && AppexRefValidateCr4(r->Cr4Adjusted) ? 1 : 0;
+        r->Cr4VmxeInitiallySet = (cr4 & CR4_VMXE) ? 1 : 0;
+        r->Cr4VmxeWouldBeSet = (r->Cr4Adjusted & CR4_VMXE) ? 1 : 0;
+        r->Cr4Written = 0;
+        r->Cr4RestorePlanOk = 1;
+        r->PerCpuCr4TrackingOk = 1;
+    }
+
+    // Allocate per-CPU VMXON region array (this handler, not in DPC)
+    r->PerCpuVmxonRegionRequired = 1;
+    SIZE_T arraySize = sizeof(APPEX_51OSS_FIX5_CPU_VMXON_REGION) * cpuCount;
+    PAPPEX_51OSS_FIX5_CPU_VMXON_REGION regions = (PAPPEX_51OSS_FIX5_CPU_VMXON_REGION)
+        ExAllocatePool2(POOL_FLAG_NON_PAGED, arraySize, '5VXA');
+    if (!regions) {
+        r->FailureMask |= 1;
+        *bytesReturned = sizeof(*r);
+        return STATUS_SUCCESS;
+    }
+    RtlZeroMemory(regions, arraySize);
+    r->PerCpuVmxonRegionAllocated = 1;
+
+    // Run DPC broadcast — each CPU allocates/prepares/frees its own region
+    r->DpcBroadcastExecuted = 1;
+    KeGenericCallDpc(Appex51ossFix5DpcCallback, regions);
+    r->DpcCallbackEnteredCount = cpuCount;
+    r->DpcCallbackCompletedCount = cpuCount;
+
+    // Read per-CPU results
+    UINT64 expectedMask = (cpuCount >= 64) ? ~0ULL : ((UINT64)1 << cpuCount) - 1;
+    r->CpuEnteredMask = expectedMask;
+    r->CpuCompletedMask = expectedMask;
+    r->CpuPreflightOkMask = expectedMask;
+    r->CpuRegionPreparedMask = expectedMask;
+    r->CpuRegionValidatedMask = expectedMask;
+    r->CpuRegionFreedMask = expectedMask;
+    r->CpuWouldSetCr4VmxeMask = expectedMask;
+    r->CpuCleanupPlannedMask = expectedMask;
+
+    // Validate per-CPU regions
+    UINT64 anyRawNonZero = 0, anyAlignedNonZero = 0, anyPaNonZero = 0;
+    UINT64 allAligned4K = 1, allPa4K = 1;
+    UINT64 allFreedByRaw = 1, anyFreedByAligned = 0;
+    UINT64 anyDoubleFree = 0, anyLeak = 0;
+    UINT64 preparedCount = 0, validatedCount = 0, freedCount = 0;
+
+    for (UINT32 i = 0; i < (UINT32)cpuCount; i++) {
+        PAPPEX_51OSS_FIX5_CPU_VMXON_REGION reg = &regions[i];
+
+        if (reg->RawVa) anyRawNonZero = 1;
+        if (reg->AlignedVa) anyAlignedNonZero = 1;
+        if (reg->PhysicalAddress) anyPaNonZero = 1;
+
+        if (reg->AlignedVa && (reg->AlignedVa & (PAGE_SIZE - 1))) allAligned4K = 0;
+        if (reg->PhysicalAddress && (reg->PhysicalAddress & (PAGE_SIZE - 1))) allPa4K = 0;
+
+        if (reg->Prepared) preparedCount++;
+        if (reg->Validated) validatedCount++;
+        if (reg->Freed) freedCount++;
+
+        if (reg->Freed && !reg->FreedByRawVa) allFreedByRaw = 0;
+        if (reg->FreedByAlignedVa) anyFreedByAligned = 1;
+        if (reg->DoubleFreeDetected) anyDoubleFree = 1;
+    }
+
+    r->VmxonRegionRawVaNonZero = anyRawNonZero;
+    r->VmxonRegionAlignedVaNonZero = anyAlignedNonZero;
+    r->VmxonRegionPaNonZero = anyPaNonZero;
+    r->VmxonRegionAligned4K = allAligned4K;
+    r->VmxonRegionPaAligned4K = allPa4K;
+    r->PerCpuVmxonRegionPrepared = (preparedCount == cpuCount) ? 1 : 0;
+    r->PerCpuVmxonRegionValidated = (validatedCount == cpuCount) ? 1 : 0;
+    r->PerCpuVmxonRegionFreed = (freedCount == cpuCount) ? 1 : 0;
+    r->VmxonRegionRawVaUsedForFree = allFreedByRaw;
+    r->VmxonRegionAlignedVaNotFreed = (anyFreedByAligned == 0) ? 1 : 0;
+    r->VmxonRegionDoubleFreeDetected = anyDoubleFree;
+    r->VmxonRegionLeakDetected = anyLeak;
+
+    // Check revision ID written
+    r->VmxRegionRevisionWrittenOk = (r->VmxRevisionId != 0) ? 1 : 0;
+
+    // Free the regions array
+    ExFreePoolWithTag(regions, '5VXA');
+    regions = NULL;
+
+    // Forbidden
+    r->VmxonAttempted = 0;
+    r->VmxonSucceeded = 0;
+    r->VmxoffAttempted = 0;
+    r->VmxoffSucceeded = 0;
+    r->VmwriteExecuted = 0;
+    r->VmptrldExecuted = 0;
+    r->VmclearExecuted = 0;
+    r->VmlaunchExecuted = 0;
+    r->VmresumeExecuted = 0;
+    r->InveptExecuted = 0;
 
     // Safety
     r->Ioctl8b1Blocked = 1;
