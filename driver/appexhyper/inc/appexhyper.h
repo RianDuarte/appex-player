@@ -321,6 +321,9 @@ extern "C" {
 // Fase 5.1OSS-REFCORE2-FIX8: First real VMXON/VMXOFF CPU0 smoke
 #define IOCTL_APPEX_51OSS_REFCORE2_FIX8_FIRST_VMXON_CPU0 CTL_CODE(FILE_DEVICE_UNKNOWN, 0x8CA, METHOD_BUFFERED, FILE_ANY_ACCESS)
 
+// Fase 5.1OSS-REFCORE2-FIX9: First real per-CPU VMXON/VMXOFF broadcast smoke
+#define IOCTL_APPEX_51OSS_REFCORE2_FIX9_BROADCAST_VMXON CTL_CODE(FILE_DEVICE_UNKNOWN, 0x8CB, METHOD_BUFFERED, FILE_ANY_ACCESS)
+
 // Driver version
 #define APPEX_DRIVER_VERSION_MAJOR 0
 #define APPEX_DRIVER_VERSION_MINOR 1
@@ -8240,6 +8243,134 @@ typedef struct _APPEX_51OSS_REFCORE2_FIX8_FIRST_VMXON_CPU0_RESULT {
 } APPEX_51OSS_REFCORE2_FIX8_FIRST_VMXON_CPU0_RESULT;
 
 typedef APPEX_51OSS_REFCORE2_FIX8_FIRST_VMXON_CPU0_RESULT *PAPPEX_51OSS_REFCORE2_FIX8_FIRST_VMXON_CPU0_RESULT;
+
+// ===========================================================================
+// Fase 5.1OSS-REFCORE2-FIX9: First real per-CPU VMXON/VMXOFF broadcast smoke
+// ===========================================================================
+#define APPEX_51OSS_REFCORE2_FIX9_MAGIC            0x39525346ULL
+#define APPEX_51OSS_REFCORE2_FIX9_VERSION          1
+#define APPEX_51OSS_FIX9_INPUT_MAGIC               0x3958494EULL
+
+typedef struct _APPEX_51OSS_FIX9_BROADCAST_VMXON_INPUT {
+    UINT64 Magic;
+    UINT64 StructSize;
+    UINT64 EnableBroadcastVmxonOnce;
+    UINT64 AcknowledgeRisk;
+    UINT64 RequireAllCpus;
+    UINT64 RequireImmediateVmxoff;
+} APPEX_51OSS_FIX9_BROADCAST_VMXON_INPUT;
+
+typedef APPEX_51OSS_FIX9_BROADCAST_VMXON_INPUT *PAPPEX_51OSS_FIX9_BROADCAST_VMXON_INPUT;
+
+typedef struct _APPEX_51OSS_REFCORE2_FIX9_BROADCAST_VMXON_RESULT {
+    UINT32 Magic;
+    UINT32 StructSize;
+    UINT32 Version;
+    UINT32 AuditOnly;
+    UINT64 RuntimeExecuted;
+    UINT64 BroadcastVmxonRequested;
+    UINT64 BroadcastVmxonExecuted;
+    UINT64 FailureMask;
+    UINT64 WarningMask;
+
+    // Gates
+    UINT64 HardBlockActive;
+    UINT64 AllowPreflightActive;
+    UINT64 AllowVmxonRealActive;
+    UINT64 BroadcastGateActive;
+    UINT64 InputEnableReceived;
+    UINT64 AcknowledgeRiskReceived;
+    UINT64 RequireAllCpusReceived;
+    UINT64 RequireImmediateVmxoffReceived;
+
+    // CPU / DPC
+    UINT64 ActiveProcessorCount;
+    UINT64 ExpectedCpuMask;
+    UINT64 DpcBroadcastExecuted;
+    UINT64 DpcCallbackEnteredCount;
+    UINT64 DpcCallbackCompletedCount;
+    UINT64 CpuEnteredMask;
+    UINT64 CpuCompletedMask;
+    UINT64 CpuSkippedMask;
+    UINT64 CpuFailureMask;
+    UINT64 SameCpuVmxonVmxoffMask;
+
+    // Preflight
+    UINT64 FeatureControlLocked;
+    UINT64 FeatureControlVmxOutsideSmxEnabled;
+    UINT64 FeatureControlAllowsVmxOutsideSmx;
+    UINT64 Cr0FixedOkMask;
+    UINT64 Cr4FixedOkMask;
+    UINT64 PreflightPassedMask;
+
+    // VMXON region
+    UINT64 VmxBasic;
+    UINT64 VmxRevisionId;
+    UINT64 VmxonRegionAllocatedMask;
+    UINT64 VmxonRegionPreparedMask;
+    UINT64 VmxonRegionValidatedMask;
+    UINT64 VmxonRegionFreedMask;
+    UINT64 VmxonRegionRawFreeOkMask;
+    UINT64 VmxonRegionLeakDetected;
+    UINT64 VmxonRegionDoubleFreeDetected;
+
+    // CR4
+    UINT64 Cr4VmxeSetAttemptedMask;
+    UINT64 Cr4VmxeSetSucceededMask;
+    UINT64 Cr4RestoreAttemptedMask;
+    UINT64 Cr4RestoreSucceededMask;
+    UINT64 Cr4FinalMatchesOriginalMask;
+    UINT64 Cr4MismatchMask;
+    UINT64 Cr4ExceptionMask;
+
+    // VMXON/VMXOFF
+    UINT64 VmxonAttemptedMask;
+    UINT64 VmxonSucceededMask;
+    UINT64 VmxonFailedMask;
+    UINT64 VmxonInstructionErrorMask;
+    UINT64 VmxonActiveAfterVmxonMask;
+    UINT64 VmxoffAttemptedMask;
+    UINT64 VmxoffSucceededMask;
+    UINT64 VmxoffFailedMask;
+    UINT64 VmxoffInstructionErrorMask;
+    UINT64 VmxonActiveAfterVmxoffMask;
+    UINT64 VmxonActiveFinalMask;
+
+    // Forbidden
+    UINT64 VmwriteExecuted;
+    UINT64 VmptrldExecuted;
+    UINT64 VmclearExecuted;
+    UINT64 VmlaunchExecuted;
+    UINT64 VmresumeExecuted;
+    UINT64 InveptExecuted;
+
+    // Cleanup
+    UINT64 CleanupStartedMask;
+    UINT64 CleanupCompletedMask;
+    UINT64 CleanupAfterFailureMask;
+    UINT64 CleanupPassedMask;
+    UINT64 AllCpusCleanFinal;
+    UINT64 AllCpusVmxoffSucceeded;
+    UINT64 AllCpusCr4Restored;
+    UINT64 AllRegionsFreed;
+
+    // Diagnostics
+    UINT32 LastStep;
+    UINT32 LastFailureStep;
+    UINT32 FirstFailingCpu;
+    UINT32 ExceptionCaughtMask;
+    UINT32 ExceptionCode;
+    UINT32 Padding;
+
+    // Safety
+    UINT64 Ioctl8b1Blocked;
+    UINT64 LinuxRuntimeBlocked;
+    UINT64 SparsePreflightBlocked;
+    UINT64 VmcsDryRunBlocked;
+    UINT64 AdvancedCustomCoreBlocked;
+} APPEX_51OSS_REFCORE2_FIX9_BROADCAST_VMXON_RESULT;
+
+typedef APPEX_51OSS_REFCORE2_FIX9_BROADCAST_VMXON_RESULT *PAPPEX_51OSS_REFCORE2_FIX9_BROADCAST_VMXON_RESULT;
 
 #ifdef __cplusplus
 }
