@@ -125,6 +125,22 @@ AppexRefValidateVmxonRegion(
 );
 
 //
+// 5.1OSS-REFCORE2-FIX7: VMXON/VMXOFF wrappers
+//
+UINT8
+NTAPI
+AppexRefVmxon(
+    _In_ UINT64 VmxonRegionPa,
+    _Out_opt_ UINT64* InstructionError
+);
+
+UINT8
+NTAPI
+AppexRefVmxoff(
+    _Out_opt_ UINT64* InstructionError
+);
+
+//
 // 5.1OSS-REFCORE2-FIX2: Per-CPU VMX Lifecycle Plan
 //
 typedef struct _APPEX_REF_VMX_CPU_LIFECYCLE {

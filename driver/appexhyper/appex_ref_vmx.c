@@ -215,3 +215,56 @@ AppexRefValidateVmxonRegion(
 
     return TRUE;
 }
+
+// ===========================================================================
+// 5.1OSS-REFCORE2-FIX7: VMXON/VMXOFF wrappers (not called until explicitly allowed)
+// ===========================================================================
+__declspec(noinline)
+UINT8
+NTAPI
+AppexRefVmxon(
+    _In_ UINT64 VmxonRegionPa,
+    _Out_opt_ UINT64* InstructionError
+)
+{
+    UINT8 status;
+
+    __try {
+        status = __vmx_on(&VmxonRegionPa);
+        if (InstructionError) {
+            *InstructionError = (status != 0) ? (UINT64)status : 0;
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        status = 0xFF;
+        if (InstructionError) {
+            *InstructionError = (UINT64)GetExceptionCode();
+        }
+    }
+
+    return status;
+}
+
+__declspec(noinline)
+UINT8
+NTAPI
+AppexRefVmxoff(
+    _Out_opt_ UINT64* InstructionError
+)
+{
+    UINT8 status;
+
+    __try {
+        __vmx_off();
+        status = 0;
+        if (InstructionError) {
+            *InstructionError = 0;
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        status = 0xFF;
+        if (InstructionError) {
+            *InstructionError = (UINT64)GetExceptionCode();
+        }
+    }
+
+    return status;
+}

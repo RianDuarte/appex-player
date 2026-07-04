@@ -315,6 +315,9 @@ extern "C" {
 // Fase 5.1OSS-REFCORE2-FIX6: Per-CPU CR4.VMXE set/restore smoke (CR4 write only, no VMXON)
 #define IOCTL_APPEX_51OSS_REFCORE2_FIX6_CR4_VMXE_SMOKE CTL_CODE(FILE_DEVICE_UNKNOWN, 0x8C8, METHOD_BUFFERED, FILE_ANY_ACCESS)
 
+// Fase 5.1OSS-REFCORE2-FIX7: VMXON real execution staging, still blocked
+#define IOCTL_APPEX_51OSS_REFCORE2_FIX7_VMXON_STAGING CTL_CODE(FILE_DEVICE_UNKNOWN, 0x8C9, METHOD_BUFFERED, FILE_ANY_ACCESS)
+
 // Driver version
 #define APPEX_DRIVER_VERSION_MAJOR 0
 #define APPEX_DRIVER_VERSION_MINOR 1
@@ -7988,6 +7991,118 @@ typedef struct _APPEX_51OSS_REFCORE2_FIX6_CR4_VMXE_SMOKE_RESULT {
 } APPEX_51OSS_REFCORE2_FIX6_CR4_VMXE_SMOKE_RESULT;
 
 typedef APPEX_51OSS_REFCORE2_FIX6_CR4_VMXE_SMOKE_RESULT *PAPPEX_51OSS_REFCORE2_FIX6_CR4_VMXE_SMOKE_RESULT;
+
+// ===========================================================================
+// Fase 5.1OSS-REFCORE2-FIX7: VMXON Real Execution Staging (still blocked)
+// ===========================================================================
+#define APPEX_51OSS_REFCORE2_FIX7_MAGIC            0x37525346ULL
+#define APPEX_51OSS_REFCORE2_FIX7_VERSION          1
+
+typedef enum _APPEX_51OSS_FIX7_STAGE_STEP {
+    Fix7Step_None = 0,
+    Fix7Step_Preflight,
+    Fix7Step_AllocateRegion,
+    Fix7Step_PrepareRegion,
+    Fix7Step_Cr4Plan,
+    Fix7Step_VmxonReady,
+    Fix7Step_VmxoffReady,
+    Fix7Step_Cleanup,
+    Fix7Step_Done
+} APPEX_51OSS_FIX7_STAGE_STEP;
+
+typedef struct _APPEX_51OSS_REFCORE2_FIX7_VMXON_STAGING_RESULT {
+    UINT32 Magic;
+    UINT32 StructSize;
+    UINT32 Version;
+    UINT32 AuditOnly;
+    UINT64 StagingOnly;
+    UINT64 RuntimeExecuted;
+    UINT64 Cr4WriteExecuted;
+    UINT64 VmxonExecuted;
+    UINT64 VmxoffExecuted;
+    UINT64 FailureMask;
+    UINT64 WarningMask;
+
+    // Gates
+    UINT64 HardBlockActive;
+    UINT64 AllowPreflightActive;
+    UINT64 AllowVmxonRealActive;
+    UINT64 RealVmxonBlockedByHardGate;
+    UINT64 RealVmxonBlockedByAllowGate;
+    UINT64 RealVmxonBlockedByInputGate;
+    UINT64 StagingAllowed;
+
+    // CPU / DPC
+    UINT64 ActiveProcessorCount;
+    UINT64 DpcBroadcastExecuted;
+    UINT64 DpcCallbackEnteredCount;
+    UINT64 DpcCallbackCompletedCount;
+    UINT64 CpuEnteredMask;
+    UINT64 CpuCompletedMask;
+    UINT64 CpuPreflightOkMask;
+    UINT64 CpuStageReadyMask;
+    UINT64 CpuCleanupPlannedMask;
+    UINT64 CpuFailureMask;
+
+    // VMXON region
+    UINT64 VmxBasic;
+    UINT64 VmxRevisionId;
+    UINT64 VmxonRegionAllocatedMask;
+    UINT64 VmxonRegionPreparedMask;
+    UINT64 VmxonRegionValidatedMask;
+    UINT64 VmxonRegionFreedMask;
+    UINT64 VmxonRegionRawFreeOk;
+    UINT64 VmxonRegionAlignedNotFreed;
+    UINT64 VmxonRegionLeakDetected;
+    UINT64 VmxonRegionDoubleFreeDetected;
+
+    // CR4 plan
+    UINT64 Cr4WouldWriteMask;
+    UINT64 Cr4WouldRestoreMask;
+    UINT64 Cr4WriteActuallyExecuted;
+    UINT64 Cr4FinalWouldMatchOriginal;
+    UINT64 Cr4TrackingOk;
+
+    // VMX instruction staging
+    UINT64 VmxonWrapperAvailable;
+    UINT64 VmxoffWrapperAvailable;
+    UINT64 VmxonPaReadyMask;
+    UINT64 VmxonWouldExecuteMask;
+    UINT64 VmxoffWouldExecuteMask;
+    UINT64 VmxonActiveTrackingAvailable;
+    UINT64 VmxonActiveInitialMask;
+    UINT64 VmxonActiveFinalMask;
+    UINT64 VmxoffRequiredIfVmxonSucceeds;
+    UINT64 CleanupAfterVmxonFailureReady;
+    UINT64 CleanupAfterVmxoffFailureReady;
+
+    // State machine
+    UINT32 LastStep;
+    UINT32 LastFailureStep;
+    UINT32 LastCpuIndex;
+    UINT32 FailureCount;
+
+    // Forbidden
+    UINT64 VmxonAttempted;
+    UINT64 VmxonSucceeded;
+    UINT64 VmxoffAttempted;
+    UINT64 VmxoffSucceeded;
+    UINT64 VmwriteExecuted;
+    UINT64 VmptrldExecuted;
+    UINT64 VmclearExecuted;
+    UINT64 VmlaunchExecuted;
+    UINT64 VmresumeExecuted;
+    UINT64 InveptExecuted;
+
+    // Safety
+    UINT64 Ioctl8b1Blocked;
+    UINT64 LinuxRuntimeBlocked;
+    UINT64 SparsePreflightBlocked;
+    UINT64 VmcsDryRunBlocked;
+    UINT64 AdvancedCustomCoreBlocked;
+} APPEX_51OSS_REFCORE2_FIX7_VMXON_STAGING_RESULT;
+
+typedef APPEX_51OSS_REFCORE2_FIX7_VMXON_STAGING_RESULT *PAPPEX_51OSS_REFCORE2_FIX7_VMXON_STAGING_RESULT;
 
 #ifdef __cplusplus
 }

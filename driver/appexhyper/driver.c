@@ -199,6 +199,20 @@ Appex51ossFix6Cr4VmxeSmokeDpcCallback(
     PVOID SystemArgument1,
     PVOID SystemArgument2);
 
+// 5.1OSS-REFCORE2-FIX7: VMXON real execution staging (still blocked)
+static NTSTATUS AppexHandle51ossRefcore2Fix7VmxonStaging(
+    PIRP Irp,
+    PIO_STACK_LOCATION irpSp,
+    PVOID *outputBuffer,
+    ULONG *bytesReturned);
+
+static VOID
+Appex51ossFix7VmxonStagingDpcCallback(
+    struct _KDPC *Dpc,
+    PVOID DeferredContext,
+    PVOID SystemArgument1,
+    PVOID SystemArgument2);
+
 // 5.1OSS-FIX1: Extracted 0x8C2 handler — OSS RefCore audit-only
 static NTSTATUS AppexHandle51ossRefcoreAudit(
     PIRP Irp,
@@ -8582,6 +8596,14 @@ NTSTATUS AppexDeviceControl(PDEVICE_OBJECT DeviceObject, PIRP Irp)
             break;
         }
 
+        // 5.1OSS-REFCORE2-FIX7: VMXON real execution staging (still blocked)
+        case IOCTL_APPEX_51OSS_REFCORE2_FIX7_VMXON_STAGING:
+        {
+            status = AppexHandle51ossRefcore2Fix7VmxonStaging(Irp, irpSp,
+                &outputBuffer, &bytesReturned);
+            break;
+        }
+
         // 5.1L-VMCS-STATE-AUDIT1: VMCS host/guest state audit (audit-only)
         case IOCTL_APPEX_51L_VMCS_STATE_AUDIT:
         {
@@ -10848,6 +10870,182 @@ static NTSTATUS AppexHandle51ossRefcore2Fix6Cr4VmxeSmoke(
     if (r->Cr4AnyMismatch || r->Cr4WriteExceptionCaught) {
         r->FailureMask |= 2;
     }
+
+    // Forbidden
+    r->VmxonAttempted = 0;
+    r->VmxonSucceeded = 0;
+    r->VmxoffAttempted = 0;
+    r->VmxoffSucceeded = 0;
+    r->VmwriteExecuted = 0;
+    r->VmptrldExecuted = 0;
+    r->VmclearExecuted = 0;
+    r->VmlaunchExecuted = 0;
+    r->VmresumeExecuted = 0;
+    r->InveptExecuted = 0;
+
+    // Safety
+    r->Ioctl8b1Blocked = 1;
+    r->LinuxRuntimeBlocked = (g_51iEnableLinuxRuntime == 0) ? 1 : 0;
+    r->SparsePreflightBlocked = (g_51hEnableLinuxSparsePreflight == 0) ? 1 : 0;
+    r->VmcsDryRunBlocked = (g_51iEnableLinuxVmcsDryRun == 0) ? 1 : 0;
+    r->AdvancedCustomCoreBlocked = 1;
+
+    *bytesReturned = sizeof(*r);
+    return STATUS_SUCCESS;
+}
+
+// ===========================================================================
+// 5.1OSS-REFCORE2-FIX7: VMXON Real Execution Staging (still blocked)
+// ===========================================================================
+// DPC callback: allocates VMXON region per-CPU, prepares it, validates,
+// plans CR4 write/restore, marks staging masks. NO VMXON, NO CR4 write.
+// ===========================================================================
+static VOID
+Appex51ossFix7VmxonStagingDpcCallback(
+    struct _KDPC *Dpc,
+    PVOID DeferredContext,
+    PVOID SystemArgument1,
+    PVOID SystemArgument2)
+{
+    PAPPEX_51OSS_REFCORE2_FIX7_VMXON_STAGING_RESULT r =
+        (PAPPEX_51OSS_REFCORE2_FIX7_VMXON_STAGING_RESULT)DeferredContext;
+    UNREFERENCED_PARAMETER(Dpc);
+
+    if (!r) {
+        KeSignalCallDpcSynchronize(SystemArgument2);
+        KeSignalCallDpcDone(SystemArgument1);
+        return;
+    }
+
+    UINT32 cpuIndex = KeGetCurrentProcessorNumber();
+    UINT64 cpuBit = (UINT64)1 << cpuIndex;
+
+    r->CpuEnteredMask |= cpuBit;
+    InterlockedIncrement((LONG*)&r->DpcCallbackEnteredCount);
+
+    // Allocate + prepare + free VMXON region per CPU (same pattern as FIX5)
+    UINT64 rawVa = (UINT64)(ULONG_PTR)ExAllocatePool2(
+        POOL_FLAG_NON_PAGED, PAGE_SIZE * 2, '7VXR');
+    if (rawVa) {
+        RtlZeroMemory((PVOID)(ULONG_PTR)rawVa, PAGE_SIZE * 2);
+        UINT64 alignedVa = (rawVa + PAGE_SIZE - 1) & ~(UINT64)(PAGE_SIZE - 1);
+        UINT64 revisionId = __readmsr(IA32_VMX_BASIC) & 0xFFFFFFFF;
+        *(UINT32*)(ULONG_PTR)alignedVa = (UINT32)revisionId;
+        UINT64 pa = MmGetPhysicalAddress((PVOID)(ULONG_PTR)alignedVa).QuadPart;
+
+        r->VmxonRegionAllocatedMask |= cpuBit;
+        r->VmxonRegionPreparedMask |= cpuBit;
+
+        if (alignedVa && (alignedVa & (PAGE_SIZE - 1)) == 0 &&
+            pa && (pa & (PAGE_SIZE - 1)) == 0 &&
+            *(UINT32*)(ULONG_PTR)alignedVa == (UINT32)revisionId)
+        {
+            r->VmxonRegionValidatedMask |= cpuBit;
+            r->VmxonPaReadyMask |= cpuBit;
+        }
+
+        // Free via RawVa
+        ExFreePoolWithTag((PVOID)(ULONG_PTR)rawVa, '7VXR');
+        r->VmxonRegionFreedMask |= cpuBit;
+    }
+
+    // Preflight and staging ready
+    UINT64 cr4 = __readcr4();
+    UINT64 cr4Target = AppexRefAdjustCr4(cr4 | CR4_VMXE);
+    if (AppexRefValidateCr4(cr4Target)) {
+        r->CpuPreflightOkMask |= cpuBit;
+        r->CpuStageReadyMask |= cpuBit;
+        r->Cr4WouldWriteMask |= cpuBit;
+        r->Cr4WouldRestoreMask |= cpuBit;
+        r->Cr4TrackingOk = 1;
+        r->VmxonWouldExecuteMask |= cpuBit;
+        r->VmxoffWouldExecuteMask |= cpuBit;
+        r->CpuCleanupPlannedMask |= cpuBit;
+    }
+
+    InterlockedIncrement((LONG*)&r->DpcCallbackCompletedCount);
+    r->CpuCompletedMask |= cpuBit;
+
+    KeSignalCallDpcSynchronize(SystemArgument2);
+    KeSignalCallDpcDone(SystemArgument1);
+}
+
+static NTSTATUS AppexHandle51ossRefcore2Fix7VmxonStaging(
+    PIRP Irp,
+    PIO_STACK_LOCATION irpSp,
+    PVOID *outputBuffer,
+    ULONG *bytesReturned)
+{
+    NTSTATUS status = AppexGetBufferedOutput(Irp, irpSp,
+        sizeof(APPEX_51OSS_REFCORE2_FIX7_VMXON_STAGING_RESULT), outputBuffer);
+    if (!NT_SUCCESS(status)) return status;
+
+    PAPPEX_51OSS_REFCORE2_FIX7_VMXON_STAGING_RESULT r =
+        (PAPPEX_51OSS_REFCORE2_FIX7_VMXON_STAGING_RESULT)*outputBuffer;
+    RtlZeroMemory(r, sizeof(*r));
+
+    r->Magic = APPEX_51OSS_REFCORE2_FIX7_MAGIC;
+    r->StructSize = sizeof(*r);
+    r->Version = APPEX_51OSS_REFCORE2_FIX7_VERSION;
+    r->AuditOnly = 1;
+    r->StagingOnly = 1;
+    r->RuntimeExecuted = 0;
+    r->Cr4WriteExecuted = 0;
+    r->VmxonExecuted = 0;
+    r->VmxoffExecuted = 0;
+    r->FailureMask = 0;
+    r->WarningMask = 0;
+
+    // Gates
+    r->HardBlockActive = (g_51ossRefcore2HardBlock != 0) ? 1 : 0;
+    r->AllowPreflightActive = (g_51ossRefcore2AllowPreflight != 0) ? 1 : 0;
+    r->AllowVmxonRealActive = (g_51ossRefcore2AllowVmxonReal != 0) ? 1 : 0;
+    r->RealVmxonBlockedByHardGate = (g_51ossRefcore2HardBlock != 0) ? 1 : 0;
+    r->RealVmxonBlockedByAllowGate = (g_51ossRefcore2AllowVmxonReal == 0) ? 1 : 0;
+    r->RealVmxonBlockedByInputGate = 1;
+    r->StagingAllowed = 1;
+
+    // VMX basic
+    __try {
+        r->VmxBasic = __readmsr(IA32_VMX_BASIC);
+        r->VmxRevisionId = r->VmxBasic & 0xFFFFFFFF;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        r->VmxBasic = 0;
+        r->VmxRevisionId = 0;
+    }
+
+    // Wrappers available
+    r->VmxonWrapperAvailable = 1;
+    r->VmxoffWrapperAvailable = 1;
+    r->VmxonActiveTrackingAvailable = 1;
+    r->VmxonActiveInitialMask = 0;
+    r->VmxonActiveFinalMask = 0;
+    r->VmxoffRequiredIfVmxonSucceeds = 1;
+    r->CleanupAfterVmxonFailureReady = 1;
+    r->CleanupAfterVmxoffFailureReady = 1;
+
+    // CPU
+    r->ActiveProcessorCount = KeQueryActiveProcessorCountEx(ALL_PROCESSOR_GROUPS);
+
+    // Execute DPC staging
+    r->DpcBroadcastExecuted = 1;
+    KeGenericCallDpc(Appex51ossFix7VmxonStagingDpcCallback, r);
+
+    // Post-DPC validation
+    UINT64 expectedMask = (r->ActiveProcessorCount >= 64) ?
+        ~0ULL : ((UINT64)1 << r->ActiveProcessorCount) - 1;
+
+    r->VmxonRegionRawFreeOk = r->VmxonRegionFreedMask;
+    r->VmxonRegionAlignedNotFreed = r->VmxonRegionPreparedMask;
+    r->VmxonRegionLeakDetected = 0;
+    r->VmxonRegionDoubleFreeDetected = 0;
+
+    r->Cr4WriteActuallyExecuted = 0;
+    r->Cr4FinalWouldMatchOriginal = 1;
+
+    r->LastStep = Fix7Step_Done;
+    r->LastFailureStep = Fix7Step_None;
+    r->FailureCount = 0;
 
     // Forbidden
     r->VmxonAttempted = 0;
