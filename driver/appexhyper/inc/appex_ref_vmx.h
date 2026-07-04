@@ -208,6 +208,25 @@ AppexRefVmptrld(
     _Out_opt_ UINT64* InstructionError
 );
 
+//
+// 5.1Q-VMCS2: VMWRITE/VMREAD wrappers
+//
+UINT8
+NTAPI
+AppexRefVmwrite(
+    _In_ UINT64 Field,
+    _In_ UINT64 Value,
+    _Out_opt_ UINT64* InstructionError
+);
+
+UINT8
+NTAPI
+AppexRefVmread(
+    _In_ UINT64 Field,
+    _Out_ UINT64* Value,
+    _Out_opt_ UINT64* InstructionError
+);
+
 #ifdef __cplusplus
 }
 #endif

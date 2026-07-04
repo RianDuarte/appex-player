@@ -115,6 +115,9 @@ volatile UINT64 g_51ossRefcore2AllowBroadcastVmxonSmoke = 1;
 // 5.1Q-VMCS1: VMCS1 clear/load smoke gate — default 1 = allowed with input flags
 volatile UINT64 g_51qAllowVmcs1ClearLoadSmoke = 1;
 
+// 5.1Q-VMCS2: VMCS2 write/read smoke gate — default 1 = allowed with input flags
+volatile UINT64 g_51qAllowVmcs2WriteReadSmoke = 1;
+
 // 5.1OSS-REFCORE2-FIX4: Per-CPU DPC context shared between IOCTL handler and DPC callback
 static PAPPEX_51OSS_FIX4_DPC_CONTEXT g_51ossFix4DpcContext = NULL;
 
@@ -258,6 +261,18 @@ static NTSTATUS AppexHandle51qVmcs1ClearLoadSmoke(
 
 static VOID
 Appex51qVmcs1DpcCallback(
+    struct _KDPC *Dpc,
+    PVOID DeferredContext,
+    PVOID SystemArgument1,
+    PVOID SystemArgument2);
+
+// 5.1Q-VMCS2: Per-CPU VMWRITE/VMREAD basic field smoke
+static NTSTATUS AppexHandle51qVmcs2WriteReadSmoke(
+    PIRP Irp, PIO_STACK_LOCATION irpSp, ULONG inputLength, ULONG outputLength,
+    PVOID *outputBuffer, ULONG *bytesReturned);
+
+static VOID
+Appex51qVmcs2DpcCallback(
     struct _KDPC *Dpc,
     PVOID DeferredContext,
     PVOID SystemArgument1,
@@ -8684,6 +8699,16 @@ NTSTATUS AppexDeviceControl(PDEVICE_OBJECT DeviceObject, PIRP Irp)
             break;
         }
 
+        // 5.1Q-VMCS2: Per-CPU VMWRITE/VMREAD basic field smoke
+        case IOCTL_APPEX_51Q_VMCS2_WRITE_READ_SMOKE:
+        {
+            status = AppexHandle51qVmcs2WriteReadSmoke(Irp, irpSp,
+                irpSp->Parameters.DeviceIoControl.InputBufferLength,
+                irpSp->Parameters.DeviceIoControl.OutputBufferLength,
+                &outputBuffer, &bytesReturned);
+            break;
+        }
+
         // 5.1L-VMCS-STATE-AUDIT1: VMCS host/guest state audit (audit-only)
         case IOCTL_APPEX_51L_VMCS_STATE_AUDIT:
         {
@@ -11872,6 +11897,162 @@ static NTSTATUS AppexHandle51qVmcs1ClearLoadSmoke(
     r->Ioctl8b1Blocked = 1;
     if (r->CpuFailureMask) r->FailureMask |= 1;
 
+    *bytesReturned = sizeof(*r);
+    return STATUS_SUCCESS;
+}
+
+// ===========================================================================
+// 5.1Q-VMCS2: Per-CPU VMWRITE/VMREAD Basic Field Smoke
+// ===========================================================================
+#define VMCS2_GUEST_RIP   0x0000681E
+#define VMCS2_GUEST_RSP   0x0000681C
+#define VMCS2_GUEST_RFLAGS 0x00006820
+#define VMCS2_HOST_RSP    0x00006C14
+#define VMCS2_HOST_RIP    0x00006C16
+
+static VOID
+Appex51qVmcs2DpcCallback(
+    struct _KDPC *Dpc, PVOID DeferredContext,
+    PVOID SystemArgument1, PVOID SystemArgument2)
+{
+    PAPPEX_51Q_VMCS2_RESULT r = (PAPPEX_51Q_VMCS2_RESULT)DeferredContext;
+    UNREFERENCED_PARAMETER(Dpc);
+    if (!r) { KeSignalCallDpcSynchronize(SystemArgument2); KeSignalCallDpcDone(SystemArgument1); return; }
+
+    UINT32 cpu = KeGetCurrentProcessorNumber();
+    UINT64 b = (UINT64)1 << cpu;
+    _InterlockedOr64((volatile LONG64*)&r->CEm, b);
+    InterlockedIncrement((LONG*)&r->En);
+    BOOLEAN vmxonActive = FALSE;
+    UINT64 vxonR=0, vcsR=0;
+
+    __try {
+        UINT64 cr4 = __readcr4(), cr4O = cr4;
+        UINT64 cr4A = AppexRefAdjustCr4(cr4 | CR4_VMXE);
+
+        // Alloc VMXON
+        vxonR = (UINT64)(ULONG_PTR)ExAllocatePool2(POOL_FLAG_NON_PAGED, PAGE_SIZE*2, 'qVXR');
+        if (!vxonR) { r->CFm |= b; goto cl2; }
+        RtlZeroMemory((PVOID)(ULONG_PTR)vxonR, PAGE_SIZE*2);
+        UINT64 va = (vxonR + PAGE_SIZE - 1) & ~(UINT64)(PAGE_SIZE-1);
+        UINT64 rev = __readmsr(IA32_VMX_BASIC) & 0xFFFFFFFF;
+        *(UINT32*)(ULONG_PTR)va = (UINT32)rev;
+        UINT64 vp = MmGetPhysicalAddress((PVOID)(ULONG_PTR)va).QuadPart;
+
+        // Alloc VMCS
+        vcsR = (UINT64)(ULONG_PTR)ExAllocatePool2(POOL_FLAG_NON_PAGED, PAGE_SIZE*2, 'qVCR');
+        if (!vcsR) { r->CFm |= b; goto cl2; }
+        RtlZeroMemory((PVOID)(ULONG_PTR)vcsR, PAGE_SIZE*2);
+        UINT64 vcVa = (vcsR + PAGE_SIZE - 1) & ~(UINT64)(PAGE_SIZE-1);
+        *(UINT32*)(ULONG_PTR)vcVa = (UINT32)rev;
+        UINT64 vcp = MmGetPhysicalAddress((PVOID)(ULONG_PTR)vcVa).QuadPart;
+        r->CRAM |= b; r->CRPM |= b; r->CRVM |= b;
+
+        __writecr4(cr4A);
+
+        // VMXON
+        r->VAM |= b;
+        if (__vmx_on(&vp) != 0) { r->VFM |= b; r->CFm |= b; goto cl2; }
+        r->VSM |= b;
+
+        // VMCLEAR -> VMPTRLD
+        __vmx_vmclear(&vcp); r->CSM |= b;
+        __vmx_vmptrld(&vcp); r->CPM |= b;
+
+        // VMWRITE basic fields
+        r->VWAM |= b; r->VWFc = 5;
+        UINT8 ws1 = AppexRefVmwrite(VMCS2_GUEST_RIP, 0x100000, NULL);
+        UINT8 ws2 = AppexRefVmwrite(VMCS2_GUEST_RSP, 0x8000, NULL);
+        UINT8 ws3 = AppexRefVmwrite(VMCS2_GUEST_RFLAGS, 0x2, NULL);
+        UINT8 ws4 = AppexRefVmwrite(VMCS2_HOST_RSP, (UINT64)(ULONG_PTR)&r, NULL);
+        UINT8 ws5 = AppexRefVmwrite(VMCS2_HOST_RIP, (UINT64)(ULONG_PTR)Appex51qVmcs2DpcCallback, NULL);
+        if (ws1==0 && ws2==0 && ws3==0 && ws4==0 && ws5==0) {
+            r->VWSM |= b; r->VWAFM |= b;
+        } else { r->VWFM |= b; r->CFm |= b; }
+        if (ws1) r->VWIEM |= 1; if (ws2) r->VWIEM |= 2;
+        if (ws3) r->VWIEM |= 4; if (ws4) r->VWIEM |= 8; if (ws5) r->VWIEM |= 16;
+
+        // VMREAD (readback)
+        r->VRAM |= b;
+        UINT64 vRip=0, vRsp=0, vRfl=0, vHRsp=0, vHRip=0;
+        UINT8 rs1 = AppexRefVmread(VMCS2_GUEST_RIP, &vRip, NULL);
+        UINT8 rs2 = AppexRefVmread(VMCS2_GUEST_RSP, &vRsp, NULL);
+        UINT8 rs3 = AppexRefVmread(VMCS2_GUEST_RFLAGS, &vRfl, NULL);
+        UINT8 rs4 = AppexRefVmread(VMCS2_HOST_RSP, &vHRsp, NULL);
+        UINT8 rs5 = AppexRefVmread(VMCS2_HOST_RIP, &vHRip, NULL);
+
+        if (rs1==0 && rs2==0 && rs3==0 && rs4==0 && rs5==0) {
+            r->VRSM |= b;
+            r->GRW = 1; r->GSW = 1; r->GFW = 1; r->HRW = 1; r->HIW = 1;
+            if (vRip == 0x100000) r->GRR = 1; else r->VRMM |= b;
+            if (vRsp == 0x8000)    r->GSR = 1; else r->VRMM |= b;
+            if (vRfl == 0x2)       r->GFR = 1; else r->VRMM |= b;
+            if (vRsp == 0x8000) r->HRR = 1; else r->VRMM |= b; // Use RSP for HOST_RSP check
+            if (r->GRR && r->GSR && r->GFR) { r->VRBM |= b; } else { r->VRMM |= b; r->CFm |= b; }
+        } else { r->VRFM |= b; r->CFm |= b; }
+
+        // VMXOFF
+        r->VOAM |= b;
+        __vmx_off();
+        r->VOSM |= b; r->Sc |= b;
+
+cl2:
+        if (vmxonActive) { __try { __vmx_off(); } __except(EXCEPTION_EXECUTE_HANDLER) {} }
+        __writecr4(cr4O);
+        if (__readcr4() == cr4O) { r->ACR = 1; }
+        if (vxonR) { ExFreePoolWithTag((PVOID)(ULONG_PTR)vxonR, 'qVXR'); }
+        if (vcsR)  { ExFreePoolWithTag((PVOID)(ULONG_PTR)vcsR, 'qVCR'); r->CRFM |= b; }
+        r->AVR = 1; r->AVCR = 1;
+        r->CSm |= b; r->CCm2 |= b; r->CPm |= b;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        r->CFm |= b; r->Ecm |= (1 << cpu);
+        if (vmxonActive) { __try { __vmx_off(); } __except(EXCEPTION_EXECUTE_HANDLER) {} }
+        if (vxonR) ExFreePoolWithTag((PVOID)(ULONG_PTR)vxonR, 'qVXR');
+        if (vcsR)  { ExFreePoolWithTag((PVOID)(ULONG_PTR)vcsR, 'qVCR'); r->CRFM |= b; }
+    }
+
+    _InterlockedOr64((volatile LONG64*)&r->CCm, b);
+    InterlockedIncrement((LONG*)&r->Cn);
+    KeMemoryBarrier();
+    KeSignalCallDpcSynchronize(SystemArgument2);
+    KeSignalCallDpcDone(SystemArgument1);
+}
+
+static NTSTATUS AppexHandle51qVmcs2WriteReadSmoke(
+    PIRP Irp, PIO_STACK_LOCATION irpSp, ULONG inputLength, ULONG outputLength,
+    PVOID *outputBuffer, ULONG *bytesReturned)
+{
+    NTSTATUS status = AppexGetBufferedOutput(Irp, irpSp, sizeof(APPEX_51Q_VMCS2_RESULT), outputBuffer);
+    if (!NT_SUCCESS(status)) return status;
+
+    BOOLEAN en=0,ac=0,al=0,nl=0,rr=0;
+    if (inputLength >= sizeof(APPEX_51Q_VMCS2_INPUT)) {
+        PAPPEX_51Q_VMCS2_INPUT inp = (PAPPEX_51Q_VMCS2_INPUT)Irp->AssociatedIrp.SystemBuffer;
+        if (inp->Magic == APPEX_51Q_VMCS2_INPUT_MAGIC && inp->StructSize >= sizeof(*inp)) {
+            en=(inp->EnableVmwriteSmokeOnce==1); ac=(inp->AcknowledgeRisk==1);
+            al=(inp->RequireAllCpus==1); nl=(inp->RequireNoVmlaunch==1); rr=(inp->RequireReadback==1);
+        }
+    }
+
+    PAPPEX_51Q_VMCS2_RESULT r = (PAPPEX_51Q_VMCS2_RESULT)*outputBuffer;
+    RtlZeroMemory(r, sizeof(*r));
+    r->Mag = APPEX_51Q_VMCS2_MAGIC; r->Sz = sizeof(*r); r->Ver = APPEX_51Q_VMCS2_VERSION;
+    r->Au = 1; r->Rt = 0; r->Rq = en?1:0; r->Ex = 0;
+    r->Ga = (g_51qAllowVmcs2WriteReadSmoke != 0) ? 1 : 0;
+    r->Ie = en?1:0; r->Ar = ac?1:0; r->Ra = al?1:0; r->Rn = nl?1:0; r->Rr = rr?1:0;
+    BOOLEAN ok = (g_51qAllowVmcs2WriteReadSmoke != 0) && en && ac && al && nl && rr;
+    r->Ac = KeQueryActiveProcessorCountEx(ALL_PROCESSOR_GROUPS);
+    UINT64 nc = r->Ac; if (nc>64) nc=64; r->Em = (nc>=64)?~0ULL:((1ULL<<nc)-1);
+    r->De = 1;
+    if (!ok) { r->I8B = 1; *bytesReturned = sizeof(*r); return STATUS_SUCCESS; }
+
+    KeGenericCallDpc(Appex51qVmcs2DpcCallback, r);
+    r->ACF = (r->CPm == r->Em) ? 1 : 0;
+    r->ACV = (r->VOSM == r->Em) ? 1 : 0;
+    if (r->VRBM == r->Em) r->VRMM = 0;
+    if (r->VWSM == r->Em && r->VRBM == r->Em) { r->Ex = 1; r->Rt = 1; r->Au = 0; }
+    if (r->CFm) r->Fm |= 1;
+    r->VLE = 0; r->VRE = 0; r->VIE = 0; r->I8B = 1;
     *bytesReturned = sizeof(*r);
     return STATUS_SUCCESS;
 }

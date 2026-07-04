@@ -327,6 +327,9 @@ extern "C" {
 // Fase 5.1Q-VMCS1: Per-CPU VMCS region allocation + VMCLEAR/VMPTRLD smoke
 #define IOCTL_APPEX_51Q_VMCS1_CLEAR_LOAD_SMOKE CTL_CODE(FILE_DEVICE_UNKNOWN, 0x8CC, METHOD_BUFFERED, FILE_ANY_ACCESS)
 
+// Fase 5.1Q-VMCS2: Per-CPU VMWRITE/VMREAD basic field smoke
+#define IOCTL_APPEX_51Q_VMCS2_WRITE_READ_SMOKE CTL_CODE(FILE_DEVICE_UNKNOWN, 0x8CD, METHOD_BUFFERED, FILE_ANY_ACCESS)
+
 // Driver version
 #define APPEX_DRIVER_VERSION_MAJOR 0
 #define APPEX_DRIVER_VERSION_MINOR 1
@@ -8435,6 +8438,40 @@ typedef struct _APPEX_51Q_VMCS1_RESULT {
 } APPEX_51Q_VMCS1_RESULT;
 
 typedef APPEX_51Q_VMCS1_RESULT *PAPPEX_51Q_VMCS1_RESULT;
+
+// ===========================================================================
+// Fase 5.1Q-VMCS2: Per-CPU VMWRITE/VMREAD Basic Field Smoke
+// ===========================================================================
+#define APPEX_51Q_VMCS2_MAGIC                    0x32514356ULL
+#define APPEX_51Q_VMCS2_VERSION                  1
+#define APPEX_51Q_VMCS2_INPUT_MAGIC              0x32494356ULL
+
+typedef struct _APPEX_51Q_VMCS2_INPUT {
+    UINT64 Magic; UINT64 StructSize; UINT64 EnableVmwriteSmokeOnce;
+    UINT64 AcknowledgeRisk; UINT64 RequireAllCpus;
+    UINT64 RequireNoVmlaunch; UINT64 RequireReadback;
+} APPEX_51Q_VMCS2_INPUT;
+
+typedef APPEX_51Q_VMCS2_INPUT *PAPPEX_51Q_VMCS2_INPUT;
+
+typedef struct _APPEX_51Q_VMCS2_RESULT {
+    UINT32 Mag,Sz,Ver,Au;
+    UINT64 Rt,Rq,Ex,Fm,Wm;
+    UINT64 Ga,Ie,Ar,Ra,Rn,Rr;
+    UINT64 Ac,Em,De,En,Cn,CEm,CCm,CFm,Sc;
+    UINT64 VAM,VSM,VFM,VOAM,VOSM,VOFM,VAFM;
+    UINT64 CRAM,CRPM,CRVM,CRFM,CSM,CPM;
+    UINT64 VWAM,VWSM,VWFM,VWIEM; UINT64 VWFc,VWAFM;
+    UINT64 VRAM,VRSM,VRFM,VRIEM,VRBM,VRMM;
+    UINT64 GRW,GSW,GFW,HRW,HIW;
+    UINT64 GRR,GSR,GFR,HRR,HIR;
+    UINT64 VLE,VRE,VIE;
+    UINT64 CSm,CCm2,CPm,ACF,ACV,ACR,AVR,AVCR;
+    UINT32 LS,LFS,FFC,Ecm,EC,Pad;
+    UINT64 I8B;
+} APPEX_51Q_VMCS2_RESULT;
+
+typedef APPEX_51Q_VMCS2_RESULT *PAPPEX_51Q_VMCS2_RESULT;
 
 #ifdef __cplusplus
 }

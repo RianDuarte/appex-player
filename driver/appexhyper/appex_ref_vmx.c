@@ -270,7 +270,47 @@ AppexRefVmxoff(
 }
 
 // ===========================================================================
-// 5.1Q-VMCS1: VMCLEAR/VMPTRLD wrappers (noinline, SEH)
+// 5.1Q-VMCS2: VMWRITE/VMREAD wrappers (noinline, SEH)
+// ===========================================================================
+__declspec(noinline)
+UINT8
+NTAPI
+AppexRefVmwrite(
+    _In_ UINT64 Field,
+    _In_ UINT64 Value,
+    _Out_opt_ UINT64* InstructionError
+)
+{
+    UINT8 status;
+    __try {
+        status = __vmx_vmwrite(Field, Value);
+        if (InstructionError) *InstructionError = (status != 0) ? (UINT64)status : 0;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        status = 0xFF;
+        if (InstructionError) *InstructionError = (UINT64)GetExceptionCode();
+    }
+    return status;
+}
+
+__declspec(noinline)
+UINT8
+NTAPI
+AppexRefVmread(
+    _In_ UINT64 Field,
+    _Out_ UINT64* Value,
+    _Out_opt_ UINT64* InstructionError
+)
+{
+    UINT8 status;
+    __try {
+        status = __vmx_vmread(Field, Value);
+        if (InstructionError) *InstructionError = (status != 0) ? (UINT64)status : 0;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        status = 0xFF;
+        if (InstructionError) *InstructionError = (UINT64)GetExceptionCode();
+    }
+    return status;
+}
 // ===========================================================================
 __declspec(noinline)
 UINT8
