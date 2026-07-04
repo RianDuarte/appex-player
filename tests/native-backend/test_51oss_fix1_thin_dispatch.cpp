@@ -42,6 +42,10 @@ typedef struct _APPEX_51OSS_REFCORE2_VMXON_SMOKE_RESULT {
     UINT64  RefcorePathUsed;
     UINT64  Crash1Blocked;
     UINT64  Refcore2Blocked;
+
+    // 5.1OSS-REFCORE2-FIX3: Hard gate overrides all other gates
+    UINT64  HardBlockActive;
+
     UINT64  VmxonSmokeBlocked;
     UINT64  VmxonRegionAllocationBlocked;
     UINT64  Cr4VmxeSetBlocked;
@@ -171,11 +175,12 @@ int main()
         printf("  Crash kill switch fields:\n");
         Check("Crash1Blocked", r.Crash1Blocked, 0);
         Check("Refcore2Blocked", r.Refcore2Blocked, 0);
+        Check("HardBlockActive", r.HardBlockActive, 1);
         // VmxonSmokeBlocked reflects Gates 1&2 only. Gate 3 (input flags)
         // is the active block here, reflected by SmokeExecuted=0 / AuditOnly=1.
-        Check("VmxonSmokeBlocked", r.VmxonSmokeBlocked, 0);
-        Check("VmxonRegionAllocationBlocked", r.VmxonRegionAllocationBlocked, 0);
-        Check("Cr4VmxeSetBlocked", r.Cr4VmxeSetBlocked, 0);
+        Check("VmxonSmokeBlocked", r.VmxonSmokeBlocked, 1);
+        Check("VmxonRegionAllocationBlocked", r.VmxonRegionAllocationBlocked, 1);
+        Check("Cr4VmxeSetBlocked", r.Cr4VmxeSetBlocked, 1);
 
         printf("  FIX1 gating fields:\n");
         Check("GlobalEnableRequired", r.GlobalEnableRequired, 1);

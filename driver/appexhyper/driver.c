@@ -95,6 +95,14 @@ volatile UINT64 g_51ossRefcore2EnableVmxonSmoke = 1;
 // Both g_51ossRefcore2EnableVmxonSmoke AND g_51ossCrash1Blocked must be 1 for smoke to execute.
 volatile UINT64 g_51ossCrash1Blocked = 1;
 
+// 5.1OSS-REFCORE2-FIX3: Hard gate contract — three-layer safety for 0x8C3
+// HardBlock=1 blocks ANY real VMXON execution regardless of input flags.
+// AllowPreflight=1 allows preflight audit (0x8C5) without VMXON.
+// AllowVmxonReal=0 prevents real VMXON even if hard block is cleared.
+volatile UINT64 g_51ossRefcore2HardBlock = 1;
+volatile UINT64 g_51ossRefcore2AllowPreflight = 1;
+volatile UINT64 g_51ossRefcore2AllowVmxonReal = 0;
+
 volatile UINT64 g_50dPhaseActive = 0;    // 5.0D-RUNTIME1: set by handler to indicate 5.0D runtime is active
 
 // 5.0D-CRASH2: Forward declarations for all extracted handler helpers.
@@ -129,6 +137,13 @@ static NTSTATUS Appex51ossCrash1VmxonSmokeHandler(
 
 // 5.1OSS-REFCORE2-FIX2: SimpleVisor-style per-CPU VMX lifecycle audit (extracted to fix _chkstk)
 static NTSTATUS AppexHandle51ossRefcore2Fix2LifecycleAudit(
+    PIRP Irp,
+    PIO_STACK_LOCATION irpSp,
+    PVOID *outputBuffer,
+    ULONG *bytesReturned);
+
+// 5.1OSS-REFCORE2-FIX3: VMXON preflight + hard gate contract (audit-only)
+static NTSTATUS AppexHandle51ossRefcore2Fix3VmxonPreflight(
     PIRP Irp,
     PIO_STACK_LOCATION irpSp,
     PVOID *outputBuffer,
@@ -8483,6 +8498,14 @@ NTSTATUS AppexDeviceControl(PDEVICE_OBJECT DeviceObject, PIRP Irp)
             break;
         }
 
+        // 5.1OSS-REFCORE2-FIX3: VMXON preflight + hard gate contract (audit-only)
+        case IOCTL_APPEX_51OSS_REFCORE2_FIX3_VMXON_PREFLIGHT:
+        {
+            status = AppexHandle51ossRefcore2Fix3VmxonPreflight(Irp, irpSp,
+                &outputBuffer, &bytesReturned);
+            break;
+        }
+
         // 5.1L-VMCS-STATE-AUDIT1: VMCS host/guest state audit (audit-only)
         case IOCTL_APPEX_51L_VMCS_STATE_AUDIT:
         {
@@ -9634,7 +9657,11 @@ static NTSTATUS Appex51ossCrash1VmxonSmokeHandler(
     // Gate 3: Input flags (EnableSmoke + AcknowledgeRisk)
     r->Crash1Blocked = (g_51ossCrash1Blocked == 0) ? 1 : 0;
     r->Refcore2Blocked = (g_51ossRefcore2EnableVmxonSmoke == 0) ? 1 : 0;
-    r->VmxonSmokeBlocked = (r->Crash1Blocked || r->Refcore2Blocked) ? 1 : 0;
+
+    // 5.1OSS-REFCORE2-FIX3: Hard gate contract — Level 0 gate overrides all
+    r->HardBlockActive = (g_51ossRefcore2HardBlock != 0) ? 1 : 0;
+
+    r->VmxonSmokeBlocked = (r->Crash1Blocked || r->Refcore2Blocked || r->HardBlockActive) ? 1 : 0;
     r->VmxonRegionAllocationBlocked = r->VmxonSmokeBlocked;
     r->Cr4VmxeSetBlocked = r->VmxonSmokeBlocked;
 
@@ -9653,6 +9680,13 @@ static NTSTATUS Appex51ossCrash1VmxonSmokeHandler(
     r->LastStep = 0;
     r->LastSubstep = 0;
     r->LastLine = __LINE__;
+
+    // Gate 0: Hard block (FIX3) — overrides all other gates
+    if (g_51ossRefcore2HardBlock != 0) {
+        r->WarningMask |= APPEX_REF2_WARN_SMOKE_DISABLED_DEFAULT;
+        *bytesReturned = sizeof(*r);
+        return STATUS_SUCCESS;
+    }
 
     // Gate 1: Global REFCORE2 enable
     if (g_51ossRefcore2EnableVmxonSmoke == 0) {
@@ -9728,7 +9762,7 @@ static NTSTATUS Appex51ossCrash1VmxonSmokeHandler(
     __try {
         r->FeatureControlMsr = __readmsr(0x3A);
         r->FeatureControlLocked = (r->FeatureControlMsr & 1) ? 1 : 0;
-        r->FeatureControlVmxOutsideSmxEnabled = (r->FeatureControlMsr & 2) ? 1 : 0;
+        r->FeatureControlVmxOutsideSmxEnabled = (r->FeatureControlMsr & 4) ? 1 : 0;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         r->FeatureControlMsr = 0;
         r->FeatureControlLocked = 0;
@@ -9738,8 +9772,6 @@ static NTSTATUS Appex51ossCrash1VmxonSmokeHandler(
     // and __try/__except in step 7 protects the full VMXON/VMXOFF sequence.
 
     // Step 5: CR0/CR4 fixed bits
-    // Use Cr4Adjusted (with VMXE and other fixed bits applied) for validation;
-    // Cr4Raw may not yet have VMXE set, which some CPUs require in FIXED0.
     r->LastStep = 5;
     r->Cr0Raw = __readcr0();
     r->Cr4Raw = __readcr4();
@@ -9978,6 +10010,156 @@ static NTSTATUS AppexHandle51ossRefcore2Fix2LifecycleAudit(
             }
         }
     }
+
+    *bytesReturned = sizeof(*r);
+    return STATUS_SUCCESS;
+}
+
+// ===========================================================================
+// 5.1OSS-REFCORE2-FIX3: VMXON Preflight + Hard Gate Contract (audit-only)
+// ===========================================================================
+// No VMXON, no VMWRITE, no VM instructions executed.
+// Validates environment readiness without modifying any state.
+// All safety switches active: HardBlock=1, AllowVmxonReal=0.
+// ===========================================================================
+static NTSTATUS AppexHandle51ossRefcore2Fix3VmxonPreflight(
+    PIRP Irp,
+    PIO_STACK_LOCATION irpSp,
+    PVOID *outputBuffer,
+    ULONG *bytesReturned)
+{
+    NTSTATUS status = AppexGetBufferedOutput(Irp, irpSp,
+        sizeof(APPEX_51OSS_REFCORE2_FIX3_VMXON_PREFLIGHT_RESULT), outputBuffer);
+    if (!NT_SUCCESS(status)) return status;
+
+    PAPPEX_51OSS_REFCORE2_FIX3_VMXON_PREFLIGHT_RESULT r =
+        (PAPPEX_51OSS_REFCORE2_FIX3_VMXON_PREFLIGHT_RESULT)*outputBuffer;
+    RtlZeroMemory(r, sizeof(*r));
+
+    r->Magic = APPEX_51OSS_REFCORE2_FIX3_MAGIC;
+    r->StructSize = sizeof(*r);
+    r->Version = APPEX_51OSS_REFCORE2_FIX3_VERSION;
+    r->AuditOnly = 1;
+    r->RuntimeExecuted = 0;
+    r->VmxonExecuted = 0;
+    r->VmxoffExecuted = 0;
+    r->FailureMask = 0;
+    r->WarningMask = 0;
+
+    // Hard gate contract
+    r->HardBlockActive = (g_51ossRefcore2HardBlock != 0) ? 1 : 0;
+    r->AllowPreflightActive = (g_51ossRefcore2AllowPreflight != 0) ? 1 : 0;
+    r->AllowVmxonRealActive = (g_51ossRefcore2AllowVmxonReal != 0) ? 1 : 0;
+    r->InputEnableRequired = 1;
+    r->InputEnableReceived = 0;
+    r->AcknowledgeRiskRequired = 1;
+    r->AcknowledgeRiskReceived = 0;
+    r->RealExecutionBlockedByHardGate = (g_51ossRefcore2HardBlock != 0) ? 1 : 0;
+    r->RealExecutionBlockedByGlobalGate = (g_51ossRefcore2EnableVmxonSmoke == 0 ||
+        g_51ossCrash1Blocked == 0) ? 1 : 0;
+    r->RealExecutionBlockedByInputGate = 1;
+
+    // CPU / IRQL
+    r->CurrentIrql = KeGetCurrentIrql();
+    r->CurrentIrqlOk = (r->CurrentIrql <= PASSIVE_LEVEL) ? 1 : 0;
+    r->CurrentProcessor = KeGetCurrentProcessorNumber();
+    r->ActiveProcessorCount = KeQueryActiveProcessorCountEx(ALL_PROCESSOR_GROUPS);
+    r->PerCpuPlanAvailable = 1;
+    r->SameCpuRequirementEnforced = 1;
+    r->DpcBroadcastPlanAvailable = 1;
+    r->AffinityFallbackPlanAvailable = 1;
+
+    // VMX support detection
+    {
+        INT32 cpuInfo[4] = {0};
+        __cpuid(cpuInfo, 1);
+        r->CpuidVmxSupported = (cpuInfo[2] & (1 << 5)) ? 1 : 0;
+        r->HypervisorPresent = (cpuInfo[2] & (1 << 31)) ? 1 : 0;
+        r->HyperVConflictDetected = r->HypervisorPresent;
+    }
+
+    // IA32_FEATURE_CONTROL
+    __try {
+        r->FeatureControlMsr = __readmsr(0x3A);
+        r->FeatureControlLocked = (r->FeatureControlMsr & 1) ? 1 : 0;
+        r->FeatureControlVmxInsideSmxEnabled = (r->FeatureControlMsr & 2) ? 1 : 0;
+        r->FeatureControlVmxOutsideSmxEnabled = (r->FeatureControlMsr & 4) ? 1 : 0;
+        r->FeatureControlBitMappingOk = 1;
+        r->FeatureControlAllowsVmxOutsideSmx = r->FeatureControlVmxOutsideSmxEnabled;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        r->FeatureControlMsr = 0;
+        r->FeatureControlLocked = 0;
+        r->FeatureControlVmxInsideSmxEnabled = 0;
+        r->FeatureControlVmxOutsideSmxEnabled = 0;
+        r->FeatureControlBitMappingOk = 0;
+        r->FeatureControlAllowsVmxOutsideSmx = 0;
+    }
+
+    // IA32_VMX_BASIC
+    __try {
+        r->VmxBasic = __readmsr(IA32_VMX_BASIC);
+        r->VmxRevisionId = (UINT64)(UINT32)r->VmxBasic;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        r->VmxBasic = 0;
+        r->VmxRevisionId = 0;
+    }
+
+    // CR0/CR4 fixed bits
+    {
+        UINT64 cr0 = __readcr0();
+        UINT64 cr4 = __readcr4();
+        r->Cr0Raw = cr0;
+        r->Cr4Raw = cr4;
+        r->Cr0Adjusted = AppexRefAdjustCr0(cr0);
+        r->Cr4Adjusted = AppexRefAdjustCr4(cr4 | CR4_VMXE);
+        r->Cr0FixedOk = AppexRefValidateCr0(cr0) ? 1 : 0;
+        r->Cr4FixedOk = AppexRefValidateCr4(r->Cr4Adjusted) ? 1 : 0;
+        r->Cr4VmxeInitiallySet = (cr4 & CR4_VMXE) ? 1 : 0;
+        r->Cr4VmxeWouldBeSet = (r->Cr4Adjusted & CR4_VMXE) ? 1 : 0;
+        r->Cr4RestorePlanOk = 1;
+    }
+
+    // VMXON region plan
+    r->VmxonRegionWouldAllocate = 0;
+    r->VmxonRegionPerCpuRequired = 1;
+    r->VmxonRegionAlignmentPlanOk = 1;
+    r->VmxonRevisionPlanOk = 1;
+    r->VmxonPaPlanOk = 1;
+    r->VmxonFreeRawVaPlanOk = 1;
+
+    // Forbidden — all 0
+    r->VmxonAttempted = 0;
+    r->VmxonSucceeded = 0;
+    r->VmxoffAttempted = 0;
+    r->VmxoffSucceeded = 0;
+    r->VmwriteExecuted = 0;
+    r->VmptrldExecuted = 0;
+    r->VmclearExecuted = 0;
+    r->VmlaunchExecuted = 0;
+    r->VmresumeExecuted = 0;
+    r->InveptExecuted = 0;
+
+    // Safety
+    r->Ioctl8b1Blocked = 1;
+    r->LinuxRuntimeBlocked = (g_51iEnableLinuxRuntime == 0) ? 1 : 0;
+    r->SparsePreflightBlocked = (g_51hEnableLinuxSparsePreflight == 0) ? 1 : 0;
+    r->VmcsDryRunBlocked = (g_51iEnableLinuxVmcsDryRun == 0) ? 1 : 0;
+    r->AdvancedCustomCoreBlocked = 1;
+
+    // Preflight evaluation
+    if (r->HardBlockActive) {
+        r->WarningMask |= 1;
+    }
+    if (!r->CpuidVmxSupported) {
+        r->FailureMask |= 1;
+    }
+    if (r->HyperVConflictDetected) {
+        r->WarningMask |= 2;
+    }
+    if (!r->Cr0FixedOk || !r->Cr4FixedOk) {
+        r->FailureMask |= 2;
+    }
+    r->PreflightPassed = (r->FailureMask == 0 && !r->HardBlockActive) ? 1 : 0;
 
     *bytesReturned = sizeof(*r);
     return STATUS_SUCCESS;

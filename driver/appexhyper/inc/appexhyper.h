@@ -303,6 +303,9 @@ extern "C" {
 // Fase 5.1OSS-REFCORE2-FIX2: SimpleVisor-style per-CPU VMX lifecycle audit (audit-only)
 #define IOCTL_APPEX_51OSS_REFCORE2_FIX2_LIFECYCLE_AUDIT CTL_CODE(FILE_DEVICE_UNKNOWN, 0x8C4, METHOD_BUFFERED, FILE_ANY_ACCESS)
 
+// Fase 5.1OSS-REFCORE2-FIX3: VMXON preflight + hard gate contract (audit-only)
+#define IOCTL_APPEX_51OSS_REFCORE2_FIX3_VMXON_PREFLIGHT CTL_CODE(FILE_DEVICE_UNKNOWN, 0x8C5, METHOD_BUFFERED, FILE_ANY_ACCESS)
+
 // Driver version
 #define APPEX_DRIVER_VERSION_MAJOR 0
 #define APPEX_DRIVER_VERSION_MINOR 1
@@ -7401,6 +7404,10 @@ typedef struct _APPEX_51OSS_REFCORE2_VMXON_SMOKE_RESULT {
     // All default 0 (BLOCKED) after PAGE_FAULT_IN_NONPAGED_AREA BSOD
     UINT64  Crash1Blocked;
     UINT64  Refcore2Blocked;
+
+    // 5.1OSS-REFCORE2-FIX3: Hard gate overrides all other gates
+    UINT64  HardBlockActive;
+
     UINT64  VmxonSmokeBlocked;
     UINT64  VmxonRegionAllocationBlocked;
     UINT64  Cr4VmxeSetBlocked;
@@ -7554,6 +7561,100 @@ typedef struct _APPEX_51OSS_REFCORE2_FIX2_LIFECYCLE_AUDIT_RESULT {
 } APPEX_51OSS_REFCORE2_FIX2_LIFECYCLE_AUDIT_RESULT;
 
 typedef APPEX_51OSS_REFCORE2_FIX2_LIFECYCLE_AUDIT_RESULT *PAPPEX_51OSS_REFCORE2_FIX2_LIFECYCLE_AUDIT_RESULT;
+
+// ===========================================================================
+// Fase 5.1OSS-REFCORE2-FIX3: VMXON Preflight + Hard Gate Contract
+// ===========================================================================
+#define APPEX_51OSS_REFCORE2_FIX3_MAGIC            0x33525346ULL
+#define APPEX_51OSS_REFCORE2_FIX3_VERSION          1
+
+typedef struct _APPEX_51OSS_REFCORE2_FIX3_VMXON_PREFLIGHT_RESULT {
+    UINT32 Magic;
+    UINT32 StructSize;
+    UINT32 Version;
+    UINT32 AuditOnly;
+    UINT64 RuntimeExecuted;
+    UINT64 VmxonExecuted;
+    UINT64 VmxoffExecuted;
+    UINT64 FailureMask;
+    UINT64 WarningMask;
+
+    // Hard gate contract (FIX3)
+    UINT64 HardBlockActive;
+    UINT64 AllowPreflightActive;
+    UINT64 AllowVmxonRealActive;
+    UINT64 InputEnableRequired;
+    UINT64 InputEnableReceived;
+    UINT64 AcknowledgeRiskRequired;
+    UINT64 AcknowledgeRiskReceived;
+    UINT64 PreflightPassed;
+    UINT64 RealExecutionBlockedByHardGate;
+    UINT64 RealExecutionBlockedByGlobalGate;
+    UINT64 RealExecutionBlockedByInputGate;
+
+    // CPU / IRQL
+    UINT64 CurrentIrql;
+    UINT64 CurrentIrqlOk;
+    UINT64 CurrentProcessor;
+    UINT64 ActiveProcessorCount;
+    UINT64 PerCpuPlanAvailable;
+    UINT64 SameCpuRequirementEnforced;
+    UINT64 DpcBroadcastPlanAvailable;
+    UINT64 AffinityFallbackPlanAvailable;
+
+    // VMX support
+    UINT64 CpuidVmxSupported;
+    UINT64 HypervisorPresent;
+    UINT64 HyperVConflictDetected;
+    UINT64 FeatureControlMsr;
+    UINT64 FeatureControlLocked;
+    UINT64 FeatureControlVmxInsideSmxEnabled;
+    UINT64 FeatureControlVmxOutsideSmxEnabled;
+    UINT64 FeatureControlBitMappingOk;
+    UINT64 FeatureControlAllowsVmxOutsideSmx;
+    UINT64 VmxBasic;
+    UINT64 VmxRevisionId;
+
+    // CR state
+    UINT64 Cr0Raw;
+    UINT64 Cr0Adjusted;
+    UINT64 Cr0FixedOk;
+    UINT64 Cr4Raw;
+    UINT64 Cr4Adjusted;
+    UINT64 Cr4FixedOk;
+    UINT64 Cr4VmxeInitiallySet;
+    UINT64 Cr4VmxeWouldBeSet;
+    UINT64 Cr4RestorePlanOk;
+
+    // VMXON region plan
+    UINT64 VmxonRegionWouldAllocate;
+    UINT64 VmxonRegionPerCpuRequired;
+    UINT64 VmxonRegionAlignmentPlanOk;
+    UINT64 VmxonRevisionPlanOk;
+    UINT64 VmxonPaPlanOk;
+    UINT64 VmxonFreeRawVaPlanOk;
+
+    // Forbidden
+    UINT64 VmxonAttempted;
+    UINT64 VmxonSucceeded;
+    UINT64 VmxoffAttempted;
+    UINT64 VmxoffSucceeded;
+    UINT64 VmwriteExecuted;
+    UINT64 VmptrldExecuted;
+    UINT64 VmclearExecuted;
+    UINT64 VmlaunchExecuted;
+    UINT64 VmresumeExecuted;
+    UINT64 InveptExecuted;
+
+    // Safety
+    UINT64 Ioctl8b1Blocked;
+    UINT64 LinuxRuntimeBlocked;
+    UINT64 SparsePreflightBlocked;
+    UINT64 VmcsDryRunBlocked;
+    UINT64 AdvancedCustomCoreBlocked;
+} APPEX_51OSS_REFCORE2_FIX3_VMXON_PREFLIGHT_RESULT;
+
+typedef APPEX_51OSS_REFCORE2_FIX3_VMXON_PREFLIGHT_RESULT *PAPPEX_51OSS_REFCORE2_FIX3_VMXON_PREFLIGHT_RESULT;
 
 #ifdef __cplusplus
 }
