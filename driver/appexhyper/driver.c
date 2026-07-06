@@ -124,6 +124,9 @@ volatile UINT64 g_51rAllowVmcs3FullSetupAudit = 0;
 // 5.1S-VMCS4: VM-entry preflight validator gate — default 0 = BLOCKED
 volatile UINT64 g_51sAllowVmcs4EntryPreflight = 0;
 
+// 5.1T-GUEST0: Minimal guest readiness gate — default 0 = BLOCKED
+volatile UINT64 g_51tAllowGuest0Readiness = 0;
+
 // 5.1OSS-REFCORE2-FIX4: Per-CPU DPC context shared between IOCTL handler and DPC callback
 static PAPPEX_51OSS_FIX4_DPC_CONTEXT g_51ossFix4DpcContext = NULL;
 
@@ -294,6 +297,13 @@ AppexHandle51rVmcs3FullSetupAudit(
 // 5.1S-VMCS4: VM-entry preflight validator (defined in appex_51s_vmcs4.c)
 NTSTATUS
 AppexHandle51sVmcs4EntryPreflight(
+    PIRP Irp, PIO_STACK_LOCATION irpSp, ULONG inputLength, ULONG outputLength,
+    PVOID *outputBuffer, ULONG *bytesReturned
+);
+
+// 5.1T-GUEST0: Minimal real guest stub readiness (defined in appex_51t_guest0.c)
+NTSTATUS
+AppexHandle51tGuest0Readiness(
     PIRP Irp, PIO_STACK_LOCATION irpSp, ULONG inputLength, ULONG outputLength,
     PVOID *outputBuffer, ULONG *bytesReturned
 );
@@ -8743,6 +8753,16 @@ NTSTATUS AppexDeviceControl(PDEVICE_OBJECT DeviceObject, PIRP Irp)
         case IOCTL_APPEX_51S_VMCS4_ENTRY_PREFLIGHT:
         {
             status = AppexHandle51sVmcs4EntryPreflight(Irp, irpSp,
+                irpSp->Parameters.DeviceIoControl.InputBufferLength,
+                irpSp->Parameters.DeviceIoControl.OutputBufferLength,
+                &outputBuffer, &bytesReturned);
+            break;
+        }
+
+        // 5.1T-GUEST0: Minimal real guest stub readiness (defined in appex_51t_guest0.c)
+        case IOCTL_APPEX_51T_GUEST0_READINESS:
+        {
+            status = AppexHandle51tGuest0Readiness(Irp, irpSp,
                 irpSp->Parameters.DeviceIoControl.InputBufferLength,
                 irpSp->Parameters.DeviceIoControl.OutputBufferLength,
                 &outputBuffer, &bytesReturned);
