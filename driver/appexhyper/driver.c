@@ -118,6 +118,9 @@ volatile UINT64 g_51qAllowVmcs1ClearLoadSmoke = 1;
 // 5.1Q-VMCS2: VMCS2 write/read smoke gate — default 1 = allowed with input flags
 volatile UINT64 g_51qAllowVmcs2WriteReadSmoke = 1;
 
+// 5.1R-VMCS3: VMCS3 full setup audit gate — default 0 = BLOCKED
+volatile UINT64 g_51rAllowVmcs3FullSetupAudit = 0;
+
 // 5.1OSS-REFCORE2-FIX4: Per-CPU DPC context shared between IOCTL handler and DPC callback
 static PAPPEX_51OSS_FIX4_DPC_CONTEXT g_51ossFix4DpcContext = NULL;
 
@@ -277,6 +280,13 @@ Appex51qVmcs2DpcCallback(
     PVOID DeferredContext,
     PVOID SystemArgument1,
     PVOID SystemArgument2);
+
+// 5.1R-VMCS3: Full VMCS setup audit (defined in appex_51r_vmcs3.c)
+NTSTATUS
+AppexHandle51rVmcs3FullSetupAudit(
+    PIRP Irp, PIO_STACK_LOCATION irpSp, ULONG inputLength, ULONG outputLength,
+    PVOID *outputBuffer, ULONG *bytesReturned
+);
 
 // 5.1OSS-FIX1: Extracted 0x8C2 handler — OSS RefCore audit-only
 static NTSTATUS AppexHandle51ossRefcoreAudit(
@@ -8703,6 +8713,16 @@ NTSTATUS AppexDeviceControl(PDEVICE_OBJECT DeviceObject, PIRP Irp)
         case IOCTL_APPEX_51Q_VMCS2_WRITE_READ_SMOKE:
         {
             status = AppexHandle51qVmcs2WriteReadSmoke(Irp, irpSp,
+                irpSp->Parameters.DeviceIoControl.InputBufferLength,
+                irpSp->Parameters.DeviceIoControl.OutputBufferLength,
+                &outputBuffer, &bytesReturned);
+            break;
+        }
+
+        // 5.1R-VMCS3: Full VMCS setup audit (defined in appex_51r_vmcs3.c)
+        case IOCTL_APPEX_51R_VMCS3_FULL_SETUP_AUDIT:
+        {
+            status = AppexHandle51rVmcs3FullSetupAudit(Irp, irpSp,
                 irpSp->Parameters.DeviceIoControl.InputBufferLength,
                 irpSp->Parameters.DeviceIoControl.OutputBufferLength,
                 &outputBuffer, &bytesReturned);
