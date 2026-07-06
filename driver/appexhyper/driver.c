@@ -121,6 +121,9 @@ volatile UINT64 g_51qAllowVmcs2WriteReadSmoke = 1;
 // 5.1R-VMCS3: VMCS3 full setup audit gate — default 0 = BLOCKED
 volatile UINT64 g_51rAllowVmcs3FullSetupAudit = 0;
 
+// 5.1S-VMCS4: VM-entry preflight validator gate — default 0 = BLOCKED
+volatile UINT64 g_51sAllowVmcs4EntryPreflight = 0;
+
 // 5.1OSS-REFCORE2-FIX4: Per-CPU DPC context shared between IOCTL handler and DPC callback
 static PAPPEX_51OSS_FIX4_DPC_CONTEXT g_51ossFix4DpcContext = NULL;
 
@@ -284,6 +287,13 @@ Appex51qVmcs2DpcCallback(
 // 5.1R-VMCS3: Full VMCS setup audit (defined in appex_51r_vmcs3.c)
 NTSTATUS
 AppexHandle51rVmcs3FullSetupAudit(
+    PIRP Irp, PIO_STACK_LOCATION irpSp, ULONG inputLength, ULONG outputLength,
+    PVOID *outputBuffer, ULONG *bytesReturned
+);
+
+// 5.1S-VMCS4: VM-entry preflight validator (defined in appex_51s_vmcs4.c)
+NTSTATUS
+AppexHandle51sVmcs4EntryPreflight(
     PIRP Irp, PIO_STACK_LOCATION irpSp, ULONG inputLength, ULONG outputLength,
     PVOID *outputBuffer, ULONG *bytesReturned
 );
@@ -8723,6 +8733,16 @@ NTSTATUS AppexDeviceControl(PDEVICE_OBJECT DeviceObject, PIRP Irp)
         case IOCTL_APPEX_51R_VMCS3_FULL_SETUP_AUDIT:
         {
             status = AppexHandle51rVmcs3FullSetupAudit(Irp, irpSp,
+                irpSp->Parameters.DeviceIoControl.InputBufferLength,
+                irpSp->Parameters.DeviceIoControl.OutputBufferLength,
+                &outputBuffer, &bytesReturned);
+            break;
+        }
+
+        // 5.1S-VMCS4: VM-entry preflight validator (defined in appex_51s_vmcs4.c)
+        case IOCTL_APPEX_51S_VMCS4_ENTRY_PREFLIGHT:
+        {
+            status = AppexHandle51sVmcs4EntryPreflight(Irp, irpSp,
                 irpSp->Parameters.DeviceIoControl.InputBufferLength,
                 irpSp->Parameters.DeviceIoControl.OutputBufferLength,
                 &outputBuffer, &bytesReturned);

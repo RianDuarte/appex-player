@@ -333,6 +333,9 @@ extern "C" {
 // Fase 5.1R-VMCS3: Full VMCS setup audit + VMWRITE validation, no VMLAUNCH
 #define IOCTL_APPEX_51R_VMCS3_FULL_SETUP_AUDIT CTL_CODE(FILE_DEVICE_UNKNOWN, 0x8CE, METHOD_BUFFERED, FILE_ANY_ACCESS)
 
+// Fase 5.1S-VMCS4: VM-entry preflight validator, no VMLAUNCH
+#define IOCTL_APPEX_51S_VMCS4_ENTRY_PREFLIGHT CTL_CODE(FILE_DEVICE_UNKNOWN, 0x8CF, METHOD_BUFFERED, FILE_ANY_ACCESS)
+
 // Driver version
 #define APPEX_DRIVER_VERSION_MAJOR 0
 #define APPEX_DRIVER_VERSION_MINOR 1
@@ -8593,6 +8596,173 @@ typedef APPEX_51R_VMCS3_RESULT *PAPPEX_51R_VMCS3_RESULT;
 // Handler declaration (defined in appex_51r_vmcs3.c)
 NTSTATUS
 AppexHandle51rVmcs3FullSetupAudit(
+    PIRP Irp, PIO_STACK_LOCATION irpSp, ULONG inputLength, ULONG outputLength,
+    PVOID *outputBuffer, ULONG *bytesReturned
+);
+
+// ============================================================================
+// Fase 5.1S-VMCS4: VM Entry Preflight Validator, No VMLAUNCH
+// ============================================================================
+#define APPEX_51S_VMCS4_MAGIC                    0x51345356
+#define APPEX_51S_VMCS4_VERSION                  1
+
+#define APPEX_51S_ENTRY_PREFLIGHT_PASS_AUDIT_ONLY             1
+#define APPEX_51S_ENTRY_PREFLIGHT_BLOCKED_MISSING_REQUIREMENT 2
+#define APPEX_51S_ENTRY_PREFLIGHT_FAIL_INVALID_FIELD          3
+
+#define APPEX_51S_FUTURE_VMLAUNCH_BLOCKED_AUDIT_ONLY_DUMMY_GUEST 1
+
+typedef struct _APPEX_51S_VMCS4_INPUT {
+    UINT32 Magic;
+    UINT32 StructSize;
+
+    UINT32 EnableEntryPreflightOnce;
+    UINT32 AcknowledgeRisk;
+
+    UINT32 RequireAllCpus;
+    UINT32 RequireNoVmlaunch;
+    UINT32 RequireNoVmresume;
+    UINT32 RequireNoGuestEntry;
+
+    UINT32 RequireReadback;
+    UINT32 RequireVmEntryValidation;
+    UINT32 Reserved0;
+    UINT32 Reserved1;
+} APPEX_51S_VMCS4_INPUT;
+
+typedef APPEX_51S_VMCS4_INPUT *PAPPEX_51S_VMCS4_INPUT;
+
+typedef struct _APPEX_51S_VMCS4_RESULT {
+    UINT32 Magic;
+    UINT32 StructSize;
+    UINT32 StatusCode;
+    UINT32 Version;
+
+    UINT32 CpuCount;
+    UINT32 EnteredCount;
+    UINT32 CompletedCount;
+    UINT32 ExpectedCpuCount;
+
+    UINT64 EnteredMask;
+    UINT64 CompletedMask;
+    UINT64 ExpectedCpuMask;
+
+    UINT32 BlockedByGate;
+    UINT32 InvalidInput;
+    UINT32 RequireAllCpusFailed;
+    UINT32 GateAllowed;
+
+    UINT32 VmxonAttemptedCount;
+    UINT32 VmxonSucceededCount;
+    UINT32 VmxoffAttemptedCount;
+    UINT32 VmxoffSucceededCount;
+
+    UINT32 VmclearAttemptedCount;
+    UINT32 VmclearSucceededCount;
+    UINT32 VmptrldAttemptedCount;
+    UINT32 VmptrldSucceededCount;
+
+    UINT32 ControlWriteAttemptedCount;
+    UINT32 ControlWriteSucceededCount;
+    UINT32 ControlReadbackSucceededCount;
+    UINT32 HostWriteAttemptedCount;
+
+    UINT32 HostWriteSucceededCount;
+    UINT32 HostReadbackSucceededCount;
+    UINT32 GuestWriteAttemptedCount;
+    UINT32 GuestWriteSucceededCount;
+
+    UINT32 GuestReadbackSucceededCount;
+    UINT32 SegmentWriteAttemptedCount;
+    UINT32 SegmentWriteSucceededCount;
+    UINT32 SegmentReadbackSucceededCount;
+
+    UINT32 FullVmcsSetupSucceededCount;
+    UINT32 FullVmcsReadbackSucceededCount;
+    UINT32 ControlValidationSucceededCount;
+    UINT32 HostValidationSucceededCount;
+
+    UINT32 GuestValidationSucceededCount;
+    UINT32 SegmentValidationSucceededCount;
+    UINT32 Cr0FixedValidationSucceededCount;
+    UINT32 Cr4FixedValidationSucceededCount;
+
+    UINT32 RflagsValidationSucceededCount;
+    UINT32 ActivityStateValidationSucceededCount;
+    UINT32 InterruptibilityValidationSucceededCount;
+    UINT32 TrValidationSucceededCount;
+
+    UINT32 LdtrValidationSucceededCount;
+    UINT32 GdtrIdtrValidationSucceededCount;
+    UINT32 VmEntryPreflightSucceededCount;
+    UINT32 EntryPreflightClassification;
+
+    UINT32 FutureVmlaunchReady;
+    UINT32 FutureVmlaunchBlockedReason;
+    UINT32 Cr4SetSucceededCount;
+    UINT32 Cr4RestoredCount;
+
+    UINT32 RegionAllocatedCount;
+    UINT32 RegionFreedCount;
+    UINT32 VmcsAllocatedCount;
+    UINT32 VmcsFreedCount;
+
+    UINT32 VmlaunchAttemptedCount;
+    UINT32 VmresumeAttemptedCount;
+    UINT32 GuestEnteredCount;
+    UINT32 InputEnableReceived;
+
+    UINT32 AcknowledgeRiskReceived;
+    UINT32 RequireAllCpusReceived;
+    UINT32 RequireNoVmlaunchReceived;
+    UINT32 RequireNoVmresumeReceived;
+
+    UINT32 RequireNoGuestEntryReceived;
+    UINT32 RequireReadbackReceived;
+    UINT32 RequireVmEntryValidationReceived;
+    UINT32 Reserved0;
+
+    UINT64 FailureMask;
+    UINT64 ReadbackFailureMask;
+    UINT64 ValidationFailureMask;
+    UINT64 CleanupFailureMask;
+
+    UINT64 FirstFailureCpu;
+    UINT64 FirstFailureStep;
+    UINT64 FirstFailureStatus;
+    UINT64 FirstVmInstructionError;
+
+    UINT64 ControlWriteMask;
+    UINT64 HostWriteMask;
+    UINT64 GuestWriteMask;
+    UINT64 SegmentWriteMask;
+
+    UINT64 ControlReadbackMask;
+    UINT64 HostReadbackMask;
+    UINT64 GuestReadbackMask;
+    UINT64 SegmentReadbackMask;
+
+    UINT64 ControlValidationMask;
+    UINT64 HostValidationMask;
+    UINT64 GuestValidationMask;
+    UINT64 SegmentValidationMask;
+
+    UINT64 EntryPreflightValidationMask;
+    UINT64 VmxonSucceededMask;
+    UINT64 VmclearSucceededMask;
+    UINT64 VmptrldSucceededMask;
+
+    UINT64 VmxoffSucceededMask;
+    UINT64 Cr4RestoredMask;
+    UINT64 VmxonRegionFreedMask;
+    UINT64 VmcsRegionFreedMask;
+} APPEX_51S_VMCS4_RESULT;
+
+typedef APPEX_51S_VMCS4_RESULT *PAPPEX_51S_VMCS4_RESULT;
+
+// Handler declaration (defined in appex_51s_vmcs4.c)
+NTSTATUS
+AppexHandle51sVmcs4EntryPreflight(
     PIRP Irp, PIO_STACK_LOCATION irpSp, ULONG inputLength, ULONG outputLength,
     PVOID *outputBuffer, ULONG *bytesReturned
 );
