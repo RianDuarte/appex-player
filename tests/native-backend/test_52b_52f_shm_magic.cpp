@@ -86,6 +86,12 @@ typedef struct _APPEX_52B52F_RESULT {
     UINT32 Fix2GlobalGuardClearedOnAllFailures;
     UINT32 Fix2LegacyPathsSharedMemoryDisabled;
     UINT32 Fix2SourceRiskAuditPass;
+    UINT32 PostCleanupStatusUsesSnapshot;
+    UINT32 HandlerDoesNotMapFreedResource;
+    UINT32 ResultDoesNotDependOnZeroedContext;
+    UINT32 PostCleanupPassConditionUsesCopiedValues;
+    UINT32 MapResourceStateNotUsedAfterCleanup;
+    UINT32 RuntimeResultSnapshotContractPassed;
     UINT32 Legacy52aCompatibilityPassed;
     UINT32 Regression51zPassed;
     UINT32 VmxonSucceededCount;
@@ -221,16 +227,41 @@ int main(int argc, char* argv[])
             explicitMode = true;
             validBlockedRequest = true;
             fix2Mode = true;
+        } else if (strcmp(argv[i], "--fix3-lifetime-contract-audit") == 0) {
+            explicitMode = true;
+            validBlockedRequest = true;
+            fix2Mode = true;
+        } else if (strcmp(argv[i], "--fix4-post-cleanup-status-audit") == 0) {
+            explicitMode = true;
+            validBlockedRequest = true;
+            fix2Mode = true;
         }
     }
 
     if (!explicitMode) {
-        printf("usage: test_52b_52f_shm_magic.exe --blocked | --audit-only | --fix1-safety-audit | --fix2-safety-audit\n");
+        printf("usage: test_52b_52f_shm_magic.exe --blocked | --audit-only | --fix1-safety-audit | --fix2-safety-audit | --fix3-lifetime-contract-audit | --fix4-post-cleanup-status-audit\n");
         return 2;
     }
 
-    printf("=== 5.2B-FIX2 Source Risk Reduction Audit ===\n");
-    printf("Mode: %s\n\n", fix2Mode ? "FIX2-SAFETY-AUDIT" : (validBlockedRequest ? "FIX1-SAFETY-AUDIT" : "BLOCKED-INVALID-INPUT"));
+    bool fix4Mode = false;
+    const char* modeLabel = "BLOCKED-INVALID-INPUT";
+    if (validBlockedRequest) {
+        modeLabel = fix2Mode ? "FIX2-SAFETY-AUDIT" : "FIX1-SAFETY-AUDIT";
+    }
+    for (int i = 1; i < argc; ++i) {
+        if (strcmp(argv[i], "--fix3-lifetime-contract-audit") == 0) {
+            modeLabel = "FIX3-LIFETIME-CONTRACT-AUDIT";
+            break;
+        }
+        if (strcmp(argv[i], "--fix4-post-cleanup-status-audit") == 0) {
+            modeLabel = "FIX4-POST-CLEANUP-STATUS-AUDIT";
+            fix4Mode = true;
+            break;
+        }
+    }
+
+    printf("=== 5.2B-FIX4 Post-Cleanup Status Checker Audit ===\n");
+    printf("Mode: %s\n\n", modeLabel);
 
     HANDLE h = CreateFileW(APPEX_DEVICE, GENERIC_READ | GENERIC_WRITE, 0, NULL,
                            OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
@@ -308,6 +339,25 @@ int main(int argc, char* argv[])
         check_eq64("Fix2GlobalGuardClearedOnAllFailures", r.Fix2GlobalGuardClearedOnAllFailures, 1);
         check_eq64("Fix2LegacyPathsSharedMemoryDisabled", r.Fix2LegacyPathsSharedMemoryDisabled, 1);
         check_eq64("Fix2SourceRiskAuditPass", r.Fix2SourceRiskAuditPass, 1);
+    }
+
+    // 5.2B-FIX3: verify no read-after-free and contract compliance
+    if (validBlockedRequest && fix2Mode) {
+        check_true("SharedMemoryNotReadAfterFree", r.SharedMemoryNotReadAfterFree == 1);
+        check_true("SharedMemoryVaZeroedWhenFreed", r.SharedMemoryVa == 0 || r.SharedMemoryFreedByContext == 0);
+        check_true("NoVmlaunchForEnabled", r.VmlaunchAttemptedCount == 0);
+        check_true("NoVmresumeAttempted", r.VmresumeAttemptedCount == 0);
+        check_true("NoGuestEntered", r.GuestEnteredCount == 0);
+    }
+
+    // 5.2B-FIX4: verify post-cleanup status checker uses snapshot, not freed context
+    if (validBlockedRequest && fix2Mode && fix4Mode) {
+        check_true("PostCleanupStatusUsesSnapshot", r.PostCleanupStatusUsesSnapshot == 1);
+        check_true("HandlerDoesNotMapFreedResource", r.HandlerDoesNotMapFreedResource == 1);
+        check_true("ResultDoesNotDependOnZeroedContext", r.ResultDoesNotDependOnZeroedContext == 1);
+        check_true("PostCleanupPassConditionUsesCopiedValues", r.PostCleanupPassConditionUsesCopiedValues == 1);
+        check_true("MapResourceStateNotUsedAfterCleanup", r.MapResourceStateNotUsedAfterCleanup == 1);
+        check_true("RuntimeResultSnapshotContractPassed", r.RuntimeResultSnapshotContractPassed == 1);
     }
 
     if (failCount) {

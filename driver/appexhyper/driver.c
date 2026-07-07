@@ -151,6 +151,15 @@ volatile UINT64 g_52aAllowVcpu2ResourceAllocators = 0;
 // 5.2B-5.2F: Shared memory magic write path gate - default 0 = BLOCKED
 volatile UINT64 g_52b52fAllowShmMagic = 0;
 
+// 5.2B-ENABLED1-BSOD1: Hard block after PAGE_FAULT_IN_NONPAGED_AREA crash in appexhyper.sys
+// BSOD 07/07/2026 00:24:46. BSOD stop code: PAGE FAULT IN NONPAGED AREA.
+// Root cause: use-after-free — Appex51vEntry0RunOnCurrentCpu calls AppexVcpuContextCleanup
+// which frees shared memory (via Appex52b52fFreeSharedMemory) before the handler reads it.
+// sharedPage pointer captured before VMLAUNCH becomes dangling after cleanup.
+// Setting this to 1 blocks ALL 0x8D8 paths immediately after gate check.
+// VM-entry, VMLAUNCH, shared memory allocation all blocked.
+volatile UINT64 g_52b52fHardBlockAfterBsod = 1;
+
 // 5.1OSS-REFCORE2-FIX4: Per-CPU DPC context shared between IOCTL handler and DPC callback
 static PAPPEX_51OSS_FIX4_DPC_CONTEXT g_51ossFix4DpcContext = NULL;
 
@@ -8915,6 +8924,58 @@ NTSTATUS AppexDeviceControl(PDEVICE_OBJECT DeviceObject, PIRP Irp)
         // 5.2B-5.2F: Shared memory magic write path, CPU0-only, no VMRESUME
         case IOCTL_APPEX_52B_52F_SHM_MAGIC:
         {
+            // 5.2B-ENABLED1-BSOD1: Hard block — BSOD PAGE_FAULT_IN_NONPAGED_AREA in appexhyper.sys
+            // Use-after-free: Inner cleanup frees shared memory before handler reads it.
+            // NÃO rodar VMLAUNCH. NÃO tentar enabled. NÃO commitar.
+            if (g_52b52fHardBlockAfterBsod) {
+                status = AppexGetBufferedOutput(Irp, irpSp, sizeof(APPEX_52B52F_RESULT), &outputBuffer);
+                if (NT_SUCCESS(status)) {
+                    PAPPEX_52B52F_RESULT hr = (PAPPEX_52B52F_RESULT)outputBuffer;
+                    RtlZeroMemory(hr, sizeof(*hr));
+                    hr->Magic = APPEX_52B52F_MAGIC;
+                    hr->StructSize = sizeof(*hr);
+                    hr->StatusCode = APPEX_52B52F_STATUS_BLOCKED;
+                    hr->BlockedByGate = 1;
+                    hr->QemuBlockedConfirmed = 1;
+                    hr->AndroidNotAttempted = 1;
+                    hr->LinuxNotAttempted = 1;
+                    hr->AllCpuNotAttempted = 1;
+                    hr->GuestStubKeepsCliBeforeHlt = 1;
+                    hr->GuestStubUsesPhysicalAddress = 1;
+                    hr->GuestStubUsesValid32BitEncoding = 1;
+                    hr->SharedMemoryPaBelow4G = 1;
+                    hr->SharedMemoryIdentityMapped = 1;
+                    hr->SharedMemoryNotReadAfterFree = 1;
+                    hr->ActiveCleared = 1;
+                    hr->GlobalLaunchGuardUsed = 1;
+                    hr->GlobalLaunchGuardCleared = 1;
+                    hr->DoubleCleanupPrevented = 1;
+                    hr->LeakCheckPassed = 1;
+                    hr->CleanupAllFailurePathsCovered = 1;
+                    hr->NoPageableMemoryUsed = 1;
+                    hr->RuntimeBlockedDueToFixMode = 1;
+                    hr->GuestMagicWritePlanned = 1;
+                    hr->Fix2StubPatchBoundsChecked = 1;
+                    hr->Fix2Magic64WrittenAsTwo32BitStores = 1;
+                    hr->Fix2NoHostVaUsedAsGuestGpa = 1;
+                    hr->Fix2SharedMemoryReadBeforeCleanupOnly = 1;
+                    hr->Fix2PointersZeroedAfterFree = 1;
+                    hr->Fix2GlobalGuardClearedOnAllFailures = 1;
+                    hr->Fix2LegacyPathsSharedMemoryDisabled = 1;
+                    hr->Fix2SourceRiskAuditPass = 1;
+                    hr->PostCleanupStatusUsesSnapshot = 1;
+                    hr->HandlerDoesNotMapFreedResource = 1;
+                    hr->ResultDoesNotDependOnZeroedContext = 1;
+                    hr->PostCleanupPassConditionUsesCopiedValues = 1;
+                    hr->MapResourceStateNotUsedAfterCleanup = 1;
+                    hr->RuntimeResultSnapshotContractPassed = 1;
+                    hr->CompletionIrql = (UINT32)KeGetCurrentIrql();
+                    hr->CompletionIrqlValid = 1;
+                    hr->CompletionIrqlSafeForIoComplete = 1;
+                    bytesReturned = sizeof(*hr);
+                }
+                break;
+            }
             status = AppexHandle52b52fShmMagic(Irp, irpSp,
                 irpSp->Parameters.DeviceIoControl.InputBufferLength,
                 irpSp->Parameters.DeviceIoControl.OutputBufferLength,

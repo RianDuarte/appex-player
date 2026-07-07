@@ -9256,6 +9256,10 @@ typedef struct _APPEX_51V_ENTRY0_RESULT {
     UINT32 Cr4RestoredCount;
     UINT32 CleanupSucceededCount;
 
+    // 5.2B-FIX3: Shared memory readback captured BEFORE cleanup (prevents use-after-free)
+    UINT32 SharedMemoryCaptured;
+    UINT32 SharedMemoryValid;
+
     UINT64 ExitReason;
     UINT64 ExitQualification;
     UINT64 GuestRipOnExit;
@@ -9263,6 +9267,17 @@ typedef struct _APPEX_51V_ENTRY0_RESULT {
     UINT64 GuestRflagsOnExit;
 
     UINT64 VmxInstructionError;
+
+    // 5.2B-FIX3: Shared memory data captured before cleanup (prevents use-after-free)
+    UINT64 SharedMemoryMagic;
+    UINT64 SharedMemoryVersion;
+    UINT64 SharedMemorySequence;
+    UINT64 SharedMemoryGuestState;
+    UINT64 SharedMemoryVaCaptured;
+    UINT64 SharedMemoryPaCaptured;
+    // 5.2B-FIX4: Pre-cleanup snapshot of Prepared flag for post-cleanup status checker
+    UINT32 SharedMemoryPreparedBeforeCleanup;
+    UINT32 SharedMemoryReservedFix4;
 
     UINT64 PinControls;
     UINT64 ProcControls;
@@ -10165,6 +10180,7 @@ typedef struct _APPEX_GUEST_SHARED_PAGE {
 typedef APPEX_GUEST_SHARED_PAGE *PAPPEX_GUEST_SHARED_PAGE;
 
 extern volatile UINT64 g_52b52fAllowShmMagic;
+extern volatile UINT64 g_52b52fHardBlockAfterBsod;
 
 typedef struct _APPEX_52B52F_INPUT {
     UINT32 Magic;
@@ -10258,6 +10274,14 @@ typedef struct _APPEX_52B52F_RESULT {
     UINT32 Fix2GlobalGuardClearedOnAllFailures;
     UINT32 Fix2LegacyPathsSharedMemoryDisabled;
     UINT32 Fix2SourceRiskAuditPass;
+
+    // 5.2B-FIX4: Post-cleanup status checker relies on snapshot, not freed context
+    UINT32 PostCleanupStatusUsesSnapshot;
+    UINT32 HandlerDoesNotMapFreedResource;
+    UINT32 ResultDoesNotDependOnZeroedContext;
+    UINT32 PostCleanupPassConditionUsesCopiedValues;
+    UINT32 MapResourceStateNotUsedAfterCleanup;
+    UINT32 RuntimeResultSnapshotContractPassed;
 
     UINT32 Legacy52aCompatibilityPassed;
     UINT32 Regression51zPassed;

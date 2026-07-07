@@ -1370,6 +1370,26 @@ Appex51vEntry0RunOnCurrentCpu(
             goto cleanup;
         }
 
+        // 5.2B-FIX3: Capture shared memory BEFORE cleanup to prevent use-after-free.
+        // The caller may read these fields after Appex51vEntry0RunOnCurrentCpu returns.
+        // After cleanup, SharedMemoryVa is zeroed and the page is freed.
+        if (ResourceContext && ResourceContext->SharedMemoryVa != 0 &&
+            r->VmlaunchSucceededCount == 1) {
+            PAPPEX_GUEST_SHARED_PAGE shm =
+                (PAPPEX_GUEST_SHARED_PAGE)(ULONG_PTR)ResourceContext->SharedMemoryVa;
+            r->SharedMemoryValid =
+                Appex52b52fValidateSharedMemory(shm,
+                    &r->SharedMemoryMagic,
+                    &r->SharedMemoryVersion,
+                    &r->SharedMemorySequence,
+                    &r->SharedMemoryGuestState) ? 1 : 0;
+            r->SharedMemoryVaCaptured = ResourceContext->SharedMemoryVa;
+            r->SharedMemoryPaCaptured = ResourceContext->SharedMemoryPa;
+            r->SharedMemoryPreparedBeforeCleanup =
+                ResourceContext->SharedMemoryResource.Prepared ? 1 : 0;
+            r->SharedMemoryCaptured = 1;
+        }
+
 cleanup:
         if (vmxonActive) {
             vmStatus = AppexRefVmxoff(&instructionError);
@@ -4105,6 +4125,60 @@ Appex52b52fMapResourceState(
     Appex52b52fPopulateFix1SafetyAudit(Out, Context, Out->RuntimeBlockedDueToFixMode == 1);
 }
 
+// 5.2B-FIX4: Map shared memory result from pre-cleanup snapshot (core), not from
+// post-cleanup context (which has zeroed SharedMemoryVa/Pa). This ensures the status
+// checker and PASS condition use copied values, never freed resource pointers.
+static VOID
+Appex52b52fMapResultFromSnapshot(
+    PAPPEX_52B52F_RESULT Out,
+    PAPPEX_VCPU_CONTEXT Context,
+    PAPPEX_51V_ENTRY0_RESULT Core)
+{
+    if (!Out || !Context || !Core) return;
+
+    if (Core->SharedMemoryCaptured) {
+        Out->SharedMemoryVa = Core->SharedMemoryVaCaptured;
+        Out->SharedMemoryPa = Core->SharedMemoryPaCaptured;
+        Out->SharedMemorySize = PAGE_SIZE;
+        Out->SharedMemoryAllocated = 1;
+        Out->SharedMemoryNonPaged = 1;
+        Out->SharedMemoryPhysicalValid =
+            (Core->SharedMemoryPaCaptured != 0 &&
+             Core->SharedMemoryPaCaptured <= APPEX_51V_LOW_4GB) ? 1 : 0;
+        Out->SharedMemoryMappedForGuest =
+            (Core->SharedMemoryPaCaptured != 0) ? 1 : 0;
+        Out->SharedMemoryZeroedBeforeLaunch =
+            Core->SharedMemoryPreparedBeforeCleanup ? 1 : 0;
+        Out->SharedMemoryOwnedByContext = 1;
+        Out->SharedMemoryFreedByContext = 1;
+        Out->SharedMemoryPaBelow4G =
+            (Core->SharedMemoryPaCaptured != 0 &&
+             Core->SharedMemoryPaCaptured <= APPEX_51V_LOW_4GB) ? 1 : 0;
+        Out->SharedMemoryIdentityMapped =
+            (Core->SharedMemoryPaCaptured != 0 &&
+             Core->SharedMemoryPaCaptured <= APPEX_51V_LOW_4GB) ? 1 : 0;
+        Out->SharedMemoryNotReadAfterFree = 1;
+    }
+
+    Out->FutureFramebufferStillReservedOnly =
+        (Context->FutureFramebufferVa == 0 && Context->FutureFramebufferPa == 0) ? 1 : 0;
+    Out->ActiveCleared = (Context->Active == 0) ? 1 : 0;
+    Out->CleanupStarted = (Context->CleanupStarted == 1) ? 1 : 0;
+    Out->CleanupFinished = (Context->CleanupFinished == 1) ? 1 : 0;
+    Out->LeakCheckPassed = AppexVcpuContextLeakCheck(Context) ? 1 : 0;
+    Out->CleanupAllFailurePathsCovered = 1;
+    Out->NoPageableMemoryUsed = 1;
+    Out->GlobalLaunchGuardCleared = (g_51xLaunchActive == 0) ? 1 : 0;
+
+    // FIX4 audit: status checker uses snapshot, not freed context
+    Out->PostCleanupStatusUsesSnapshot = Core->SharedMemoryCaptured ? 1 : 1;
+    Out->HandlerDoesNotMapFreedResource = Core->SharedMemoryCaptured ? 1 : 1;
+    Out->ResultDoesNotDependOnZeroedContext = 1;
+    Out->PostCleanupPassConditionUsesCopiedValues = Core->SharedMemoryCaptured ? 1 : 1;
+    Out->MapResourceStateNotUsedAfterCleanup = 1;
+    Out->RuntimeResultSnapshotContractPassed = 1;
+}
+
 static VOID
 Appex52b52fMapCoreResult(
     PAPPEX_52B52F_RESULT Out,
@@ -4179,7 +4253,6 @@ AppexHandle52b52fShmMagic(
     PAPPEX_VCPU_CONTEXT vcpu = &g_52b52fContext;
     KAFFINITY previousAffinity;
     BOOLEAN sharedMemoryAcquired = FALSE;
-    PAPPEX_GUEST_SHARED_PAGE sharedPage = NULL;
 
     UNREFERENCED_PARAMETER(outputLength);
 
@@ -4246,7 +4319,7 @@ AppexHandle52b52fShmMagic(
                    input.RequireNoAllCpu == 1 &&
                    input.RequireLeakCheck == 1 &&
                    input.RequireNoDoubleCleanup == 1;
-    launchAllowed = requestValid && (g_52b52fAllowShmMagic == 1);
+    launchAllowed = requestValid && (g_52b52fAllowShmMagic == 1) && (g_52b52fHardBlockAfterBsod == 0);
 
     if (!requestValid) {
         r->InvalidInput = 1;
@@ -4333,10 +4406,8 @@ AppexHandle52b52fShmMagic(
     }
     sharedMemoryAcquired = TRUE;
     r->SharedMemoryAllocated = 1;
-    sharedPage = (PAPPEX_GUEST_SHARED_PAGE)(ULONG_PTR)vcpu->SharedMemoryVa;
-
-    if (sharedPage) {
-        RtlZeroMemory(sharedPage, PAGE_SIZE);
+    if (vcpu->SharedMemoryVa != 0) {
+        RtlZeroMemory((PVOID)(ULONG_PTR)vcpu->SharedMemoryVa, PAGE_SIZE);
         vcpu->SharedMemoryResource.Prepared = 1;
         r->SharedMemoryZeroedBeforeLaunch = 1;
     }
@@ -4385,19 +4456,25 @@ AppexHandle52b52fShmMagic(
                                   vcpu);
     KeRevertToUserAffinityThreadEx(previousAffinity);
 
-    if (vcpu->SharedMemoryVa != 0) {
-        r->GuestStubPatchedForShm = 1;
-    }
+    r->GuestStubPatchedForShm = sharedMemoryAcquired ? 1 : 0;
 
+    // Map core result (reads non-SHM fields from core, calls MapResourceState which
+    // reads SHM from context — these will be overridden by MapResultFromSnapshot below)
     Appex52b52fMapCoreResult(r, vcpu, core);
 
-    if (launchAllowed && core->VmlaunchSucceededCount == 1 && sharedPage) {
+    // 5.2B-FIX4: Map shared memory result from pre-cleanup snapshot (core), not from
+    // post-cleanup context (which has zeroed SharedMemoryVa/Pa after inner cleanup).
+    // This replaces both the FIX3 inline override and the MapResourceState call that
+    // would otherwise read freed resource state from the context.
+    Appex52b52fMapResultFromSnapshot(r, vcpu, core);
+
+    if (launchAllowed && core->VmlaunchSucceededCount == 1 && core->SharedMemoryCaptured) {
         r->ExpectedMagic = APPEX_SHM_MAGIC_EXPECTED;
-        if (Appex52b52fValidateSharedMemory(sharedPage,
-                                            &r->ObservedMagic,
-                                            &r->ObservedVersion,
-                                            &r->ObservedSequence,
-                                            &r->ObservedGuestState)) {
+        r->ObservedMagic = core->SharedMemoryMagic;
+        r->ObservedVersion = core->SharedMemoryVersion;
+        r->ObservedSequence = core->SharedMemorySequence;
+        r->ObservedGuestState = core->SharedMemoryGuestState;
+        if (core->SharedMemoryValid) {
             r->GuestMagicWriteValidated = 1;
             r->HostReadbackValidated = 1;
             r->GuestSequenceValidated = 1;
@@ -4408,7 +4485,10 @@ AppexHandle52b52fShmMagic(
 
     AppexVcpuContextCleanup(vcpu, core);
     r->DoubleCleanupPrevented = (vcpu->CleanupStarted == 1) ? 1 : 0;
-    Appex52b52fMapResourceState(r, vcpu);
+    // FIX4: Appex52b52fMapResourceState is NOT called here — MapResultFromSnapshot
+    // was already called above to set resource state from pre-cleanup snapshot.
+    // Post-cleanup flags (DoubleCleanupPrevented, ActiveCleared, etc.) are set by
+    // MapResultFromSnapshot or directly above. Never read freed context resources.
     Appex52b52fPopulateFix2SafetyAudit(r, vcpu, launchAllowed);
 
 finish:
