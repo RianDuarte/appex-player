@@ -141,12 +141,12 @@ AppexBootfast3b2BuildSegmentDiagProtectedTss(
     Seg->Selector = Selector;
     Seg->Base = Base;
     Seg->Limit = Limit;
-    Seg->AccessRights = 0x89;
+    Seg->AccessRights = 0x8B;
 
     Seg->Present = 1;
     Seg->Unusable = 0;
     Seg->S = 0;
-    Seg->Type = 0x9;
+    Seg->Type = 0xB;
     Seg->Dpl = 0;
     Seg->Db = 0;
     Seg->G = 0;

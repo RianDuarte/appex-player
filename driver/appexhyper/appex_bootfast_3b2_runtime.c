@@ -380,7 +380,7 @@ AppexBootfast3b2RunVmlaunch1HltOnce(
             Result->GuestDsAccessRights = 0xC093;
             Result->GuestEsAccessRights = 0xC093;
             Result->GuestSsAccessRights = 0xC093;
-            Result->GuestTrAccessRights = 0x89;
+            Result->GuestTrAccessRights = 0x8B;
             Result->GuestLdtrAccessRights = 0x10000;
             Result->GuestGdtrBase = guestContract.GdtrBase;
             Result->GuestGdtrLimit = guestContract.GdtrLimit;
@@ -545,7 +545,7 @@ AppexBootfast3b2RunVmlaunch1HltOnce(
             APPEX_REF_VMCS_GUEST_PENDING_DBG, 0,
             APPEX_REF_VMCS_GUEST_DR7, 0x400ULL,
             APPEX_REF_VMCS_GUEST_DEBUGCTL, 0,
-            APPEX_REF_VMCS_GUEST_PAT, __readmsr(0x277),
+            APPEX_REF_VMCS_GUEST_PAT, 0x0007040600070406ULL,
             APPEX_REF_VMCS_GUEST_EFER, 0,
             APPEX_REF_VMCS_GUEST_SYSENTER_CS, (UINT32)0,
             APPEX_REF_VMCS_GUEST_SYSENTER_ESP, (UINT64)0,
@@ -577,7 +577,7 @@ AppexBootfast3b2RunVmlaunch1HltOnce(
             APPEX_REF_VMCS_GUEST_TR_SEL, (UINT64)guestContract.TrSelector,
             APPEX_REF_VMCS_GUEST_TR_BASE, tssGpa,
             APPEX_REF_VMCS_GUEST_TR_LIMIT, 0x67ULL,
-            APPEX_REF_VMCS_GUEST_TR_ACCESS, 0x89ULL,
+            APPEX_REF_VMCS_GUEST_TR_ACCESS, 0x8BULL,
             APPEX_REF_VMCS_GUEST_LDTR_SEL, 0,
             APPEX_REF_VMCS_GUEST_LDTR_BASE, 0,
             APPEX_REF_VMCS_GUEST_LDTR_LIMIT, 0,

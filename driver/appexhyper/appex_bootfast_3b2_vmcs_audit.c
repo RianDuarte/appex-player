@@ -56,7 +56,7 @@ AppexBootfast3b2BuildVmcsAuditOffline(
     Audit->GuestTrSelector = 0x18;
     Audit->GuestTrBase = Plan->GuestRsp;
     Audit->GuestTrLimit = 0x67;
-    Audit->GuestTrAccessRights = 0x89;
+    Audit->GuestTrAccessRights = 0x8B;
     Audit->GuestLdtrSelector = 0;
     Audit->GuestLdtrBase = 0;
     Audit->GuestLdtrLimit = 0;
