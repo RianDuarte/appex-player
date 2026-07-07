@@ -55,3 +55,37 @@ BOOLEAN
 AppexVcpuRunContextValidateMetadataOnly(
     const APPEX_VCPU_RUN_CONTEXT* Context
 );
+
+__declspec(code_seg("PAGE"))
+NTSTATUS
+AppexHostStackAllocateDedicated(
+    PAPPEX_HOST_STACK Stack,
+    UINT32 CpuIndex,
+    UINT32 VcpuId,
+    SIZE_T RequestedSize
+);
+
+__declspec(code_seg("PAGE"))
+BOOLEAN
+AppexHostStackValidateDedicated(
+    const APPEX_HOST_STACK* Stack
+);
+
+__declspec(code_seg("PAGE"))
+VOID
+AppexHostStackFreeDedicated(
+    PAPPEX_HOST_STACK Stack
+);
+
+__declspec(code_seg("PAGE"))
+UINT64
+AppexHostStackGetVmcsHostRspCandidate(
+    const APPEX_HOST_STACK* Stack
+);
+
+__declspec(code_seg("PAGE"))
+BOOLEAN
+AppexHostStackValidateRspCandidate(
+    const APPEX_HOST_STACK* Stack,
+    UINT64 CandidateRsp
+);

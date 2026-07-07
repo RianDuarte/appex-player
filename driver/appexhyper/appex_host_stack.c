@@ -20,7 +20,7 @@ AppexHostStackInitMetadataOnly(
     RtlZeroMemory(Stack, sizeof(*Stack));
     Stack->Magic = APPEX_HOST_STACK_MAGIC;
     Stack->Version = APPEX_VMX_CONTEXT_VERSION;
-    Stack->StackSize = APPEX_HOST_STACK_SIZE;
+    Stack->AllocationSize = APPEX_HOST_STACK_SIZE;
     Stack->StackTop = 0;
     Stack->StackBottom = 0;
     Stack->CanaryLow = APPEX_HOST_STACK_CANARY_LOW;
@@ -30,6 +30,12 @@ AppexHostStackInitMetadataOnly(
     Stack->Allocated = 0;
     Stack->Armed = 0;
     Stack->InUse = 0;
+    Stack->CanaryOffsetLow = 0;
+    Stack->CanaryOffsetHigh = 0;
+    Stack->Poisoned = 0;
+    Stack->Freed = 0;
+    Stack->LastValidationStatus = 0;
+    Stack->AllocationTag = APPEX_HOST_STACK_TAG;
     Stack->LastHostRspBeforeEntry = 0;
     Stack->LastHostRspAfterExit = 0;
     Stack->LastHostRip = 0;
@@ -59,7 +65,7 @@ AppexHostStackValidateMetadataOnly(
         return FALSE;
     }
 
-    if (Stack->StackSize != APPEX_HOST_STACK_SIZE) {
+    if (Stack->AllocationSize != APPEX_HOST_STACK_SIZE) {
         return FALSE;
     }
 
@@ -236,6 +242,274 @@ AppexVcpuRunContextValidateMetadataOnly(
     }
 
     if (!AppexVmxTransitionContextValidateMetadataOnly(&Context->TransitionContext)) {
+        return FALSE;
+    }
+
+    return TRUE;
+}
+
+__declspec(code_seg("PAGE"))
+NTSTATUS
+AppexHostStackAllocateDedicated(
+    PAPPEX_HOST_STACK Stack,
+    UINT32 CpuIndex,
+    UINT32 VcpuId,
+    SIZE_T RequestedSize
+)
+{
+    SIZE_T allocSize;
+    UINT8* rawVa;
+    UINT64 alignedStackTop;
+    UINT64 alignedStackBottom;
+
+    PAGED_CODE();
+
+    if (Stack == NULL) {
+        return STATUS_INVALID_PARAMETER;
+    }
+
+    if (RequestedSize < APPEX_HOST_STACK_MIN_SIZE) {
+        RequestedSize = APPEX_HOST_STACK_DEFAULT_SIZE;
+    }
+
+    if (RequestedSize > APPEX_HOST_STACK_MAX_SIZE) {
+        return STATUS_INVALID_PARAMETER_3;
+    }
+
+    allocSize = RequestedSize;
+
+    rawVa = (UINT8*)ExAllocatePool2(POOL_FLAG_NON_PAGED, allocSize, APPEX_HOST_STACK_POOL_TAG);
+    if (rawVa == NULL) {
+        return STATUS_INSUFFICIENT_RESOURCES;
+    }
+
+    RtlZeroMemory(rawVa, allocSize);
+
+    RtlZeroMemory(Stack, sizeof(*Stack));
+    Stack->Magic = APPEX_HOST_STACK_MAGIC;
+    Stack->Version = APPEX_VMX_CONTEXT_VERSION;
+    Stack->StackVa = (UINT64)rawVa;
+    Stack->AllocationSize = allocSize;
+    Stack->AllocationTag = APPEX_HOST_STACK_TAG;
+
+    alignedStackBottom = ((UINT64)rawVa + 15) & ~(UINT64)15;
+    alignedStackTop = alignedStackBottom + (allocSize & ~(UINT64)15) - 16;
+
+    Stack->StackBottom = alignedStackBottom;
+    Stack->StackTop = alignedStackTop;
+
+    Stack->CanaryLow = APPEX_HOST_STACK_CANARY_LOW;
+    Stack->CanaryHigh = APPEX_HOST_STACK_CANARY_HIGH;
+    Stack->CanaryOffsetLow = alignedStackBottom;
+    Stack->CanaryOffsetHigh = alignedStackTop;
+
+    *(volatile UINT64*)Stack->CanaryOffsetLow = APPEX_HOST_STACK_CANARY_LOW;
+    *(volatile UINT64*)Stack->CanaryOffsetHigh = APPEX_HOST_STACK_CANARY_HIGH;
+
+    Stack->OwnerCpu = CpuIndex;
+    Stack->OwnerVcpuId = VcpuId;
+    Stack->Allocated = 1;
+    Stack->Armed = 0;
+    Stack->InUse = 0;
+    Stack->Poisoned = 0;
+    Stack->Freed = 0;
+    Stack->LastValidationStatus = 0;
+    Stack->LastHostRspBeforeEntry = 0;
+    Stack->LastHostRspAfterExit = 0;
+    Stack->LastHostRip = 0;
+    Stack->LastExitReason = 0;
+    Stack->TransitionCount = 0;
+
+    return STATUS_SUCCESS;
+}
+
+__declspec(code_seg("PAGE"))
+BOOLEAN
+AppexHostStackValidateDedicated(
+    const APPEX_HOST_STACK* Stack
+)
+{
+    BOOLEAN valid;
+
+    PAGED_CODE();
+
+    if (Stack == NULL) {
+        return FALSE;
+    }
+
+    valid = TRUE;
+
+    if (Stack->Magic != APPEX_HOST_STACK_MAGIC) {
+        valid = FALSE;
+    }
+
+    if (Stack->Version != APPEX_VMX_CONTEXT_VERSION) {
+        valid = FALSE;
+    }
+
+    if (Stack->Allocated != 1) {
+        valid = FALSE;
+    }
+
+    if (Stack->StackVa == 0) {
+        valid = FALSE;
+    }
+
+    if (Stack->AllocationSize < APPEX_HOST_STACK_MIN_SIZE ||
+        Stack->AllocationSize > APPEX_HOST_STACK_MAX_SIZE) {
+        valid = FALSE;
+    }
+
+    if (Stack->StackBottom >= Stack->StackTop) {
+        valid = FALSE;
+    }
+
+    if ((Stack->StackTop & 0xF) != 0) {
+        valid = FALSE;
+    }
+
+    if (Stack->CanaryLow != APPEX_HOST_STACK_CANARY_LOW) {
+        valid = FALSE;
+    }
+
+    if (Stack->CanaryHigh != APPEX_HOST_STACK_CANARY_HIGH) {
+        valid = FALSE;
+    }
+
+    if (Stack->CanaryOffsetLow != Stack->StackBottom) {
+        valid = FALSE;
+    }
+
+    if (Stack->CanaryOffsetHigh != Stack->StackTop) {
+        valid = FALSE;
+    }
+
+    if (Stack->OwnerCpu > 64) {
+        valid = FALSE;
+    }
+
+    if (*(volatile UINT64*)Stack->CanaryOffsetLow != APPEX_HOST_STACK_CANARY_LOW) {
+        valid = FALSE;
+    }
+
+    if (*(volatile UINT64*)Stack->CanaryOffsetHigh != APPEX_HOST_STACK_CANARY_HIGH) {
+        valid = FALSE;
+    }
+
+    ((PAPPEX_HOST_STACK)Stack)->LastValidationStatus = valid ? 1 : 0;
+    return valid;
+}
+
+__declspec(code_seg("PAGE"))
+VOID
+AppexHostStackFreeDedicated(
+    PAPPEX_HOST_STACK Stack
+)
+{
+    UINT8* rawVa;
+    SIZE_T size;
+
+    PAGED_CODE();
+
+    if (Stack == NULL) {
+        return;
+    }
+
+    if (Stack->Freed != 0) {
+        return;
+    }
+
+    if (Stack->Allocated == 0) {
+        return;
+    }
+
+    if (Stack->StackVa == 0) {
+        return;
+    }
+
+    rawVa = (UINT8*)Stack->StackVa;
+    size = Stack->AllocationSize;
+
+    if (size > 0 && rawVa != NULL) {
+        RtlFillMemory(rawVa, size, APPEX_HOST_STACK_POISON_PATTERN);
+    }
+
+    Stack->Magic = 0;
+    Stack->Version = 0;
+    Stack->StackVa = 0;
+    Stack->AllocationSize = 0;
+    Stack->StackTop = 0;
+    Stack->StackBottom = 0;
+    Stack->CanaryLow = 0;
+    Stack->CanaryHigh = 0;
+    Stack->CanaryOffsetLow = 0;
+    Stack->CanaryOffsetHigh = 0;
+    Stack->OwnerCpu = 0xFFFFFFFF;
+    Stack->OwnerVcpuId = 0xFFFFFFFF;
+    Stack->Allocated = 0;
+    Stack->Armed = 0;
+    Stack->InUse = 0;
+    Stack->Poisoned = 1;
+    Stack->Freed = 1;
+    Stack->LastValidationStatus = 0;
+    Stack->AllocationTag = 0;
+
+    ExFreePoolWithTag(rawVa, APPEX_HOST_STACK_POOL_TAG);
+}
+
+__declspec(code_seg("PAGE"))
+UINT64
+AppexHostStackGetVmcsHostRspCandidate(
+    const APPEX_HOST_STACK* Stack
+)
+{
+    PAGED_CODE();
+
+    if (Stack == NULL) {
+        return 0;
+    }
+
+    if (Stack->Allocated != 1) {
+        return 0;
+    }
+
+    if (Stack->StackTop == 0) {
+        return 0;
+    }
+
+    return Stack->StackTop;
+}
+
+__declspec(code_seg("PAGE"))
+BOOLEAN
+AppexHostStackValidateRspCandidate(
+    const APPEX_HOST_STACK* Stack,
+    UINT64 CandidateRsp
+)
+{
+    PAGED_CODE();
+
+    if (Stack == NULL) {
+        return FALSE;
+    }
+
+    if (CandidateRsp == 0) {
+        return FALSE;
+    }
+
+    if (CandidateRsp < Stack->StackBottom) {
+        return FALSE;
+    }
+
+    if (CandidateRsp > Stack->StackTop + 8) {
+        return FALSE;
+    }
+
+    if ((CandidateRsp & 0xF) != 0) {
+        return FALSE;
+    }
+
+    if (CandidateRsp != Stack->StackTop) {
         return FALSE;
     }
 

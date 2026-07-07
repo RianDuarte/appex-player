@@ -15,22 +15,36 @@
 #define APPEX_VCPU_RUN_CONTEXT_MAGIC       0x4E55524350565850ULL
 
 #define APPEX_HOST_STACK_MIN_SIZE          16384
+#define APPEX_HOST_STACK_MAX_SIZE          65536
+#define APPEX_HOST_STACK_DEFAULT_SIZE      16384
 #define APPEX_MAX_TRANSITION_COUNT         0xFFFFFFFF
+
+#define APPEX_HOST_STACK_TAG               'kSXA'
+#define APPEX_HOST_STACK_GUARD_PATTERN     0xCC
+#define APPEX_HOST_STACK_POISON_PATTERN    0xDD
+
+#define APPEX_HOST_STACK_POOL_TAG          'kSXA'
 
 typedef struct _APPEX_HOST_STACK {
     UINT64 Magic;
     UINT64 Version;
     UINT64 StackVa;
-    UINT64 StackSize;
+    UINT64 AllocationSize;
     UINT64 StackTop;
     UINT64 StackBottom;
     UINT64 CanaryLow;
     UINT64 CanaryHigh;
+    UINT64 CanaryOffsetLow;
+    UINT64 CanaryOffsetHigh;
     UINT32 OwnerCpu;
     UINT32 OwnerVcpuId;
     UINT32 Allocated;
     UINT32 Armed;
     UINT32 InUse;
+    UINT32 Poisoned;
+    UINT32 Freed;
+    UINT32 LastValidationStatus;
+    UINT32 AllocationTag;
     UINT64 LastHostRspBeforeEntry;
     UINT64 LastHostRspAfterExit;
     UINT64 LastHostRip;
@@ -108,6 +122,6 @@ typedef struct _APPEX_VCPU_RUN_CONTEXT {
 
 typedef APPEX_VCPU_RUN_CONTEXT *PAPPEX_VCPU_RUN_CONTEXT;
 
-C_ASSERT(sizeof(APPEX_HOST_STACK) <= 256);
+C_ASSERT(sizeof(APPEX_HOST_STACK) <= 512);
 C_ASSERT(sizeof(APPEX_VMX_TRANSITION_CONTEXT) <= 256);
-C_ASSERT(sizeof(APPEX_VCPU_RUN_CONTEXT) <= 512);
+C_ASSERT(sizeof(APPEX_VCPU_RUN_CONTEXT) <= 1024);
