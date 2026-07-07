@@ -29,6 +29,7 @@
 #include "inc/appex_ref_vmcs.h"
 #include "inc/appex_ref_ept.h"
 #include "inc/appex_ref_cpu.h"
+#include "inc/appex_vmx_single_shot_scaffold.h"
 
 extern volatile UINT64 g_49dPendingSingleInject;
 extern volatile UINT64 g_49qIoTraceIndex;
@@ -5760,6 +5761,72 @@ static NTSTATUS AppexGetBufferedOutput(PIRP Irp,
     return STATUS_SUCCESS;
 }
 
+// 5.4-FRANKENPORT4: Single-shot scaffold plan audit (audit-only, no VMX)
+static NTSTATUS AppexHandle54Frankenport4ScaffoldAudit(
+    PIRP Irp,
+    PIO_STACK_LOCATION IrpSp,
+    ULONG inputLength,
+    ULONG outputLength,
+    PVOID *outputBuffer,
+    ULONG *bytesReturned)
+{
+    PAPPEX_FRANKENPORT4_SCAFFOLD_AUDIT_RESULT result;
+    APPEX_VMX_SINGLE_SHOT_SCAFFOLD_PLAN plan;
+    NTSTATUS status;
+
+    UNREFERENCED_PARAMETER(inputLength);
+
+    status = AppexGetBufferedOutput(Irp, IrpSp, sizeof(*result), (PVOID*)&result);
+    if (!NT_SUCCESS(status) || result == NULL) {
+        return status;
+    }
+
+    RtlZeroMemory(result, sizeof(*result));
+    RtlZeroMemory(&plan, sizeof(plan));
+
+    status = AppexVmxSingleShotScaffoldBuildPlanMetadataOnly(&plan);
+    if (!NT_SUCCESS(status)) {
+        result->Magic = APPEX_FRANKENPORT4_SCAFFOLD_AUDIT_MAGIC;
+        result->Status = (UINT32)status;
+        *bytesReturned = sizeof(*result);
+        return status;
+    }
+
+    if (!AppexVmxSingleShotScaffoldValidatePlanMetadataOnly(&plan)) {
+        result->Magic = APPEX_FRANKENPORT4_SCAFFOLD_AUDIT_MAGIC;
+        result->Status = (UINT32)STATUS_UNSUCCESSFUL;
+        *bytesReturned = sizeof(*result);
+        return STATUS_UNSUCCESSFUL;
+    }
+
+    result->Magic = APPEX_FRANKENPORT4_SCAFFOLD_AUDIT_MAGIC;
+    result->Version = APPEX_SINGLE_SHOT_PLAN_VERSION;
+    result->Status = (UINT32)STATUS_SUCCESS;
+    result->RuntimeForbidden = plan.RuntimeForbidden;
+    result->CallerStackRejected = plan.CallerStackRejected;
+    result->DedicatedStackRequired = plan.DedicatedStackRequired;
+    result->HostStackContractPresent = plan.HostStackPresent;
+    result->PreparedHostRspContractPresent = plan.PreparedHostRspPresent;
+    result->VmcsHostRspWriteHelperAvailable = plan.VmcsHostRspWriteHelperAvailable;
+    result->VmcsHostRspWriteExecuted = plan.VmcsHostRspWriteExecuted;
+    result->AsmSymbolsAvailable = plan.AsmSaveGprsSymbolAvailable;
+    result->AsmStubExecuted = plan.AsmStubExecuted;
+    result->VmxonExecuted = plan.VmxonExecuted;
+    result->VmlaunchExecuted = plan.VmlaunchExecuted;
+    result->VmresumeExecuted = plan.VmresumeExecuted;
+    result->Old54LoopAbsent = plan.Old54LoopAbsent;
+    result->IoctlAuditOnly = 1;
+    result->NoRuntime = plan.RuntimeForbidden;
+    result->NoVmcsWrite = (plan.VmcsHostRspWriteExecuted == 0) ? 1 : 0;
+    result->NoAsmExecution = (plan.AsmStubExecuted == 0) ? 1 : 0;
+    result->NoVmxExecution = (plan.VmxonExecuted == 0 &&
+                              plan.VmlaunchExecuted == 0 &&
+                              plan.VmresumeExecuted == 0) ? 1 : 0;
+
+    *bytesReturned = sizeof(*result);
+    return STATUS_SUCCESS;
+}
+
 static VOID AppexCompleteDeviceControl(PIRP Irp,
                                        NTSTATUS Status,
                                        ULONG_PTR BytesReturned,
@@ -9068,6 +9135,16 @@ NTSTATUS AppexDeviceControl(PDEVICE_OBJECT DeviceObject, PIRP Irp)
         case IOCTL_APPEX_53_PACK2_FIRST_VMRESUME:
         {
             status = AppexHandle53pack2FirstVmresume(Irp, irpSp,
+                irpSp->Parameters.DeviceIoControl.InputBufferLength,
+                irpSp->Parameters.DeviceIoControl.OutputBufferLength,
+                &outputBuffer, &bytesReturned);
+            break;
+        }
+
+        // 5.4-FRANKENPORT4: Single-shot scaffold plan audit (audit-only, no VMX)
+        case IOCTL_APPEX_54_FRANKENPORT4_SCAFFOLD_AUDIT:
+        {
+            status = AppexHandle54Frankenport4ScaffoldAudit(Irp, irpSp,
                 irpSp->Parameters.DeviceIoControl.InputBufferLength,
                 irpSp->Parameters.DeviceIoControl.OutputBufferLength,
                 &outputBuffer, &bytesReturned);

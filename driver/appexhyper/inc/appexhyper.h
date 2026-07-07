@@ -379,6 +379,9 @@ extern "C" {
 // Fase 5.3-PACK2: First VMRESUME single-shot runtime, two-HLT guest
 #define IOCTL_APPEX_53_PACK2_FIRST_VMRESUME CTL_CODE(FILE_DEVICE_UNKNOWN, 0x8DF, METHOD_BUFFERED, FILE_ANY_ACCESS)
 
+// 5.4-FRANKENPORT4: Single-shot scaffold plan audit (audit-only, no VMX)
+#define IOCTL_APPEX_54_FRANKENPORT4_SCAFFOLD_AUDIT CTL_CODE(FILE_DEVICE_UNKNOWN, 0x8E1, METHOD_BUFFERED, FILE_ANY_ACCESS)
+
 // Driver version
 #define APPEX_DRIVER_VERSION_MAJOR 0
 #define APPEX_DRIVER_VERSION_MINOR 1
@@ -10898,6 +10901,42 @@ typedef APPEX_53PACK2_RESULT *PAPPEX_53PACK2_RESULT;
 
 NTSTATUS
 AppexHandle53pack2FirstVmresume(
+    PIRP Irp, PIO_STACK_LOCATION irpSp, ULONG inputLength, ULONG outputLength,
+    PVOID *outputBuffer, ULONG *bytesReturned
+);
+
+// 5.4-FRANKENPORT4: Scaffold audit result (audit-only, no VMX)
+#define APPEX_FRANKENPORT4_SCAFFOLD_AUDIT_MAGIC 0x345246415F505850ULL
+
+typedef struct _APPEX_FRANKENPORT4_SCAFFOLD_AUDIT_RESULT {
+    UINT64 Magic;
+    UINT64 Version;
+    UINT32 Status;
+    UINT32 RuntimeForbidden;
+    UINT32 CallerStackRejected;
+    UINT32 DedicatedStackRequired;
+    UINT32 HostStackContractPresent;
+    UINT32 PreparedHostRspContractPresent;
+    UINT32 VmcsHostRspWriteHelperAvailable;
+    UINT32 VmcsHostRspWriteExecuted;
+    UINT32 AsmSymbolsAvailable;
+    UINT32 AsmStubExecuted;
+    UINT32 VmxonExecuted;
+    UINT32 VmlaunchExecuted;
+    UINT32 VmresumeExecuted;
+    UINT32 Old54LoopAbsent;
+    UINT32 IoctlAuditOnly;
+    UINT32 NoRuntime;
+    UINT32 NoVmcsWrite;
+    UINT32 NoAsmExecution;
+    UINT32 NoVmxExecution;
+    UINT32 Reserved[8];
+} APPEX_FRANKENPORT4_SCAFFOLD_AUDIT_RESULT;
+
+typedef APPEX_FRANKENPORT4_SCAFFOLD_AUDIT_RESULT *PAPPEX_FRANKENPORT4_SCAFFOLD_AUDIT_RESULT;
+
+NTSTATUS
+AppexHandle54Frankenport4ScaffoldAudit(
     PIRP Irp, PIO_STACK_LOCATION irpSp, ULONG inputLength, ULONG outputLength,
     PVOID *outputBuffer, ULONG *bytesReturned
 );
