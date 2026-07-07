@@ -30,6 +30,7 @@
 #include "inc/appex_ref_ept.h"
 #include "inc/appex_ref_cpu.h"
 #include "inc/appex_bootfast_vmx.h"
+#include "inc/appex_bootfast_3c_runtime_preflight.h"
 
 extern volatile UINT64 g_49dPendingSingleInject;
 extern volatile UINT64 g_49qIoTraceIndex;
@@ -9182,6 +9183,29 @@ NTSTATUS AppexDeviceControl(PDEVICE_OBJECT DeviceObject, PIRP Irp)
                     inputLength,
                     r);
                 bytesReturned = sizeof(APPEX_BOOTFAST_3B2_RUNTIME_RESULT);
+            }
+            break;
+        }
+
+        // BOOTFAST-3C: CPU0 real capability/fixed-bits preflight, no launch.
+        case IOCTL_APPEX_BOOTFAST_3C_RUNTIME_PREFLIGHT:
+        {
+            APPEX_BOOTFAST_3C_RUNTIME_PREFLIGHT_INPUT inputCopy;
+            PAPPEX_BOOTFAST_3C_RUNTIME_PREFLIGHT_RESULT r;
+
+            RtlZeroMemory(&inputCopy, sizeof(inputCopy));
+            if (inputBuffer != NULL && inputLength >= sizeof(inputCopy)) {
+                RtlCopyMemory(&inputCopy, inputBuffer, sizeof(inputCopy));
+            }
+
+            status = AppexGetBufferedOutput(Irp, irpSp,
+                sizeof(APPEX_BOOTFAST_3C_RUNTIME_PREFLIGHT_RESULT), (PVOID*)&r);
+            if (NT_SUCCESS(status)) {
+                status = AppexBootfast3cRuntimePreflightHandleIoctl(
+                    (inputLength >= sizeof(inputCopy)) ? &inputCopy : NULL,
+                    inputLength,
+                    r);
+                bytesReturned = sizeof(APPEX_BOOTFAST_3C_RUNTIME_PREFLIGHT_RESULT);
             }
             break;
         }
