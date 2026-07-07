@@ -25,6 +25,10 @@
 
 #define APPEX_HOST_STACK_POOL_TAG          'kSXA'
 
+#define APPEX_HOST_RSP_SOURCE_INVALID            0
+#define APPEX_HOST_RSP_SOURCE_DEDICATED_STACK    1
+#define APPEX_HOST_RSP_SOURCE_CALLER_STACK       2
+
 typedef struct _APPEX_HOST_STACK {
     UINT64 Magic;
     UINT64 Version;
@@ -60,11 +64,13 @@ typedef struct _APPEX_VMX_TRANSITION_FLAGS {
     UINT32 HostStackArmed : 1;
     UINT32 HostStackCanaryValid : 1;
     UINT32 VmcsHostRspPrepared : 1;
+    UINT32 VmcsHostRspWriteForbidden : 1;
+    UINT32 CallerRspRejected : 1;
     UINT32 VmEntryInProgress : 1;
     UINT32 VmExitObserved : 1;
     UINT32 CleanupAllowed : 1;
     UINT32 RuntimeForbidden : 1;
-    UINT32 Reserved : 24;
+    UINT32 Reserved : 22;
 } APPEX_VMX_TRANSITION_FLAGS;
 
 typedef struct _APPEX_VMX_TRANSITION_CONTEXT {
@@ -83,7 +89,13 @@ typedef struct _APPEX_VMX_TRANSITION_CONTEXT {
     UINT64 LastHostRip;
     PAPPEX_HOST_STACK HostStack;
     APPEX_VMX_TRANSITION_FLAGS Flags;
-    UINT64 Reserved[8];
+    UINT64 PreparedHostRsp;
+    UINT32 PreparedHostRspSource;
+    UINT32 PreparedHostRspValid;
+    UINT32 LastPrepareStatus;
+    UINT32 ReservedFlags;
+    UINT64 LastCallerRspAuditOnly;
+    UINT64 Reserved[4];
 } APPEX_VMX_TRANSITION_CONTEXT;
 
 typedef APPEX_VMX_TRANSITION_CONTEXT *PAPPEX_VMX_TRANSITION_CONTEXT;

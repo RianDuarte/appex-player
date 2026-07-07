@@ -137,6 +137,8 @@ AppexVmxTransitionContextInitMetadataOnly(
     Context->Flags.HostStackArmed = 0;
     Context->Flags.HostStackCanaryValid = 0;
     Context->Flags.VmcsHostRspPrepared = 0;
+    Context->Flags.VmcsHostRspWriteForbidden = 1;
+    Context->Flags.CallerRspRejected = 0;
     Context->Flags.VmEntryInProgress = 0;
     Context->Flags.VmExitObserved = 0;
     Context->Flags.CleanupAllowed = 0;
@@ -514,4 +516,69 @@ AppexHostStackValidateRspCandidate(
     }
 
     return TRUE;
+}
+
+__declspec(code_seg("PAGE"))
+NTSTATUS
+AppexPrepareVmcsHostRspMetadataOnly(
+    PAPPEX_VMX_TRANSITION_CONTEXT Context,
+    PAPPEX_HOST_STACK Stack
+)
+{
+    UINT64 candidateRsp;
+    NTSTATUS status;
+
+    PAGED_CODE();
+
+    if (Context == NULL) {
+        return STATUS_INVALID_PARAMETER;
+    }
+
+    if (Stack == NULL) {
+        Context->PreparedHostRspValid = 0;
+        Context->PreparedHostRspSource = APPEX_HOST_RSP_SOURCE_INVALID;
+        Context->LastPrepareStatus = (UINT32)STATUS_INVALID_PARAMETER;
+        return STATUS_INVALID_PARAMETER;
+    }
+
+    if (!AppexHostStackValidateDedicated(Stack)) {
+        Context->PreparedHostRspValid = 0;
+        Context->PreparedHostRspSource = APPEX_HOST_RSP_SOURCE_INVALID;
+        Context->LastPrepareStatus = (UINT32)STATUS_INVALID_PARAMETER;
+        return STATUS_INVALID_PARAMETER;
+    }
+
+    candidateRsp = AppexHostStackGetVmcsHostRspCandidate(Stack);
+    if (candidateRsp == 0) {
+        Context->PreparedHostRspValid = 0;
+        Context->PreparedHostRspSource = APPEX_HOST_RSP_SOURCE_INVALID;
+        Context->LastPrepareStatus = (UINT32)STATUS_UNSUCCESSFUL;
+        return STATUS_UNSUCCESSFUL;
+    }
+
+    if (!AppexHostStackValidateRspCandidate(Stack, candidateRsp)) {
+        Context->PreparedHostRspValid = 0;
+        Context->PreparedHostRspSource = APPEX_HOST_RSP_SOURCE_INVALID;
+        Context->LastPrepareStatus = (UINT32)STATUS_UNSUCCESSFUL;
+        return STATUS_UNSUCCESSFUL;
+    }
+
+    Context->PreparedHostRsp = candidateRsp;
+    Context->PreparedHostRspSource = APPEX_HOST_RSP_SOURCE_DEDICATED_STACK;
+    Context->PreparedHostRspValid = 1;
+    Context->LastPrepareStatus = (UINT32)STATUS_SUCCESS;
+
+    Context->Flags.HasDedicatedHostStack = 1;
+    Context->Flags.HostStackArmed = 1;
+    Context->Flags.HostStackCanaryValid = 1;
+    Context->Flags.VmcsHostRspPrepared = 1;
+    Context->Flags.VmcsHostRspWriteForbidden = 1;
+    Context->Flags.CallerRspRejected = 1;
+    Context->Flags.RuntimeForbidden = 1;
+
+    Context->LastHostRsp = candidateRsp;
+    Context->LastCallerRspAuditOnly = 0;
+
+    status = STATUS_SUCCESS;
+    return status;
 }

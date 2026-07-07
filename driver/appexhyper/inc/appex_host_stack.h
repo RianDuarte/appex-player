@@ -89,3 +89,10 @@ AppexHostStackValidateRspCandidate(
     const APPEX_HOST_STACK* Stack,
     UINT64 CandidateRsp
 );
+
+__declspec(code_seg("PAGE"))
+NTSTATUS
+AppexPrepareVmcsHostRspMetadataOnly(
+    PAPPEX_VMX_TRANSITION_CONTEXT Context,
+    PAPPEX_HOST_STACK Stack
+);
