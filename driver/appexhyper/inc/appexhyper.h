@@ -346,6 +346,8 @@ extern "C" {
 #define IOCTL_APPEX_51V_ENTRY0_VMLAUNCH_SMOKE CTL_CODE(FILE_DEVICE_UNKNOWN, 0x8D2, METHOD_BUFFERED, FILE_ANY_ACCESS)
 // Fase 5.1W-ENTRY1: Hardened VMLAUNCH restore context CPU0-only
 #define IOCTL_APPEX_51W_ENTRY1_HARDENED_CONTEXT CTL_CODE(FILE_DEVICE_UNKNOWN, 0x8D3, METHOD_BUFFERED, FILE_ANY_ACCESS)
+// Fase 5.1X-ENTRY2: concurrency guard audit for CPU0-only VMLAUNCH path
+#define IOCTL_APPEX_51X_ENTRY2_CONCURRENCY_AUDIT CTL_CODE(FILE_DEVICE_UNKNOWN, 0x8D4, METHOD_BUFFERED, FILE_ANY_ACCESS)
 
 // Driver version
 #define APPEX_DRIVER_VERSION_MAJOR 0
@@ -9467,6 +9469,126 @@ AppexHandle51wEntry1HardenedContext(
 
 UCHAR Appex51wVmlaunchHardenedEnterAsm(PAPPEX_VMLAUNCH_RESTORE_CONTEXT Context);
 VOID Appex51wEntry1VmexitStubAsm(VOID);
+
+// ============================================================================
+// Fase 5.1X-ENTRY2: Per-CPU / Concurrency Guard Audit, No all-CPU expansion
+// ============================================================================
+#define APPEX_51X_ENTRY2_MAGIC                  0x58324551
+#define APPEX_51X_ENTRY2_VERSION                1
+
+#define APPEX_51X_STATUS_BLOCKED                0
+#define APPEX_51X_STATUS_PASS                   1
+#define APPEX_51X_STATUS_FAIL                   2
+#define APPEX_51X_STATUS_AUDIT_ONLY             3
+
+#define APPEX_51X_EXIT_REASON_HLT               12
+
+typedef struct _APPEX_51X_ENTRY2_INPUT {
+    UINT32 Magic;
+    UINT32 StructSize;
+
+    UINT32 EnableEntry2SingleShot;
+    UINT32 AcknowledgeRisk;
+
+    UINT32 RequireCpu0Only;
+    UINT32 RequireConcurrencyGuard;
+    UINT32 RequireNoVmresume;
+    UINT32 RequireCleanup;
+
+    UINT32 RequireHltExit;
+    UINT32 RequireNoLinux;
+    UINT32 RequireNoAndroid;
+    UINT32 RequireNoAllCpu;
+
+    UINT32 RequireNoContextOverwrite;
+    UINT32 RequireOwnerCpuMatch;
+    UINT32 Reserved0;
+    UINT32 Reserved1;
+} APPEX_51X_ENTRY2_INPUT;
+
+typedef APPEX_51X_ENTRY2_INPUT *PAPPEX_51X_ENTRY2_INPUT;
+
+typedef struct _APPEX_51X_ENTRY2_RESULT {
+    UINT32 Magic;
+    UINT32 StructSize;
+    UINT32 StatusCode;
+    UINT32 Version;
+
+    UINT32 CpuCount;
+    UINT32 TargetCpu;
+    UINT32 TargetCpuCount;
+    UINT32 GateAllowed;
+
+    UINT32 BlockedByGate;
+    UINT32 InvalidInput;
+
+    UINT32 ConcurrencyGuardPresent;
+    UINT32 LaunchActiveInitial;
+    UINT32 LaunchActiveSetSucceeded;
+    UINT32 LaunchActiveAlreadySetBlocked;
+    UINT32 LaunchActiveCleared;
+
+    UINT32 OwnerCpuSet;
+    UINT32 OwnerCpuMatches;
+    UINT32 WrongCpuBlocked;
+
+    UINT32 ContextOverwritePrevented;
+    UINT32 ContextNonPaged;
+    UINT32 ContextActiveSet;
+    UINT32 ContextActiveCleared;
+
+    UINT32 ReentrancyBlocked;
+    UINT32 ConcurrentIoctlBlocked;
+    UINT32 PartialFailureCleanupSafe;
+
+    UINT32 AuditOnlySucceeded;
+
+    UINT32 VmxonSucceededCount;
+    UINT32 VmclearSucceededCount;
+    UINT32 VmptrldSucceededCount;
+
+    UINT32 GuestReadinessSucceededCount;
+    UINT32 VmcsSetupSucceededCount;
+    UINT32 VmcsReadbackSucceededCount;
+    UINT32 EntryPreflightSucceededCount;
+    UINT32 ReadyForVmlaunchCount;
+
+    UINT32 VmlaunchAttemptedCount;
+    UINT32 VmlaunchSucceededCount;
+    UINT32 GuestEnteredCount;
+
+    UINT32 VmexitObservedCount;
+    UINT32 HltExitObservedCount;
+    UINT32 UnexpectedExitObservedCount;
+
+    UINT32 VmresumeAttemptedCount;
+
+    UINT32 CompletionIrql;
+    UINT32 CompletionIrqlValid;
+    UINT32 CompletionIrqlSafeForIoComplete;
+
+    UINT32 VmxoffSucceededCount;
+    UINT32 Cr4RestoredCount;
+    UINT32 CleanupSucceededCount;
+
+    UINT64 ExitReason;
+    UINT64 ExitQualification;
+    UINT64 GuestRipOnExit;
+    UINT64 GuestRspOnExit;
+    UINT64 GuestRflagsOnExit;
+    UINT64 VmxInstructionError;
+
+    UINT64 FailureMask;
+    UINT64 CleanupFailureMask;
+} APPEX_51X_ENTRY2_RESULT;
+
+typedef APPEX_51X_ENTRY2_RESULT *PAPPEX_51X_ENTRY2_RESULT;
+
+NTSTATUS
+AppexHandle51xEntry2ConcurrencyAudit(
+    PIRP Irp, PIO_STACK_LOCATION irpSp, ULONG inputLength, ULONG outputLength,
+    PVOID *outputBuffer, ULONG *bytesReturned
+);
 
 #ifdef __cplusplus
 }

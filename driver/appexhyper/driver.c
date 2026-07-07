@@ -136,6 +136,9 @@ volatile UINT64 g_51vAllowEntry0VmlaunchSmoke = 0;
 // 5.1W-ENTRY1: Hardened VMLAUNCH restore context gate - default 0 = BLOCKED
 volatile UINT64 g_51wAllowEntry1HardenedContext = 0;
 
+// 5.1X-ENTRY2: concurrency guard audit gate - default 0 = BLOCKED
+volatile UINT64 g_51xAllowEntry2ConcurrencyAudit = 0;
+
 // 5.1OSS-REFCORE2-FIX4: Per-CPU DPC context shared between IOCTL handler and DPC callback
 static PAPPEX_51OSS_FIX4_DPC_CONTEXT g_51ossFix4DpcContext = NULL;
 
@@ -334,6 +337,13 @@ AppexHandle51vEntry0VmlaunchSmoke(
 // 5.1W-ENTRY1: Hardened VMLAUNCH restore context (defined in appex_51v_entry0.c)
 NTSTATUS
 AppexHandle51wEntry1HardenedContext(
+    PIRP Irp, PIO_STACK_LOCATION irpSp, ULONG inputLength, ULONG outputLength,
+    PVOID *outputBuffer, ULONG *bytesReturned
+);
+
+// 5.1X-ENTRY2: concurrency guard audit (defined in appex_51v_entry0.c)
+NTSTATUS
+AppexHandle51xEntry2ConcurrencyAudit(
     PIRP Irp, PIO_STACK_LOCATION irpSp, ULONG inputLength, ULONG outputLength,
     PVOID *outputBuffer, ULONG *bytesReturned
 );
@@ -8823,6 +8833,16 @@ NTSTATUS AppexDeviceControl(PDEVICE_OBJECT DeviceObject, PIRP Irp)
         case IOCTL_APPEX_51W_ENTRY1_HARDENED_CONTEXT:
         {
             status = AppexHandle51wEntry1HardenedContext(Irp, irpSp,
+                irpSp->Parameters.DeviceIoControl.InputBufferLength,
+                irpSp->Parameters.DeviceIoControl.OutputBufferLength,
+                &outputBuffer, &bytesReturned);
+            break;
+        }
+
+        // 5.1X-ENTRY2: Per-CPU/concurrency guard audit, CPU0-only
+        case IOCTL_APPEX_51X_ENTRY2_CONCURRENCY_AUDIT:
+        {
+            status = AppexHandle51xEntry2ConcurrencyAudit(Irp, irpSp,
                 irpSp->Parameters.DeviceIoControl.InputBufferLength,
                 irpSp->Parameters.DeviceIoControl.OutputBufferLength,
                 &outputBuffer, &bytesReturned);
