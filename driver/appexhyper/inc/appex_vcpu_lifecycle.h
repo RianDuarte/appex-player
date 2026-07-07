@@ -176,3 +176,21 @@ Appex52dValidateSharedMemory2(
     UINT64 *ObservedStubPhase,
     UINT64 *ObservedStubCompleted
 );
+
+// 5.2E-SHM3
+BOOLEAN
+Appex52ePatchGuestStubForShm3(
+    PVOID GuestCode,
+    PAPPEX_GUEST_SHARED_PAGE SharedPage,
+    UINT32 *PatchSize
+);
+
+BOOLEAN
+Appex52eValidateSharedMemory3(
+    PAPPEX_GUEST_SHARED_PAGE SharedPage,
+    UINT64 *Magic, UINT64 *Version, UINT64 *GuestState,
+    UINT64 *SeqStart, UINT64 *SeqStep1, UINT64 *SeqStep2, UINT64 *SeqFinal,
+    UINT64 *V0, UINT64 *V1, UINT64 *V2, UINT64 *V3,
+    UINT64 *Checksum, UINT64 *SeqStarted, UINT64 *SeqCompleted,
+    UINT64 *StubPhase, UINT64 *StubCompleted
+);

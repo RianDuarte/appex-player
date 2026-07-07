@@ -163,6 +163,9 @@ volatile UINT64 g_52b52fHardBlockAfterBsod = 0;
 // 5.2D-SHM2: Shared memory stub variation gate - default 0 = BLOCKED
 volatile UINT64 g_52dAllowShm2StubVariation = 0;
 
+// 5.2E-SHM3: Sequence validation gate - default 0 = BLOCKED
+volatile UINT64 g_52eAllowShm3SequenceValidation = 0;
+
 // 5.1OSS-REFCORE2-FIX4: Per-CPU DPC context shared between IOCTL handler and DPC callback
 static PAPPEX_51OSS_FIX4_DPC_CONTEXT g_51ossFix4DpcContext = NULL;
 
@@ -8990,6 +8993,16 @@ NTSTATUS AppexDeviceControl(PDEVICE_OBJECT DeviceObject, PIRP Irp)
         case IOCTL_APPEX_52D_SHM2_STUB_VARIATION:
         {
             status = AppexHandle52dShm2StubVariation(Irp, irpSp,
+                irpSp->Parameters.DeviceIoControl.InputBufferLength,
+                irpSp->Parameters.DeviceIoControl.OutputBufferLength,
+                &outputBuffer, &bytesReturned);
+            break;
+        }
+
+        // 5.2E-SHM3: Sequence validation, multiple magic writes, no VMRESUME
+        case IOCTL_APPEX_52E_SHM3_SEQUENCE_VALIDATION:
+        {
+            status = AppexHandle52eShm3SequenceValidation(Irp, irpSp,
                 irpSp->Parameters.DeviceIoControl.InputBufferLength,
                 irpSp->Parameters.DeviceIoControl.OutputBufferLength,
                 &outputBuffer, &bytesReturned);

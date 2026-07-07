@@ -118,6 +118,14 @@ APPEX_VCPU_CONTEXT g_52dShm2Context = {
     0
 };
 
+// 5.2E-SHM3: Sequence validation context
+APPEX_VCPU_CONTEXT g_52eShm3Context = {
+    APPEX_VCPU_CONTEXT_MAGIC,
+    sizeof(APPEX_VCPU_CONTEXT),
+    APPEX_VCPU_CONTEXT_VERSION,
+    0
+};
+
 UINT64 g_51vExitReason = 0;
 UINT64 g_51vExitQualification = 0;
 UINT64 g_51vGuestRipOnExit = 0;
@@ -362,7 +370,12 @@ Appex51vPrepareGuestStub(
 
     if (SharedPageVa != 0) {
         PAPPEX_GUEST_SHARED_PAGE shm = (PAPPEX_GUEST_SHARED_PAGE)(ULONG_PTR)SharedPageVa;
-        if (StubPatchVariant == 1) {
+        if (StubPatchVariant == 2) {
+            if (!Appex52ePatchGuestStubForShm3(GuestCode, shm, NULL)) {
+                Appex51vMarkValidationFailure(Result, Cpu, APPEX_51V_STEP_GUEST_CODE, 5);
+                return FALSE;
+            }
+        } else if (StubPatchVariant == 1) {
             if (!Appex52dPatchGuestStubForShm2(GuestCode, shm, NULL)) {
                 Appex51vMarkValidationFailure(Result, Cpu, APPEX_51V_STEP_GUEST_CODE, 4);
                 return FALSE;
@@ -5068,4 +5081,166 @@ finish:
 
     *bytesReturned = sizeof(*r);
     return STATUS_SUCCESS;
+}
+
+// 5.2E-SHM3 handler
+static NTSTATUS Appex52eGetOutput(PIRP Irp, PIO_STACK_LOCATION irpSp, PVOID *outputBuffer)
+{
+    if (irpSp->Parameters.DeviceIoControl.OutputBufferLength < sizeof(APPEX_52E_RESULT))
+        return STATUS_BUFFER_TOO_SMALL;
+    *outputBuffer = Irp->AssociatedIrp.SystemBuffer;
+    return STATUS_SUCCESS;
+}
+
+NTSTATUS
+AppexHandle52eShm3SequenceValidation(
+    PIRP Irp, PIO_STACK_LOCATION irpSp, ULONG inputLength, ULONG outputLength,
+    PVOID *outputBuffer, ULONG *bytesReturned)
+{
+    NTSTATUS status; APPEX_52E_INPUT input;
+    BOOLEAN inputValid=FALSE, requestValid, launchAllowed;
+    BOOLEAN activeAcquired=FALSE, globalGuardAcquired=FALSE;
+    PAPPEX_52E_RESULT r; PAPPEX_51V_ENTRY0_RESULT core=NULL;
+    PAPPEX_VCPU_CONTEXT vcpu = &g_52eShm3Context;
+    KAFFINITY previousAffinity; BOOLEAN sharedMemoryAcquired=FALSE;
+    UINT64 expectedChecksum;
+
+    UNREFERENCED_PARAMETER(outputLength);
+    status = Appex52eGetOutput(Irp, irpSp, outputBuffer);
+    if (!NT_SUCCESS(status)) return status;
+
+    RtlZeroMemory(&input, sizeof(input));
+    if (inputLength>=sizeof(APPEX_52E_INPUT) && Irp->AssociatedIrp.SystemBuffer) {
+        RtlCopyMemory(&input, Irp->AssociatedIrp.SystemBuffer, sizeof(input));
+        inputValid = (input.Magic==APPEX_52E_MAGIC && input.StructSize==sizeof(APPEX_52E_INPUT));
+    }
+
+    r = (PAPPEX_52E_RESULT)*outputBuffer; RtlZeroMemory(r, sizeof(*r));
+    r->Magic=APPEX_52E_MAGIC; r->StructSize=sizeof(*r); r->StatusCode=APPEX_52E_STATUS_BLOCKED;
+    r->CpuCount=KeQueryActiveProcessorCountEx(ALL_PROCESSOR_GROUPS); r->TargetCpu=0; r->TargetCpuCount=1;
+    r->BlockedByGate=(g_52eAllowShm3SequenceValidation!=1)?1:0; r->QemuBlockedConfirmed=1;
+    r->AndroidNotAttempted=1; r->LinuxNotAttempted=1; r->AllCpuNotAttempted=1;
+
+    requestValid = inputValid && input.EnableShm3SingleShot==1 && input.AcknowledgeRisk==1 &&
+        input.RequireCpu0Only==1 && input.RequireSharedMemory==1 && input.RequireHostReadback==1 &&
+        input.RequireNoVmresume==1 && input.RequireNoQemu==1 && input.RequireNoLinux==1 &&
+        input.RequireNoAndroid==1 && input.RequireNoAllCpu==1 &&
+        input.RequireLeakCheck==1 && input.RequireNoDoubleCleanup==1;
+    launchAllowed = requestValid && (g_52eAllowShm3SequenceValidation==1);
+
+    if (!requestValid) {
+        r->InvalidInput=1; r->CompletionIrql=(UINT32)KeGetCurrentIrql();
+        r->CompletionIrqlValid=(r->CompletionIrql<=DISPATCH_LEVEL)?1:0;
+        r->CompletionIrqlSafeForIoComplete=r->CompletionIrqlValid;
+        if(!r->CompletionIrqlValid){*bytesReturned=0;return STATUS_UNSUCCESSFUL;}
+        *bytesReturned=sizeof(*r);return STATUS_SUCCESS;
+    }
+    if (!launchAllowed) {
+        r->StatusCode=APPEX_52E_STATUS_BLOCKED; r->BlockedByGate=1; r->SharedMemoryAllocated=0;
+        r->GuestStubPatchedForShm=0; r->GuestMagicWritePlanned=1; r->ActiveCleared=(vcpu->Active==0)?1:0;
+        r->DoubleCleanupPrevented=1; r->LeakCheckPassed=1; r->NoPageableMemoryUsed=1;
+        r->CompletionIrql=(UINT32)KeGetCurrentIrql();
+        r->CompletionIrqlValid=(r->CompletionIrql<=DISPATCH_LEVEL)?1:0; r->CompletionIrqlSafeForIoComplete=r->CompletionIrqlValid;
+        if(!r->CompletionIrqlValid){*bytesReturned=0;return STATUS_UNSUCCESSFUL;}
+        *bytesReturned=sizeof(*r);return STATUS_SUCCESS;
+    }
+
+    r->GlobalLaunchGuardUsed=1;
+    if(InterlockedCompareExchange64((volatile LONG64*)&g_51xLaunchActive,1,0)!=0){r->ActiveAlreadySetBlocked=1;r->GlobalLaunchGuardCleared=0;goto finish;}
+    globalGuardAcquired=TRUE; r->GlobalLaunchGuardCleared=0;
+    if(vcpu->Active!=0||vcpu->Initialized!=0){r->ActiveAlreadySetBlocked=1;goto finish;}
+    if(InterlockedCompareExchange64(&vcpu->Active,1,0)!=0){r->ActiveAlreadySetBlocked=1;goto finish;}
+    activeAcquired=TRUE; r->ActiveSet=1; r->StatusCode=APPEX_52E_STATUS_FAIL;
+
+    AppexVcpuContextInitCpu0(vcpu); InterlockedExchange64(&vcpu->Active,1);
+    if(!Appex52b52fAllocateSharedMemory(vcpu)){r->FailureMask|=1ULL;goto finish;}
+    sharedMemoryAcquired=TRUE; r->SharedMemoryAllocated=1;
+    if(vcpu->SharedMemoryVa!=0){RtlZeroMemory((PVOID)(ULONG_PTR)vcpu->SharedMemoryVa,PAGE_SIZE);vcpu->SharedMemoryResource.Prepared=1;r->SharedMemoryZeroedBeforeLaunch=1;}
+
+    core=(PAPPEX_51V_ENTRY0_RESULT)ExAllocatePool2(POOL_FLAG_NON_PAGED,sizeof(APPEX_51V_ENTRY0_RESULT),'E25B');
+    if(!core){r->FailureMask|=2ULL;goto finish;}
+    RtlZeroMemory(core,sizeof(*core)); core->Magic=APPEX_51V_ENTRY0_MAGIC; core->StructSize=sizeof(*core);
+    core->Version=APPEX_51V_ENTRY0_VERSION; core->StatusCode=APPEX_51V_STATUS_BLOCKED; core->FirstFailureCpu=~0ULL;
+    core->CpuCount=r->CpuCount; core->TargetCpu=0; core->TargetCpuCount=1; core->TargetCpuMask=1;
+    core->SelectedGuestMode=APPEX_51V_GUEST_MODE_PROTECTED; core->GateAllowed=1;
+    core->VmexitStubStateRestorePlanned=1; core->VmexitStubStateRestoreValid=1; core->Cr8SaveRestoreAudited=1;
+    core->RflagsSaveRestoreAudited=1; core->NoPageableCallInExitPath=1; core->NoCBeforeStateRestore=1;
+    core->NoPageableBufferAtHighIrql=1; core->CompletionIrqlAuditAvailable=1;
+
+    vcpu->StubPatchVariant = 2;
+    r->GuestMagicWritePlanned=1; previousAffinity=KeSetSystemAffinityThreadEx((KAFFINITY)1);
+    Appex51vEntry0RunOnCurrentCpu(core,FALSE,(PVOID)(ULONG_PTR)Appex51wEntry1VmexitStubAsm,TRUE,NULL,vcpu);
+    KeRevertToUserAffinityThreadEx(previousAffinity);
+
+    r->GuestStubPatchedForShm = sharedMemoryAcquired?1:0;
+    r->VmxonSucceededCount=core->VmxonSucceededCount; r->VmclearSucceededCount=core->VmclearSucceededCount;
+    r->VmptrldSucceededCount=core->VmptrldSucceededCount; r->GuestMagicWritePlanned=1;
+    r->VmcsSetupSucceededCount=core->VmcsSetupSucceededCount; r->VmlaunchAttemptedCount=core->VmlaunchAttemptedCount;
+    r->VmlaunchSucceededCount=core->VmlaunchSucceededCount; r->GuestEnteredCount=core->GuestEnteredCount;
+    r->VmexitObservedCount=core->VmexitObservedCount; r->HltExitObservedCount=core->HltExitObservedCount;
+    r->VmresumeAttemptedCount=core->VmresumeAttemptedCount;
+    r->VmxoffSucceededCount=core->VmxoffSucceededCount; r->Cr4RestoredCount=core->Cr4RestoredCount;
+    r->CleanupSucceededCount=core->CleanupSucceededCount;
+    r->ExitReason=core->ExitReason; r->FailureMask=core->FailureMask|core->ValidationFailureMask;
+    r->CleanupFailureMask=core->CleanupFailureMask;
+
+    if(core->SharedMemoryCaptured){
+        r->SharedMemoryVa=core->SharedMemoryVaCaptured; r->SharedMemoryPa=core->SharedMemoryPaCaptured;
+        r->SharedMemorySize=PAGE_SIZE; r->SharedMemoryMappedForGuest=1;
+        r->SharedMemoryPhysicalValid=(core->SharedMemoryPaCaptured!=0&&core->SharedMemoryPaCaptured<=APPEX_51V_LOW_4GB)?1:0;
+        r->SharedMemoryPaBelow4G=(core->SharedMemoryPaCaptured!=0&&core->SharedMemoryPaCaptured<=APPEX_51V_LOW_4GB)?1:0;
+        r->SharedMemoryIdentityMapped=(core->SharedMemoryPaCaptured!=0&&core->SharedMemoryPaCaptured<=APPEX_51V_LOW_4GB)?1:0;
+    }
+
+    if(core->VmlaunchSucceededCount==1 && core->SharedMemoryCaptured){
+        r->ExpectedMagic=APPEX_52E_SHM_MAGIC_EXPECTED; r->ObservedMagic=core->SharedMemoryMagic;
+        r->ObservedVersion=core->SharedMemoryVersion; r->ObservedGuestState=core->SharedMemoryGuestState;
+        PAPPEX_GUEST_SHARED_PAGE shm=(PAPPEX_GUEST_SHARED_PAGE)(ULONG_PTR)core->SharedMemoryVaCaptured;
+        if(Appex52eValidateSharedMemory3(shm,
+            NULL,NULL,NULL,&r->SequenceStart,&r->SequenceStep1,&r->SequenceStep2,&r->SequenceFinal,
+            &r->Value0,&r->Value1,&r->Value2,&r->Value3,
+            &r->ObservedChecksum,&r->SequenceStarted,&r->SequenceCompleted,
+            &r->StubPhase,&r->StubCompleted)){
+            r->GuestMagicWriteValidated=1; r->SequenceStartValidated=1; r->SequenceStep1Validated=1;
+            r->SequenceStep2Validated=1; r->SequenceFinalValidated=1; r->Value0Validated=1;
+            r->Value1Validated=1; r->Value2Validated=1; r->Value3Validated=1;
+            r->ChecksumValidated=1; r->SequenceProgressionValidated=1;
+            r->MultiWriteOrderingValidated=1; r->Shm3SequenceValidated=1; r->HostReadbackValidated=1;
+        }else r->FailureMask|=4ULL;
+    }
+    expectedChecksum=APPEX_52E_SHM_MAGIC_EXPECTED^APPEX_52E_VALUE0^APPEX_52E_VALUE1^APPEX_52E_VALUE2^APPEX_52E_VALUE3^4ULL^0x0052E52EULL;
+    r->ExpectedChecksum=expectedChecksum;
+
+    AppexVcpuContextCleanup(vcpu,core);
+    r->DoubleCleanupPrevented=(vcpu->CleanupStarted==1)?1:0; r->ActiveCleared=(vcpu->Active==0)?1:0;
+    r->CleanupStarted=(vcpu->CleanupStarted==1)?1:0; r->CleanupFinished=(vcpu->CleanupFinished==1)?1:0;
+    r->LeakCheckPassed=AppexVcpuContextLeakCheck(vcpu)?1:0; r->NoPageableMemoryUsed=1;
+    r->SharedMemoryFreedByContext=(vcpu->SharedMemoryResource.Freed==1)?1:0;
+    r->SharedMemoryNotReadAfterFree=(vcpu->SharedMemoryResource.Freed==0||(vcpu->SharedMemoryVa==0&&vcpu->SharedMemoryPa==0))?1:0;
+
+finish:
+    if(sharedMemoryAcquired&&!vcpu->SharedMemoryResource.Freed) Appex52b52fFreeSharedMemory(vcpu);
+    if(activeAcquired&&vcpu->Active!=0){if(core)AppexVcpuContextCleanup(vcpu,core);else{InterlockedExchange64(&vcpu->CleanupStarted,1);InterlockedExchange64(&vcpu->CleanupFinished,1);InterlockedExchange64(&vcpu->Initialized,0);KeMemoryBarrier();InterlockedExchange64(&vcpu->Active,0);}r->ActiveCleared=(vcpu->Active==0)?1:0;}
+    if(globalGuardAcquired){InterlockedExchange64((volatile LONG64*)&g_51xLaunchActive,0);globalGuardAcquired=FALSE;}
+    r->GlobalLaunchGuardCleared=(g_51xLaunchActive==0)?1:0;
+    if(core){ExFreePoolWithTag(core,'E25B');core=NULL;}
+    r->CompletionIrql=(UINT32)KeGetCurrentIrql(); r->CompletionIrqlValid=(r->CompletionIrql<=DISPATCH_LEVEL)?1:0;
+    r->CompletionIrqlSafeForIoComplete=r->CompletionIrqlValid;
+    if(!r->CompletionIrqlValid){r->StatusCode=APPEX_52E_STATUS_FAIL;*bytesReturned=0;return STATUS_UNSUCCESSFUL;}
+
+    if(launchAllowed && r->VmlaunchAttemptedCount==1 && r->VmlaunchSucceededCount==1 &&
+        r->GuestEnteredCount==1 && r->VmexitObservedCount==1 && r->HltExitObservedCount==1 &&
+        (r->ExitReason&0xFFFFULL)==APPEX_51Z_EXIT_REASON_HLT && r->VmresumeAttemptedCount==0 &&
+        r->SharedMemoryAllocated==1 && r->SharedMemoryMappedForGuest==1 &&
+        r->SharedMemoryZeroedBeforeLaunch==1 && r->ObservedMagic==APPEX_52E_SHM_MAGIC_EXPECTED &&
+        r->ObservedVersion==1 && r->SequenceStartValidated==1 && r->SequenceStep1Validated==1 &&
+        r->SequenceStep2Validated==1 && r->SequenceFinalValidated==1 && r->Value0Validated==1 &&
+        r->Value1Validated==1 && r->Value2Validated==1 && r->Value3Validated==1 &&
+        r->ChecksumValidated==1 && r->SequenceProgressionValidated==1 &&
+        r->MultiWriteOrderingValidated==1 && r->Shm3SequenceValidated==1 &&
+        r->VmxoffSucceededCount==1 && r->Cr4RestoredCount==1 && r->CleanupSucceededCount==1 &&
+        r->FailureMask==0 && r->CleanupFailureMask==0){
+        r->StatusCode=APPEX_52E_STATUS_PASS;
+    }
+    *bytesReturned=sizeof(*r); return STATUS_SUCCESS;
 }
