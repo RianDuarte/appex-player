@@ -10,6 +10,8 @@
 #define IOCTL_APPEX_52B_52F_SHM_MAGIC CTL_CODE(FILE_DEVICE_UNKNOWN,0x8D8,METHOD_BUFFERED,FILE_ANY_ACCESS)
 #define APPEX_52B52F_MAGIC 0x524D4853
 #define APPEX_52B52F_STATUS_BLOCKED 0
+#define APPEX_52B52F_STATUS_PASS 1
+#define APPEX_SHM_MAGIC_EXPECTED 0x415050455853484DULL
 
 typedef struct _APPEX_52B52F_INPUT {
     UINT32 Magic;
@@ -209,12 +211,13 @@ int main(int argc, char* argv[])
     bool validBlockedRequest = false;
     bool explicitMode = false;
     bool fix2Mode = false;
+    bool enabledMode = false;
 
     for (int i = 1; i < argc; ++i) {
         if (strcmp(argv[i], "--enable-shm-magic-single-shot") == 0 ||
             strcmp(argv[i], "--enabled") == 0) {
-            printf("FAIL: enabled mode is forbidden in 5.2B-FIX1\n");
-            return 2;
+            explicitMode = true;
+            enabledMode = true;
         }
         if (strcmp(argv[i], "--blocked") == 0) {
             explicitMode = true;
@@ -249,6 +252,10 @@ int main(int argc, char* argv[])
         modeLabel = fix2Mode ? "FIX2-SAFETY-AUDIT" : "FIX1-SAFETY-AUDIT";
     }
     for (int i = 1; i < argc; ++i) {
+        if (enabledMode) {
+            modeLabel = "ENABLED-SINGLE-SHOT";
+            break;
+        }
         if (strcmp(argv[i], "--fix3-lifetime-contract-audit") == 0) {
             modeLabel = "FIX3-LIFETIME-CONTRACT-AUDIT";
             break;
@@ -260,7 +267,11 @@ int main(int argc, char* argv[])
         }
     }
 
-    printf("=== 5.2B-FIX4 Post-Cleanup Status Checker Audit ===\n");
+    if (enabledMode) {
+        printf("=== 5.2B-ENABLED2 Shared Memory Magic Runtime ===\n");
+    } else {
+        printf("=== 5.2B-FIX4 Post-Cleanup Status Checker Audit ===\n");
+    }
     printf("Mode: %s\n\n", modeLabel);
 
     HANDLE h = CreateFileW(APPEX_DEVICE, GENERIC_READ | GENERIC_WRITE, 0, NULL,
@@ -277,8 +288,8 @@ int main(int argc, char* argv[])
     fill_valid_blocked_input(&in);
 
     BOOL ok = DeviceIoControl(h, IOCTL_APPEX_52B_52F_SHM_MAGIC,
-                              validBlockedRequest ? &in : NULL,
-                              validBlockedRequest ? sizeof(in) : 0,
+                              (validBlockedRequest || enabledMode) ? &in : NULL,
+                              (validBlockedRequest || enabledMode) ? sizeof(in) : 0,
                               &r, sizeof(r), &returned, NULL);
     CloseHandle(h);
 
@@ -290,21 +301,56 @@ int main(int argc, char* argv[])
     check_eq64("Magic", r.Magic, APPEX_52B52F_MAGIC);
     check_eq64("StructSize", r.StructSize, sizeof(r));
     check_eq64("Returned", returned, sizeof(r));
-    check_eq64("StatusCode", r.StatusCode, APPEX_52B52F_STATUS_BLOCKED);
-    check_eq64("QemuBlockedConfirmed", r.QemuBlockedConfirmed, 1);
-    check_eq64("AndroidNotAttempted", r.AndroidNotAttempted, 1);
-    check_eq64("LinuxNotAttempted", r.LinuxNotAttempted, 1);
-    check_eq64("AllCpuNotAttempted", r.AllCpuNotAttempted, 1);
-    check_eq64("VmxonSucceededCount", r.VmxonSucceededCount, 0);
-    check_eq64("VmlaunchAttemptedCount", r.VmlaunchAttemptedCount, 0);
-    check_eq64("VmlaunchSucceededCount", r.VmlaunchSucceededCount, 0);
-    check_eq64("GuestEnteredCount", r.GuestEnteredCount, 0);
-    check_eq64("VmresumeAttemptedCount", r.VmresumeAttemptedCount, 0);
-    check_eq64("CompletionIrqlValid", r.CompletionIrqlValid, 1);
-    check_eq64("CompletionIrqlSafeForIoComplete", r.CompletionIrqlSafeForIoComplete, 1);
-    check_true("CompletionIrql <= DISPATCH_LEVEL", r.CompletionIrql <= 2);
 
-    if (validBlockedRequest) {
+    if (enabledMode) {
+        check_eq64("StatusCode", r.StatusCode, APPEX_52B52F_STATUS_PASS);
+        check_eq64("QemuBlockedConfirmed", r.QemuBlockedConfirmed, 1);
+        check_eq64("AndroidNotAttempted", r.AndroidNotAttempted, 1);
+        check_eq64("LinuxNotAttempted", r.LinuxNotAttempted, 1);
+        check_eq64("AllCpuNotAttempted", r.AllCpuNotAttempted, 1);
+        check_eq64("VmxonSucceededCount", r.VmxonSucceededCount, 1);
+        check_eq64("VmlaunchAttemptedCount", r.VmlaunchAttemptedCount, 1);
+        check_eq64("VmlaunchSucceededCount", r.VmlaunchSucceededCount, 1);
+        check_eq64("GuestEnteredCount", r.GuestEnteredCount, 1);
+        check_eq64("VmexitObservedCount", r.VmexitObservedCount, 1);
+        check_eq64("HltExitObservedCount", r.HltExitObservedCount, 1);
+        check_true("ExitReason == 0xC (HLT)", (r.ExitReason & 0xFFFF) == 0xC);
+        check_eq64("VmresumeAttemptedCount", r.VmresumeAttemptedCount, 0);
+        check_eq64("SharedMemoryAllocated", r.SharedMemoryAllocated, 1);
+        check_eq64("SharedMemoryNonPaged", r.SharedMemoryNonPaged, 1);
+        check_true("SharedMemoryPa > 0", r.SharedMemoryPa > 0);
+        check_eq64("SharedMemoryPaBelow4G", r.SharedMemoryPaBelow4G, 1);
+        check_eq64("SharedMemoryIdentityMapped", r.SharedMemoryIdentityMapped, 1);
+        check_eq64("SharedMemoryZeroedBeforeLaunch", r.SharedMemoryZeroedBeforeLaunch, 1);
+        check_eq64("GuestMagicWritePlanned", r.GuestMagicWritePlanned, 1);
+        check_eq64("GuestMagicWriteValidated", r.GuestMagicWriteValidated, 1);
+        check_eq64("GuestSequenceValidated", r.GuestSequenceValidated, 1);
+        check_eq64("HostReadbackValidated", r.HostReadbackValidated, 1);
+        check_eq64("ExpectedMagic", r.ExpectedMagic, APPEX_SHM_MAGIC_EXPECTED);
+        check_eq64("ObservedMagic", r.ObservedMagic, APPEX_SHM_MAGIC_EXPECTED);
+        check_eq64("ObservedVersion", r.ObservedVersion, 1);
+        check_eq64("ObservedSequence", r.ObservedSequence, 1);
+        check_eq64("ObservedGuestState", r.ObservedGuestState, 0x52B52F);
+        check_eq64("CompletionIrqlValid", r.CompletionIrqlValid, 1);
+        check_eq64("CompletionIrqlSafeForIoComplete", r.CompletionIrqlSafeForIoComplete, 1);
+        check_true("CompletionIrql <= DISPATCH_LEVEL", r.CompletionIrql <= 2);
+    } else {
+        check_eq64("StatusCode", r.StatusCode, APPEX_52B52F_STATUS_BLOCKED);
+        check_eq64("QemuBlockedConfirmed", r.QemuBlockedConfirmed, 1);
+        check_eq64("AndroidNotAttempted", r.AndroidNotAttempted, 1);
+        check_eq64("LinuxNotAttempted", r.LinuxNotAttempted, 1);
+        check_eq64("AllCpuNotAttempted", r.AllCpuNotAttempted, 1);
+        check_eq64("VmxonSucceededCount", r.VmxonSucceededCount, 0);
+        check_eq64("VmlaunchAttemptedCount", r.VmlaunchAttemptedCount, 0);
+        check_eq64("VmlaunchSucceededCount", r.VmlaunchSucceededCount, 0);
+        check_eq64("GuestEnteredCount", r.GuestEnteredCount, 0);
+        check_eq64("VmresumeAttemptedCount", r.VmresumeAttemptedCount, 0);
+        check_eq64("CompletionIrqlValid", r.CompletionIrqlValid, 1);
+        check_eq64("CompletionIrqlSafeForIoComplete", r.CompletionIrqlSafeForIoComplete, 1);
+        check_true("CompletionIrql <= DISPATCH_LEVEL", r.CompletionIrql <= 2);
+    }
+
+    if (!enabledMode && validBlockedRequest) {
         check_eq64("BlockedByGate", r.BlockedByGate, 1);
         check_eq64("RuntimeBlockedDueToFixMode", r.RuntimeBlockedDueToFixMode, 1);
         check_eq64("SharedMemoryAllocated", r.SharedMemoryAllocated, 0);
@@ -326,11 +372,11 @@ int main(int argc, char* argv[])
         check_eq64("NoPageableMemoryUsed", r.NoPageableMemoryUsed, 1);
         check_eq64("FailureMask", r.FailureMask, 0);
         check_eq64("CleanupFailureMask", r.CleanupFailureMask, 0);
-    } else {
+    } else if (!enabledMode) {
         check_true("BlockedByGateOrInvalidInput", r.BlockedByGate || r.InvalidInput);
     }
 
-    if (validBlockedRequest && fix2Mode) {
+    if (!enabledMode && validBlockedRequest && fix2Mode) {
         check_eq64("Fix2StubPatchBoundsChecked", r.Fix2StubPatchBoundsChecked, 1);
         check_eq64("Fix2Magic64WrittenAsTwo32BitStores", r.Fix2Magic64WrittenAsTwo32BitStores, 1);
         check_eq64("Fix2NoHostVaUsedAsGuestGpa", r.Fix2NoHostVaUsedAsGuestGpa, 1);
@@ -342,7 +388,7 @@ int main(int argc, char* argv[])
     }
 
     // 5.2B-FIX3: verify no read-after-free and contract compliance
-    if (validBlockedRequest && fix2Mode) {
+    if (!enabledMode && validBlockedRequest && fix2Mode) {
         check_true("SharedMemoryNotReadAfterFree", r.SharedMemoryNotReadAfterFree == 1);
         check_true("SharedMemoryVaZeroedWhenFreed", r.SharedMemoryVa == 0 || r.SharedMemoryFreedByContext == 0);
         check_true("NoVmlaunchForEnabled", r.VmlaunchAttemptedCount == 0);
@@ -351,13 +397,46 @@ int main(int argc, char* argv[])
     }
 
     // 5.2B-FIX4: verify post-cleanup status checker uses snapshot, not freed context
-    if (validBlockedRequest && fix2Mode && fix4Mode) {
+    if (!enabledMode && validBlockedRequest && fix2Mode && fix4Mode) {
         check_true("PostCleanupStatusUsesSnapshot", r.PostCleanupStatusUsesSnapshot == 1);
         check_true("HandlerDoesNotMapFreedResource", r.HandlerDoesNotMapFreedResource == 1);
         check_true("ResultDoesNotDependOnZeroedContext", r.ResultDoesNotDependOnZeroedContext == 1);
         check_true("PostCleanupPassConditionUsesCopiedValues", r.PostCleanupPassConditionUsesCopiedValues == 1);
         check_true("MapResourceStateNotUsedAfterCleanup", r.MapResourceStateNotUsedAfterCleanup == 1);
         check_true("RuntimeResultSnapshotContractPassed", r.RuntimeResultSnapshotContractPassed == 1);
+    }
+
+    // 5.2B-ENABLED2: runtime-specific checks when enabled
+    if (enabledMode) {
+        check_eq64("GuestStubPatchedForShm", r.GuestStubPatchedForShm, 1);
+        check_eq64("GuestStubKeepsCliBeforeHlt", r.GuestStubKeepsCliBeforeHlt, 1);
+        check_eq64("GuestStubUsesPhysicalAddress", r.GuestStubUsesPhysicalAddress, 1);
+        check_eq64("GuestStubUsesValid32BitEncoding", r.GuestStubUsesValid32BitEncoding, 1);
+        check_eq64("ActiveSet", r.ActiveSet, 1);
+        check_eq64("ActiveCleared", r.ActiveCleared, 1);
+        check_eq64("GlobalLaunchGuardUsed", r.GlobalLaunchGuardUsed, 1);
+        check_eq64("GlobalLaunchGuardCleared", r.GlobalLaunchGuardCleared, 1);
+        check_eq64("Fix2StubPatchBoundsChecked", r.Fix2StubPatchBoundsChecked, 1);
+        check_eq64("Fix2Magic64WrittenAsTwo32BitStores", r.Fix2Magic64WrittenAsTwo32BitStores, 1);
+        check_eq64("Fix2NoHostVaUsedAsGuestGpa", r.Fix2NoHostVaUsedAsGuestGpa, 1);
+        check_eq64("Fix2SharedMemoryReadBeforeCleanupOnly", r.Fix2SharedMemoryReadBeforeCleanupOnly, 1);
+        check_eq64("Fix2PointersZeroedAfterFree", r.Fix2PointersZeroedAfterFree, 1);
+        check_eq64("Fix2GlobalGuardClearedOnAllFailures", r.Fix2GlobalGuardClearedOnAllFailures, 1);
+        check_eq64("Fix2LegacyPathsSharedMemoryDisabled", r.Fix2LegacyPathsSharedMemoryDisabled, 1);
+        check_eq64("Fix2SourceRiskAuditPass", r.Fix2SourceRiskAuditPass, 1);
+        check_eq64("SharedMemoryFreedByContext", r.SharedMemoryFreedByContext, 1);
+        check_eq64("SharedMemoryNotReadAfterFree", r.SharedMemoryNotReadAfterFree, 1);
+        check_eq64("DoubleCleanupPrevented", r.DoubleCleanupPrevented, 1);
+        check_eq64("LeakCheckPassed", r.LeakCheckPassed, 1);
+        check_eq64("VmxoffSucceededCount", r.VmxoffSucceededCount, 1);
+        check_eq64("Cr4RestoredCount", r.Cr4RestoredCount, 1);
+        check_eq64("CleanupSucceededCount", r.CleanupSucceededCount, 1);
+        check_true("PostCleanupStatusUsesSnapshot", r.PostCleanupStatusUsesSnapshot == 1);
+        check_true("HandlerDoesNotMapFreedResource", r.HandlerDoesNotMapFreedResource == 1);
+        check_true("ResultDoesNotDependOnZeroedContext", r.ResultDoesNotDependOnZeroedContext == 1);
+        check_true("RuntimeResultSnapshotContractPassed", r.RuntimeResultSnapshotContractPassed == 1);
+        check_eq64("FailureMask", r.FailureMask, 0);
+        check_eq64("CleanupFailureMask", r.CleanupFailureMask, 0);
     }
 
     if (failCount) {
