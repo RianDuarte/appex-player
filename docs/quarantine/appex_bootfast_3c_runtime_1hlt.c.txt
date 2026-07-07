@@ -1,0 +1,835 @@
+#include <intrin.h>
+
+#include "inc/appex_bootfast_3c_runtime_1hlt.h"
+#include "inc/appex_bootfast_vmx.h"
+#include "inc/appex_ref_controls.h"
+#include "inc/appex_ref_vmcs.h"
+#include "inc/appex_ref_vmx.h"
+
+#if defined(_KERNEL_MODE) || defined(_NTDDK_)
+
+#define APPEX_BOOTFAST_3C_1HLT_POOL_TAG 'H13C'
+#define APPEX_BOOTFAST_3C_1HLT_GUEST_SIZE 0x4000ULL
+#define APPEX_BOOTFAST_3C_1HLT_STUB_OFFSET 0x000ULL
+#define APPEX_BOOTFAST_3C_1HLT_GDT_OFFSET 0x100ULL
+#define APPEX_BOOTFAST_3C_1HLT_TSS_OFFSET 0x200ULL
+#define APPEX_BOOTFAST_3C_1HLT_PDPT_OFFSET 0x1000ULL
+#define APPEX_BOOTFAST_3C_1HLT_PD_OFFSET 0x2000ULL
+#define APPEX_BOOTFAST_3C_1HLT_STACK_OFFSET 0x3000ULL
+
+#define APPEX_3C_MSR_IA32_PAT 0x00000277U
+#define APPEX_3C_MSR_IA32_EFER 0xC0000080U
+#define APPEX_3C_MSR_VMX_BASIC 0x00000480U
+#define APPEX_3C_MSR_VMX_PINBASED_CTLS 0x00000481U
+#define APPEX_3C_MSR_VMX_PROCBASED_CTLS 0x00000482U
+#define APPEX_3C_MSR_VMX_EXIT_CTLS 0x00000483U
+#define APPEX_3C_MSR_VMX_ENTRY_CTLS 0x00000484U
+#define APPEX_3C_MSR_VMX_CR0_FIXED0 0x00000486U
+#define APPEX_3C_MSR_VMX_CR0_FIXED1 0x00000487U
+#define APPEX_3C_MSR_VMX_CR4_FIXED0 0x00000488U
+#define APPEX_3C_MSR_VMX_CR4_FIXED1 0x00000489U
+#define APPEX_3C_MSR_VMX_PROCBASED_CTLS2 0x0000048BU
+#define APPEX_3C_MSR_VMX_TRUE_PINBASED_CTLS 0x0000048DU
+#define APPEX_3C_MSR_VMX_TRUE_PROCBASED_CTLS 0x0000048EU
+#define APPEX_3C_MSR_VMX_TRUE_EXIT_CTLS 0x0000048FU
+#define APPEX_3C_MSR_VMX_TRUE_ENTRY_CTLS 0x00000490U
+
+#define APPEX_3C_CR0_PE 0x00000001ULL
+#define APPEX_3C_CR0_NE 0x00000020ULL
+#define APPEX_3C_CR0_PG 0x80000000ULL
+#define APPEX_3C_CR4_PAE 0x00000020ULL
+#define APPEX_3C_CR4_VMXE 0x00002000ULL
+#define APPEX_3C_STANDARD_PAT 0x0007040600070406ULL
+#define APPEX_3C_RFLAGS_FIXED 0x00000002ULL
+#define APPEX_3C_EXIT_REASON_HLT 12ULL
+
+#define APPEX_3C_SEG_AR_CODE32 0x0000C09BULL
+#define APPEX_3C_SEG_AR_DATA32 0x0000C093ULL
+#define APPEX_3C_SEG_AR_TSS32_BUSY 0x0000008BULL
+#define APPEX_3C_SEG_AR_UNUSABLE 0x00010000ULL
+#define APPEX_3C_SEG_LIMIT_FLAT 0xFFFFFFFFULL
+#define APPEX_3C_TSS_LIMIT_32 0x00000067ULL
+
+extern UINT64 g_51vExitReason;
+extern UINT64 g_51vExitQualification;
+extern UINT64 g_51vGuestRipOnExit;
+extern UINT64 g_51vGuestRspOnExit;
+extern UINT64 g_51vVmreadStatus;
+extern UINT64 g_51vVmexitPhase;
+
+extern UCHAR AppexVmlaunchSafeEnterAsm(VOID);
+extern VOID Appex51vEntry0VmexitStubAsm(VOID);
+extern USHORT AppexAsmReadCs(VOID);
+extern USHORT AppexAsmReadSs(VOID);
+extern USHORT AppexAsmReadDs(VOID);
+extern USHORT AppexAsmReadEs(VOID);
+extern USHORT AppexAsmReadFs(VOID);
+extern USHORT AppexAsmReadGs(VOID);
+extern VOID AppexAsmReadGdtr(PVOID Dtr);
+extern VOID AppexAsmReadIdtr(PVOID Dtr);
+extern VOID AppexAsmReadTr(PUSHORT Selector);
+
+typedef struct _APPEX_BOOTFAST_3C_1HLT_DTR {
+    USHORT Limit;
+    UINT64 Base;
+} APPEX_BOOTFAST_3C_1HLT_DTR;
+
+volatile LONG g_Bootfast3cAllowRuntime1Hlt = 0;
+volatile LONG g_Bootfast3cHardBlockRuntime1Hlt = 1;
+
+C_ASSERT(sizeof(APPEX_BOOTFAST_3C_RUNTIME_1HLT_RESULT) == APPEX_BOOTFAST_3C_RUNTIME_1HLT_RESULT_SIZE);
+C_ASSERT(FIELD_OFFSET(APPEX_BOOTFAST_3C_RUNTIME_1HLT_RESULT, GateInitial) == APPEX_BOOTFAST_3C_RUNTIME_1HLT_OFF_GATE_INITIAL);
+C_ASSERT(FIELD_OFFSET(APPEX_BOOTFAST_3C_RUNTIME_1HLT_RESULT, HostCr0) == APPEX_BOOTFAST_3C_RUNTIME_1HLT_OFF_HOST_CR0);
+C_ASSERT(FIELD_OFFSET(APPEX_BOOTFAST_3C_RUNTIME_1HLT_RESULT, GuestCr0) == APPEX_BOOTFAST_3C_RUNTIME_1HLT_OFF_GUEST_CR0);
+C_ASSERT(FIELD_OFFSET(APPEX_BOOTFAST_3C_RUNTIME_1HLT_RESULT, Plan3cBuilt) == APPEX_BOOTFAST_3C_RUNTIME_1HLT_OFF_PLAN3C_BUILT);
+C_ASSERT(FIELD_OFFSET(APPEX_BOOTFAST_3C_RUNTIME_1HLT_RESULT, VmlaunchAttempted) == APPEX_BOOTFAST_3C_RUNTIME_1HLT_OFF_VMLAUNCH_ATTEMPTED);
+C_ASSERT(FIELD_OFFSET(APPEX_BOOTFAST_3C_RUNTIME_1HLT_RESULT, VmExitReason) == APPEX_BOOTFAST_3C_RUNTIME_1HLT_OFF_VMEXIT_REASON);
+C_ASSERT(FIELD_OFFSET(APPEX_BOOTFAST_3C_RUNTIME_1HLT_RESULT, GateFinal) == APPEX_BOOTFAST_3C_RUNTIME_1HLT_OFF_GATE_FINAL);
+C_ASSERT(FIELD_OFFSET(APPEX_BOOTFAST_3C_RUNTIME_1HLT_RESULT, Status) == APPEX_BOOTFAST_3C_RUNTIME_1HLT_OFF_STATUS);
+
+static VOID
+AppexBootfast3c1HltCloseGate(VOID)
+{
+    InterlockedExchange((volatile LONG*)&g_Bootfast3cAllowRuntime1Hlt, 0);
+    InterlockedExchange((volatile LONG*)&g_Bootfast3cHardBlockRuntime1Hlt, 1);
+}
+
+static BOOLEAN
+AppexBootfast3c1HltInputAllowsOnce(
+    _In_opt_ const APPEX_BOOTFAST_3C_RUNTIME_1HLT_INPUT* Input,
+    _In_ APPEX_U32 InputLength
+)
+{
+    return (Input != NULL &&
+            InputLength >= sizeof(*Input) &&
+            Input->Version == APPEX_BOOTFAST_3C_RUNTIME_1HLT_VERSION &&
+            Input->Size == sizeof(*Input) &&
+            Input->Magic == APPEX_BOOTFAST_3C_RUNTIME_1HLT_INPUT_MAGIC &&
+            Input->AckMagic == APPEX_BOOTFAST_3C_RUNTIME_1HLT_ACK_MAGIC &&
+            Input->EnableOnce == 1 &&
+            Input->AcknowledgeRisk == 1 &&
+            Input->RequireOneVmlaunch == 1 &&
+            Input->RequireOneHltExit == 1 &&
+            Input->RequireNoVmresume == 1 &&
+            Input->RequireNoVmread == 1 &&
+            Input->RequireNoLoop == 1 &&
+            Input->RequireNo4Hlt == 1) ? TRUE : FALSE;
+}
+
+static APPEX_U64
+AppexBootfast3c1HltAdjustFixedBits(
+    _In_ APPEX_U64 Desired,
+    _In_ APPEX_U64 Fixed0,
+    _In_ APPEX_U64 Fixed1
+)
+{
+    return (Desired | Fixed0) & Fixed1;
+}
+
+static APPEX_U32
+AppexBootfast3c1HltFixedBitsOk(
+    _In_ APPEX_U64 Value,
+    _In_ APPEX_U64 Fixed0,
+    _In_ APPEX_U64 Fixed1
+)
+{
+    return (((Value & Fixed0) == Fixed0) && ((Value & ~Fixed1) == 0)) ? 1U : 0U;
+}
+
+static NTSTATUS
+AppexBootfast3c1HltReadMsr(
+    _In_ APPEX_U32 Msr,
+    _Out_ APPEX_U64* Value
+)
+{
+    if (Value == NULL) {
+        return STATUS_INVALID_PARAMETER;
+    }
+
+    __try {
+        *Value = __readmsr(Msr);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        *Value = 0;
+        return GetExceptionCode();
+    }
+
+    return STATUS_SUCCESS;
+}
+
+static APPEX_U32
+AppexBootfast3c1HltAdjustControl(
+    _In_ APPEX_U32 Desired,
+    _In_ APPEX_U64 ControlMsr
+)
+{
+    APPEX_U32 allowed0 = (APPEX_U32)(ControlMsr & 0xFFFFFFFFULL);
+    APPEX_U32 allowed1 = (APPEX_U32)((ControlMsr >> 32) & 0xFFFFFFFFULL);
+    return (Desired | allowed0) & allowed1;
+}
+
+static APPEX_BOOTFAST_3C_FIELD*
+AppexBootfast3c1HltFindField(
+    _Inout_ APPEX_BOOTFAST_3C_MINIMAL_VMCS_PLAN* Plan,
+    _In_ APPEX_U64 Encoding
+)
+{
+    APPEX_U32 i;
+
+    for (i = 0; i < Plan->FieldCount; ++i) {
+        if (Plan->Fields[i].Encoding == Encoding) {
+            return &Plan->Fields[i];
+        }
+    }
+
+    return NULL;
+}
+
+static VOID
+AppexBootfast3c1HltPatchField(
+    _Inout_ APPEX_BOOTFAST_3C_MINIMAL_VMCS_PLAN* Plan,
+    _In_ APPEX_U64 Encoding,
+    _In_ APPEX_U64 Value
+)
+{
+    APPEX_BOOTFAST_3C_FIELD* field = AppexBootfast3c1HltFindField(Plan, Encoding);
+    if (field != NULL) {
+        field->Value = Value;
+    }
+}
+
+static APPEX_U64
+AppexBootfast3c1HltHostTrBase(
+    _In_ const APPEX_BOOTFAST_3C_1HLT_DTR* Gdtr,
+    _In_ USHORT TrSelector
+)
+{
+    APPEX_U64 base = 0;
+    APPEX_U64 descOffset = (APPEX_U64)(TrSelector & ~0x7U);
+
+    if (TrSelector == 0 || Gdtr == NULL || descOffset + 15 > Gdtr->Limit) {
+        return 0;
+    }
+
+    __try {
+        PUCHAR entry = (PUCHAR)(ULONG_PTR)(Gdtr->Base + descOffset);
+        base = (APPEX_U64)entry[2] |
+               ((APPEX_U64)entry[3] << 8) |
+               ((APPEX_U64)entry[4] << 16) |
+               ((APPEX_U64)entry[7] << 24);
+        base |= ((APPEX_U64)(*(UINT32*)(entry + 8)) << 32);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        base = 0;
+    }
+
+    return base;
+}
+
+static APPEX_U64
+AppexBootfast3c1HltDescriptor(
+    _In_ APPEX_U32 Base,
+    _In_ APPEX_U32 Limit,
+    _In_ UINT16 Access,
+    _In_ UINT8 Flags
+);
+
+static APPEX_U64
+AppexBootfast3c1HltDescriptor(
+    _In_ APPEX_U32 Base,
+    _In_ APPEX_U32 Limit,
+    _In_ UINT16 Access,
+    _In_ UINT8 Flags
+)
+{
+    APPEX_U64 descriptor = 0;
+
+    descriptor |= (APPEX_U64)(Limit & 0xFFFFU);
+    descriptor |= ((APPEX_U64)(Base & 0xFFFFFFU)) << 16;
+    descriptor |= ((APPEX_U64)(Access & 0xFFU)) << 40;
+    descriptor |= ((APPEX_U64)((Limit >> 16) & 0xFU)) << 48;
+    descriptor |= ((APPEX_U64)(Flags & 0xFU)) << 52;
+    descriptor |= ((APPEX_U64)((Base >> 24) & 0xFFU)) << 56;
+    return descriptor;
+}
+
+static NTSTATUS
+AppexBootfast3c1HltInstallGuest(
+    _Inout_ APPEX_BOOTFAST_3C_RUNTIME_1HLT_RESULT* Result,
+    _In_ PVOID GuestMemory,
+    _In_ APPEX_U64 GuestGpa,
+    _Out_ APPEX_U64* PdptGpaOut,
+    _Out_ APPEX_U64* PdptEntriesOut
+)
+{
+    UINT8* guest = (UINT8*)GuestMemory;
+    UINT64* pdpt = (UINT64*)(guest + APPEX_BOOTFAST_3C_1HLT_PDPT_OFFSET);
+    UINT64* pd = (UINT64*)(guest + APPEX_BOOTFAST_3C_1HLT_PD_OFFSET);
+    UINT64 guestBase2m = GuestGpa & ~0x1FFFFFULL;
+    UINT32 pdptIndex = (UINT32)((GuestGpa >> 30) & 0x3ULL);
+    UINT32 pdIndex = (UINT32)((GuestGpa >> 21) & 0x1FFULL);
+    UINT64 pdptGpa = GuestGpa + APPEX_BOOTFAST_3C_1HLT_PDPT_OFFSET;
+    UINT64 pdGpa = GuestGpa + APPEX_BOOTFAST_3C_1HLT_PD_OFFSET;
+    UINT64 gdtGpa = GuestGpa + APPEX_BOOTFAST_3C_1HLT_GDT_OFFSET;
+    UINT64 tssGpa = GuestGpa + APPEX_BOOTFAST_3C_1HLT_TSS_OFFSET;
+    UINT64* gdt = (UINT64*)(guest + APPEX_BOOTFAST_3C_1HLT_GDT_OFFSET);
+
+    if (GuestGpa == 0 || GuestGpa > 0xFFFFFFFFULL ||
+        (GuestGpa + APPEX_BOOTFAST_3C_1HLT_GUEST_SIZE - 1) > 0xFFFFFFFFULL) {
+        return STATUS_INVALID_DEVICE_STATE;
+    }
+
+    guest[APPEX_BOOTFAST_3C_1HLT_STUB_OFFSET] = 0xF4;
+    Result->GuestStubInstalled = 1;
+
+    RtlZeroMemory(guest + APPEX_BOOTFAST_3C_1HLT_STACK_OFFSET, PAGE_SIZE);
+    Result->GuestStackInstalled = 1;
+
+    RtlZeroMemory(gdt, 0x40);
+    gdt[0] = 0;
+    gdt[1] = AppexBootfast3c1HltDescriptor(0, 0xFFFFFU, 0x9BU, 0xCU);
+    gdt[2] = AppexBootfast3c1HltDescriptor(0, 0xFFFFFU, 0x93U, 0xCU);
+    gdt[3] = AppexBootfast3c1HltDescriptor((APPEX_U32)tssGpa, APPEX_3C_TSS_LIMIT_32, 0x8BU, 0x0U);
+    Result->GuestGdtInstalled = 1;
+
+    RtlZeroMemory(guest + APPEX_BOOTFAST_3C_1HLT_TSS_OFFSET, 0x80);
+    Result->GuestTssInstalled = 1;
+
+    RtlZeroMemory(pdpt, PAGE_SIZE);
+    RtlZeroMemory(pd, PAGE_SIZE);
+    pd[pdIndex] = guestBase2m | 0x83ULL;
+    pdpt[pdptIndex] = pdGpa | 0x3ULL;
+    Result->GuestPagingInstalled = 1;
+    Result->GuestPagingValid =
+        ((pd[pdIndex] & 0x83ULL) == 0x83ULL &&
+         (pdpt[pdptIndex] & 0x3ULL) == 0x3ULL &&
+         (pdptGpa & 0x1FULL) == 0) ? 1U : 0U;
+
+    if (Result->GuestPagingValid != 1) {
+        return STATUS_INVALID_DEVICE_STATE;
+    }
+
+    *PdptGpaOut = pdptGpa;
+    PdptEntriesOut[0] = pdpt[0];
+    PdptEntriesOut[1] = pdpt[1];
+    PdptEntriesOut[2] = pdpt[2];
+    PdptEntriesOut[3] = pdpt[3];
+
+    Result->GuestCr3 = pdptGpa;
+    Result->GuestRip = GuestGpa + APPEX_BOOTFAST_3C_1HLT_STUB_OFFSET;
+    Result->GuestRsp = GuestGpa + APPEX_BOOTFAST_3C_1HLT_STACK_OFFSET + 0xFF0ULL;
+    Result->GuestContractValid = (gdtGpa != 0 && tssGpa != 0) ? 1U : 0U;
+    return STATUS_SUCCESS;
+}
+
+static NTSTATUS
+AppexBootfast3c1HltWriteVmcsFields(
+    _Inout_ APPEX_BOOTFAST_3C_RUNTIME_1HLT_RESULT* Result,
+    _In_reads_(Count) const APPEX_U64* Fields,
+    _In_ APPEX_U32 Count
+)
+{
+    APPEX_U32 i;
+
+    for (i = 0; i < Count; i += 2) {
+        APPEX_U64 instructionError = 0;
+        UINT8 writeStatus;
+
+        Result->VmwriteAttempted += 1;
+        writeStatus = AppexRefVmwrite(Fields[i], Fields[i + 1], &instructionError);
+        if (writeStatus != 0) {
+            Result->VmwriteFailedCount += 1;
+            Result->VmInstructionError = (APPEX_U32)instructionError;
+            return STATUS_UNSUCCESSFUL;
+        }
+        Result->VmwriteSucceeded += 1;
+    }
+
+    return STATUS_SUCCESS;
+}
+
+static NTSTATUS
+AppexBootfast3c1HltWritePlanFields(
+    _Inout_ APPEX_BOOTFAST_3C_RUNTIME_1HLT_RESULT* Result,
+    _In_ const APPEX_BOOTFAST_3C_MINIMAL_VMCS_PLAN* Plan
+)
+{
+    APPEX_U32 i;
+
+    for (i = 0; i < Plan->FieldCount; ++i) {
+        APPEX_U64 pair[2];
+        pair[0] = Plan->Fields[i].Encoding;
+        pair[1] = Plan->Fields[i].Value;
+        if (!NT_SUCCESS(AppexBootfast3c1HltWriteVmcsFields(Result, pair, 2))) {
+            return STATUS_UNSUCCESSFUL;
+        }
+    }
+
+    return STATUS_SUCCESS;
+}
+
+static VOID
+AppexBootfast3c1HltInitResult(
+    _Out_ APPEX_BOOTFAST_3C_RUNTIME_1HLT_RESULT* Result
+)
+{
+    RtlZeroMemory(Result, sizeof(*Result));
+    Result->Version = APPEX_BOOTFAST_3C_RUNTIME_1HLT_RESULT_VERSION;
+    Result->Size = (APPEX_U32)sizeof(*Result);
+    Result->GateInitial = (APPEX_U32)g_Bootfast3cAllowRuntime1Hlt;
+    Result->HardBlockInitial = (APPEX_U32)g_Bootfast3cHardBlockRuntime1Hlt;
+    Result->ExpectedStructSizeKernel = (APPEX_U32)sizeof(*Result);
+    Result->AbiLayoutOk = (sizeof(*Result) == APPEX_BOOTFAST_3C_RUNTIME_1HLT_RESULT_SIZE) ? 1U : 0U;
+}
+
+static VOID
+AppexBootfast3c1HltFinalize(
+    _Inout_ APPEX_BOOTFAST_3C_RUNTIME_1HLT_RESULT* Result,
+    _In_ NTSTATUS Status,
+    _In_ APPEX_U32 AbortReason
+)
+{
+    Result->CleanupStarted = 1;
+    Result->CleanupCompleted = 1;
+    Result->ResourcesFreed = 1;
+    Result->GateFinal = 0;
+    Result->HardBlockFinal = 1;
+    Result->Status = (APPEX_NTSTATUS_COMPAT)Status;
+    Result->AbortReason = AbortReason;
+    Result->VmresumeAttempted = 0;
+    Result->LoopEntered = 0;
+    Result->FourHltUsed = 0;
+    AppexBootfast3c1HltCloseGate();
+}
+
+static NTSTATUS
+AppexBootfast3c1HltRunOnce(
+    _Inout_ APPEX_BOOTFAST_3C_RUNTIME_1HLT_RESULT* Result
+)
+{
+    NTSTATUS status = STATUS_SUCCESS;
+    APPEX_U32 abortReason = APPEX_BOOTFAST_3C_1HLT_ABORT_NONE;
+    PVOID vmxonRaw = NULL;
+    PVOID vmcsRaw = NULL;
+    PVOID vmxonRegion = NULL;
+    PVOID vmcsRegion = NULL;
+    PVOID guestMemory = NULL;
+    PVOID hostStack = NULL;
+    UINT64 vmxonPa = 0;
+    UINT64 vmcsPa = 0;
+    UINT64 guestGpa = 0;
+    UINT64 pdptGpa = 0;
+    UINT64 pdptEntries[4] = {0, 0, 0, 0};
+    UINT64 vmxBasic = 0;
+    UINT32 revisionId = 0;
+    UINT64 originalCr4 = 0;
+    BOOLEAN cr4Changed = FALSE;
+    BOOLEAN vmxonActive = FALSE;
+    BOOLEAN vmptrldActive = FALSE;
+    APPEX_BOOTFAST_3C_MINIMAL_VMCS_PLAN plan;
+    APPEX_BOOTFAST_3C_1HLT_DTR hostGdtr;
+    APPEX_BOOTFAST_3C_1HLT_DTR hostIdtr;
+    USHORT hostTrSelector = 0;
+    UINT64 hostTrBase = 0;
+    UINT64 gdtGpa = 0;
+    UINT64 tssGpa = 0;
+    APPEX_U64 msrValue = 0;
+    APPEX_U64 pinMsr = 0;
+    APPEX_U64 procMsr = 0;
+    APPEX_U64 exitMsr = 0;
+    APPEX_U64 entryMsr = 0;
+    APPEX_U32 pinCtrl = 0;
+    APPEX_U32 procCtrl = 0;
+    APPEX_U32 exitCtrl = 0;
+    APPEX_U32 entryCtrl = 0;
+    UCHAR launchStatus = 0;
+
+    if (KeGetCurrentIrql() != PASSIVE_LEVEL) {
+        abortReason = APPEX_BOOTFAST_3C_1HLT_ABORT_NOT_PASSIVE;
+        status = STATUS_INVALID_DEVICE_STATE;
+        goto cleanup;
+    }
+
+    Result->PassiveLevelObserved = 1;
+    Result->CpuIndex = KeGetCurrentProcessorNumber();
+    Result->AffinityPinned = (Result->CpuIndex == 0) ? 1U : 0U;
+    if (Result->AffinityPinned != 1) {
+        abortReason = APPEX_BOOTFAST_3C_1HLT_ABORT_AFFINITY;
+        status = STATUS_INVALID_DEVICE_STATE;
+        goto cleanup;
+    }
+
+    status = AppexBootfast3c1HltReadMsr(APPEX_3C_MSR_VMX_BASIC, &vmxBasic);
+    if (!NT_SUCCESS(status)) {
+        abortReason = APPEX_BOOTFAST_3C_1HLT_ABORT_MSR;
+        goto cleanup;
+    }
+    revisionId = (UINT32)(vmxBasic & 0x7FFFFFFFULL);
+    Result->VmxBasicValid = ((vmxBasic & 0xFFFFFFFFULL) != 0) ? 1U : 0U;
+    Result->TrueControlsAvailable = ((vmxBasic & (1ULL << 55)) != 0) ? 1U : 0U;
+
+    status = AppexBootfast3c1HltReadMsr(APPEX_3C_MSR_VMX_CR0_FIXED0, &msrValue);
+    if (!NT_SUCCESS(status)) { abortReason = APPEX_BOOTFAST_3C_1HLT_ABORT_MSR; goto cleanup; }
+    Result->Cr0Fixed0 = msrValue;
+    status = AppexBootfast3c1HltReadMsr(APPEX_3C_MSR_VMX_CR0_FIXED1, &msrValue);
+    if (!NT_SUCCESS(status)) { abortReason = APPEX_BOOTFAST_3C_1HLT_ABORT_MSR; goto cleanup; }
+    Result->Cr0Fixed1 = msrValue;
+    status = AppexBootfast3c1HltReadMsr(APPEX_3C_MSR_VMX_CR4_FIXED0, &msrValue);
+    if (!NT_SUCCESS(status)) { abortReason = APPEX_BOOTFAST_3C_1HLT_ABORT_MSR; goto cleanup; }
+    Result->Cr4Fixed0 = msrValue;
+    status = AppexBootfast3c1HltReadMsr(APPEX_3C_MSR_VMX_CR4_FIXED1, &msrValue);
+    if (!NT_SUCCESS(status)) { abortReason = APPEX_BOOTFAST_3C_1HLT_ABORT_MSR; goto cleanup; }
+    Result->Cr4Fixed1 = msrValue;
+
+    Result->HostCr0 = __readcr0();
+    Result->HostCr3 = __readcr3();
+    Result->HostCr4 = __readcr4() | APPEX_3C_CR4_VMXE;
+    status = AppexBootfast3c1HltReadMsr(APPEX_3C_MSR_IA32_EFER, &msrValue);
+    if (!NT_SUCCESS(status)) { abortReason = APPEX_BOOTFAST_3C_1HLT_ABORT_MSR; goto cleanup; }
+    Result->HostEfer = msrValue;
+    status = AppexBootfast3c1HltReadMsr(APPEX_3C_MSR_IA32_PAT, &msrValue);
+    if (!NT_SUCCESS(status)) { abortReason = APPEX_BOOTFAST_3C_1HLT_ABORT_MSR; goto cleanup; }
+    Result->HostPat = msrValue;
+
+    vmxonRaw = ExAllocatePool2(POOL_FLAG_NON_PAGED, PAGE_SIZE * 2, APPEX_BOOTFAST_3C_1HLT_POOL_TAG);
+    vmcsRaw = ExAllocatePool2(POOL_FLAG_NON_PAGED, PAGE_SIZE * 2, APPEX_BOOTFAST_3C_1HLT_POOL_TAG);
+    hostStack = ExAllocatePool2(POOL_FLAG_NON_PAGED, APPEX_BOOTFAST_HOST_STACK_SIZE, APPEX_BOOTFAST_3C_1HLT_POOL_TAG);
+    {
+        PHYSICAL_ADDRESS low;
+        PHYSICAL_ADDRESS high;
+        PHYSICAL_ADDRESS boundary;
+        low.QuadPart = 0;
+        high.QuadPart = 0xFFFFFFFFULL;
+        boundary.QuadPart = 0;
+        guestMemory = MmAllocateContiguousMemorySpecifyCache(
+            APPEX_BOOTFAST_3C_1HLT_GUEST_SIZE, low, high, boundary, MmCached);
+    }
+
+    if (vmxonRaw == NULL || vmcsRaw == NULL || hostStack == NULL || guestMemory == NULL) {
+        abortReason = APPEX_BOOTFAST_3C_1HLT_ABORT_ALLOCATION;
+        status = STATUS_INSUFFICIENT_RESOURCES;
+        goto cleanup;
+    }
+    Result->GuestMemoryAllocated = 1;
+
+    RtlZeroMemory(vmxonRaw, PAGE_SIZE * 2);
+    RtlZeroMemory(vmcsRaw, PAGE_SIZE * 2);
+    RtlZeroMemory(hostStack, APPEX_BOOTFAST_HOST_STACK_SIZE);
+    RtlZeroMemory(guestMemory, APPEX_BOOTFAST_3C_1HLT_GUEST_SIZE);
+
+    vmxonRegion = (PVOID)(((ULONG_PTR)vmxonRaw + PAGE_SIZE - 1) & ~(ULONG_PTR)(PAGE_SIZE - 1));
+    vmcsRegion = (PVOID)(((ULONG_PTR)vmcsRaw + PAGE_SIZE - 1) & ~(ULONG_PTR)(PAGE_SIZE - 1));
+    *((UINT32*)vmxonRegion) = revisionId;
+    *((UINT32*)vmcsRegion) = revisionId;
+    vmxonPa = (UINT64)MmGetPhysicalAddress(vmxonRegion).QuadPart;
+    vmcsPa = (UINT64)MmGetPhysicalAddress(vmcsRegion).QuadPart;
+    Result->VmcsAllocated = 1;
+
+    guestGpa = (UINT64)MmGetPhysicalAddress(guestMemory).QuadPart;
+    status = AppexBootfast3c1HltInstallGuest(Result, guestMemory, guestGpa, &pdptGpa, pdptEntries);
+    if (!NT_SUCCESS(status)) {
+        abortReason = APPEX_BOOTFAST_3C_1HLT_ABORT_GUEST_STATE;
+        goto cleanup;
+    }
+    gdtGpa = guestGpa + APPEX_BOOTFAST_3C_1HLT_GDT_OFFSET;
+    tssGpa = guestGpa + APPEX_BOOTFAST_3C_1HLT_TSS_OFFSET;
+
+    Result->GuestCr0 = AppexBootfast3c1HltAdjustFixedBits(
+        APPEX_3C_CR0_PE | APPEX_3C_CR0_NE | APPEX_3C_CR0_PG,
+        Result->Cr0Fixed0,
+        Result->Cr0Fixed1);
+    Result->GuestCr4 = AppexBootfast3c1HltAdjustFixedBits(
+        APPEX_3C_CR4_PAE,
+        Result->Cr4Fixed0,
+        Result->Cr4Fixed1);
+    Result->GuestRflags = APPEX_3C_RFLAGS_FIXED;
+    Result->GuestEfer = 0;
+    Result->GuestPat = APPEX_3C_STANDARD_PAT;
+    Result->GuestStateValid =
+        (AppexBootfast3c1HltFixedBitsOk(Result->GuestCr0, Result->Cr0Fixed0, Result->Cr0Fixed1) == 1 &&
+         AppexBootfast3c1HltFixedBitsOk(Result->GuestCr4, Result->Cr4Fixed0, Result->Cr4Fixed1) == 1 &&
+         Result->GuestCr3 == pdptGpa &&
+         Result->GuestRip <= 0xFFFFFFFFULL &&
+         Result->GuestRsp <= 0xFFFFFFFFULL) ? 1U : 0U;
+    if (Result->GuestStateValid != 1) {
+        abortReason = APPEX_BOOTFAST_3C_1HLT_ABORT_GUEST_STATE;
+        status = STATUS_INVALID_DEVICE_STATE;
+        goto cleanup;
+    }
+
+    if (AppexBootfast3cBuildKnownGoodMinimalVmcsPlan(&plan) != 0) {
+        abortReason = APPEX_BOOTFAST_3C_1HLT_ABORT_PLAN;
+        status = STATUS_INVALID_DEVICE_STATE;
+        goto cleanup;
+    }
+    Result->Plan3cBuilt = 1;
+
+    AppexAsmReadGdtr(&hostGdtr);
+    AppexAsmReadIdtr(&hostIdtr);
+    AppexAsmReadTr(&hostTrSelector);
+    hostTrBase = AppexBootfast3c1HltHostTrBase(&hostGdtr, hostTrSelector);
+    Result->HostRsp = (((UINT64)(ULONG_PTR)hostStack + APPEX_BOOTFAST_HOST_STACK_SIZE - 0x20ULL) & ~0xFULL);
+    Result->HostRip = (UINT64)(ULONG_PTR)Appex51vEntry0VmexitStubAsm;
+
+    pinMsr = Result->TrueControlsAvailable ? __readmsr(APPEX_3C_MSR_VMX_TRUE_PINBASED_CTLS) : __readmsr(APPEX_3C_MSR_VMX_PINBASED_CTLS);
+    procMsr = Result->TrueControlsAvailable ? __readmsr(APPEX_3C_MSR_VMX_TRUE_PROCBASED_CTLS) : __readmsr(APPEX_3C_MSR_VMX_PROCBASED_CTLS);
+    exitMsr = Result->TrueControlsAvailable ? __readmsr(APPEX_3C_MSR_VMX_TRUE_EXIT_CTLS) : __readmsr(APPEX_3C_MSR_VMX_EXIT_CTLS);
+    entryMsr = Result->TrueControlsAvailable ? __readmsr(APPEX_3C_MSR_VMX_TRUE_ENTRY_CTLS) : __readmsr(APPEX_3C_MSR_VMX_ENTRY_CTLS);
+    Result->SecondaryControlsAvailable =
+        ((((APPEX_U32)(procMsr >> 32)) & (APPEX_U32)APPEX_REF_PROC_ACTIVATE_SECONDARY) != 0) ? 1U : 0U;
+
+    pinCtrl = AppexBootfast3c1HltAdjustControl(0, pinMsr);
+    procCtrl = AppexBootfast3c1HltAdjustControl((APPEX_U32)APPEX_REF_PROC_HLT_EXITING, procMsr);
+    exitCtrl = AppexBootfast3c1HltAdjustControl(
+        (APPEX_U32)(APPEX_REF_EXIT_HOST_ADDR_SPACE_SIZE | APPEX_REF_EXIT_LOAD_EFER | APPEX_REF_EXIT_LOAD_PAT),
+        exitMsr);
+    entryCtrl = AppexBootfast3c1HltAdjustControl(
+        (APPEX_U32)(APPEX_REF_ENTRY_LOAD_EFER | APPEX_REF_ENTRY_LOAD_PAT),
+        entryMsr);
+
+    plan.GuestCr0 = Result->GuestCr0;
+    plan.GuestCr3 = Result->GuestCr3;
+    plan.GuestCr4 = Result->GuestCr4;
+    plan.GuestRip = Result->GuestRip;
+    plan.GuestRsp = Result->GuestRsp;
+    plan.GuestRflags = Result->GuestRflags;
+    plan.GuestEfer = Result->GuestEfer;
+    plan.HostCr0 = Result->HostCr0;
+    plan.HostCr3 = Result->HostCr3;
+    plan.HostCr4 = Result->HostCr4;
+    plan.HostRsp = Result->HostRsp;
+    plan.HostRip = Result->HostRip;
+    plan.HostEfer = Result->HostEfer;
+
+    AppexBootfast3c1HltPatchField(&plan, APPEX_REF_VMCS_GUEST_CR0, Result->GuestCr0);
+    AppexBootfast3c1HltPatchField(&plan, APPEX_REF_VMCS_GUEST_CR3, Result->GuestCr3);
+    AppexBootfast3c1HltPatchField(&plan, APPEX_REF_VMCS_GUEST_CR4, Result->GuestCr4);
+    AppexBootfast3c1HltPatchField(&plan, APPEX_REF_VMCS_GUEST_RIP, Result->GuestRip);
+    AppexBootfast3c1HltPatchField(&plan, APPEX_REF_VMCS_GUEST_RSP, Result->GuestRsp);
+    AppexBootfast3c1HltPatchField(&plan, APPEX_REF_VMCS_GUEST_RFLAGS, Result->GuestRflags);
+    AppexBootfast3c1HltPatchField(&plan, APPEX_REF_VMCS_GUEST_EFER, Result->GuestEfer);
+    AppexBootfast3c1HltPatchField(&plan, APPEX_REF_VMCS_GUEST_TR_BASE, tssGpa);
+    AppexBootfast3c1HltPatchField(&plan, APPEX_REF_VMCS_GUEST_GDTR_BASE, gdtGpa);
+    AppexBootfast3c1HltPatchField(&plan, APPEX_REF_VMCS_PIN_BASED_CTLS, pinCtrl);
+    AppexBootfast3c1HltPatchField(&plan, APPEX_REF_VMCS_PROC_BASED_CTLS, procCtrl);
+    AppexBootfast3c1HltPatchField(&plan, APPEX_REF_VMCS_EXIT_CTLS, exitCtrl);
+    AppexBootfast3c1HltPatchField(&plan, APPEX_REF_VMCS_ENTRY_CTLS, entryCtrl);
+    AppexBootfast3c1HltPatchField(&plan, APPEX_REF_VMCS_CR0_READ_SHADOW, Result->GuestCr0);
+    AppexBootfast3c1HltPatchField(&plan, APPEX_REF_VMCS_CR4_READ_SHADOW, Result->GuestCr4);
+    AppexBootfast3c1HltPatchField(&plan, APPEX_REF_VMCS_HOST_CR0, Result->HostCr0);
+    AppexBootfast3c1HltPatchField(&plan, APPEX_REF_VMCS_HOST_CR3, Result->HostCr3);
+    AppexBootfast3c1HltPatchField(&plan, APPEX_REF_VMCS_HOST_CR4, Result->HostCr4);
+    AppexBootfast3c1HltPatchField(&plan, APPEX_REF_VMCS_HOST_RSP, Result->HostRsp);
+    AppexBootfast3c1HltPatchField(&plan, APPEX_REF_VMCS_HOST_RIP, Result->HostRip);
+    AppexBootfast3c1HltPatchField(&plan, APPEX_REF_VMCS_HOST_EFER, Result->HostEfer);
+    AppexBootfast3c1HltPatchField(&plan, APPEX_REF_VMCS_HOST_CS_SEL, (APPEX_U64)(AppexAsmReadCs() & ~7U));
+    AppexBootfast3c1HltPatchField(&plan, APPEX_REF_VMCS_HOST_SS_SEL, (APPEX_U64)(AppexAsmReadSs() & ~7U));
+    AppexBootfast3c1HltPatchField(&plan, APPEX_REF_VMCS_HOST_DS_SEL, (APPEX_U64)(AppexAsmReadDs() & ~7U));
+    AppexBootfast3c1HltPatchField(&plan, APPEX_REF_VMCS_HOST_ES_SEL, (APPEX_U64)(AppexAsmReadEs() & ~7U));
+    AppexBootfast3c1HltPatchField(&plan, APPEX_REF_VMCS_HOST_FS_SEL, (APPEX_U64)(AppexAsmReadFs() & ~7U));
+    AppexBootfast3c1HltPatchField(&plan, APPEX_REF_VMCS_HOST_GS_SEL, (APPEX_U64)(AppexAsmReadGs() & ~7U));
+    AppexBootfast3c1HltPatchField(&plan, APPEX_REF_VMCS_HOST_TR_SEL, (APPEX_U64)(hostTrSelector & ~7U));
+    AppexBootfast3c1HltPatchField(&plan, APPEX_REF_VMCS_HOST_FS_BASE, __readmsr(0xC0000100));
+    AppexBootfast3c1HltPatchField(&plan, APPEX_REF_VMCS_HOST_GS_BASE, __readmsr(0xC0000101));
+    AppexBootfast3c1HltPatchField(&plan, APPEX_REF_VMCS_HOST_TR_BASE, hostTrBase);
+    AppexBootfast3c1HltPatchField(&plan, APPEX_REF_VMCS_HOST_GDTR_BASE, hostGdtr.Base);
+    AppexBootfast3c1HltPatchField(&plan, APPEX_REF_VMCS_HOST_IDTR_BASE, hostIdtr.Base);
+    AppexBootfast3c1HltPatchField(&plan, APPEX_REF_VMCS_HOST_SYSENTER_CS, __readmsr(0x174));
+    AppexBootfast3c1HltPatchField(&plan, APPEX_REF_VMCS_HOST_SYSENTER_ESP, __readmsr(0x175));
+    AppexBootfast3c1HltPatchField(&plan, APPEX_REF_VMCS_HOST_SYSENTER_EIP, __readmsr(0x176));
+
+    if (AppexBootfast3cValidateKnownGoodMinimalVmcsPlan(&plan) != 0 ||
+        AppexBootfast3cAuditAgainstKnownGoodReferences(&plan) != 0) {
+        abortReason = APPEX_BOOTFAST_3C_1HLT_ABORT_PLAN;
+        status = STATUS_INVALID_DEVICE_STATE;
+        goto cleanup;
+    }
+    Result->Plan3cValid = 1;
+    Result->Plan3cFieldCount = plan.FieldCount;
+    Result->PreflightReused = 1;
+
+    originalCr4 = __readcr4();
+    if ((originalCr4 & APPEX_3C_CR4_VMXE) == 0) {
+        __writecr4(originalCr4 | APPEX_3C_CR4_VMXE);
+        cr4Changed = TRUE;
+    }
+
+    Result->VmxonAttempted = 1;
+    if (AppexRefVmxon(vmxonPa, &msrValue) != 0) {
+        Result->VmInstructionError = (APPEX_U32)msrValue;
+        abortReason = APPEX_BOOTFAST_3C_1HLT_ABORT_VMXON;
+        status = STATUS_UNSUCCESSFUL;
+        goto cleanup;
+    }
+    vmxonActive = TRUE;
+    Result->VmxonSucceeded = 1;
+
+    Result->VmclearAttempted = 1;
+    if (AppexRefVmclear(vmcsPa, &msrValue) != 0) {
+        Result->VmInstructionError = (APPEX_U32)msrValue;
+        abortReason = APPEX_BOOTFAST_3C_1HLT_ABORT_VMCS;
+        status = STATUS_UNSUCCESSFUL;
+        goto cleanup;
+    }
+    Result->VmclearSucceeded = 1;
+
+    Result->VmptrldAttempted = 1;
+    if (AppexRefVmptrld(vmcsPa, &msrValue) != 0) {
+        Result->VmInstructionError = (APPEX_U32)msrValue;
+        abortReason = APPEX_BOOTFAST_3C_1HLT_ABORT_VMCS;
+        status = STATUS_UNSUCCESSFUL;
+        goto cleanup;
+    }
+    vmptrldActive = TRUE;
+    Result->VmptrldSucceeded = 1;
+
+    status = AppexBootfast3c1HltWritePlanFields(Result, &plan);
+    if (!NT_SUCCESS(status)) {
+        abortReason = APPEX_BOOTFAST_3C_1HLT_ABORT_VMWRITE;
+        goto cleanup;
+    }
+
+    {
+        const APPEX_U64 extraFields[] = {
+            APPEX_REF_VMCS_GUEST_DR7, 0x400ULL,
+            APPEX_REF_VMCS_GUEST_DEBUGCTL, 0,
+            APPEX_REF_VMCS_GUEST_PAT, Result->GuestPat,
+            APPEX_REF_VMCS_HOST_PAT, Result->HostPat,
+            APPEX_REF_VMCS_GUEST_PDPTE0, pdptEntries[0],
+            APPEX_REF_VMCS_GUEST_PDPTE1, pdptEntries[1],
+            APPEX_REF_VMCS_GUEST_PDPTE2, pdptEntries[2],
+            APPEX_REF_VMCS_GUEST_PDPTE3, pdptEntries[3],
+            APPEX_REF_VMCS_CR3_TARGET_COUNT, 0,
+            APPEX_REF_VMCS_EXIT_MSR_STORE_COUNT, 0,
+            APPEX_REF_VMCS_EXIT_MSR_LOAD_COUNT, 0,
+            APPEX_REF_VMCS_ENTRY_MSR_LOAD_COUNT, 0,
+        };
+        status = AppexBootfast3c1HltWriteVmcsFields(
+            Result, extraFields, (APPEX_U32)(sizeof(extraFields) / sizeof(extraFields[0])));
+        if (!NT_SUCCESS(status)) {
+            abortReason = APPEX_BOOTFAST_3C_1HLT_ABORT_VMWRITE;
+            goto cleanup;
+        }
+    }
+
+    g_51vExitReason = 0;
+    g_51vExitQualification = 0;
+    g_51vGuestRipOnExit = 0;
+    g_51vGuestRspOnExit = 0;
+    g_51vVmreadStatus = 0;
+    g_51vVmexitPhase = 0;
+
+    Result->VmlaunchAttempted = 1;
+    launchStatus = AppexVmlaunchSafeEnterAsm();
+    if (launchStatus != 0) {
+        UINT64 vmInstructionError = 0;
+        Result->VmInstructionError = (APPEX_U32)launchStatus;
+        (VOID)AppexRefVmread(APPEX_REF_VMCS_INSTRUCTION_ERROR, &vmInstructionError, NULL);
+        if (vmInstructionError != 0) {
+            Result->VmInstructionError = (APPEX_U32)vmInstructionError;
+        }
+        abortReason = APPEX_BOOTFAST_3C_1HLT_ABORT_VMLAUNCH;
+        status = STATUS_UNSUCCESSFUL;
+        goto cleanup;
+    }
+
+    Result->VmlaunchSucceeded = 1;
+    if (g_51vVmexitPhase == 2 && g_51vVmreadStatus == 0) {
+        Result->VmExitObserved = 1;
+        Result->VmExitReason = g_51vExitReason & 0xFFFFULL;
+        if (Result->VmExitReason == APPEX_3C_EXIT_REASON_HLT) {
+            Result->HltExitObserved = 1;
+        } else {
+            abortReason = APPEX_BOOTFAST_3C_1HLT_ABORT_UNEXPECTED_EXIT;
+            status = STATUS_UNSUCCESSFUL;
+            goto cleanup;
+        }
+    } else {
+        abortReason = APPEX_BOOTFAST_3C_1HLT_ABORT_UNEXPECTED_EXIT;
+        status = STATUS_UNSUCCESSFUL;
+        goto cleanup;
+    }
+
+cleanup:
+    Result->CleanupStarted = 1;
+
+    if (vmptrldActive) {
+        (VOID)AppexRefVmclear(vmcsPa, NULL);
+        vmptrldActive = FALSE;
+    }
+
+    if (vmxonActive) {
+        Result->VmxoffAttempted = 1;
+        if (AppexRefVmxoff(NULL) == 0) {
+            Result->VmxoffSucceeded = 1;
+        }
+        vmxonActive = FALSE;
+    }
+
+    if (cr4Changed) {
+        __writecr4(originalCr4);
+    }
+
+    if (hostStack != NULL) {
+        ExFreePoolWithTag(hostStack, APPEX_BOOTFAST_3C_1HLT_POOL_TAG);
+        hostStack = NULL;
+    }
+    if (guestMemory != NULL) {
+        MmFreeContiguousMemory(guestMemory);
+        guestMemory = NULL;
+    }
+    if (vmcsRaw != NULL) {
+        ExFreePoolWithTag(vmcsRaw, APPEX_BOOTFAST_3C_1HLT_POOL_TAG);
+        vmcsRaw = NULL;
+    }
+    if (vmxonRaw != NULL) {
+        ExFreePoolWithTag(vmxonRaw, APPEX_BOOTFAST_3C_1HLT_POOL_TAG);
+        vmxonRaw = NULL;
+    }
+
+    AppexBootfast3c1HltFinalize(Result, status, abortReason);
+    return STATUS_SUCCESS;
+}
+
+NTSTATUS
+AppexBootfast3cRuntime1HltHandleIoctl(
+    _In_opt_ const APPEX_BOOTFAST_3C_RUNTIME_1HLT_INPUT* Input,
+    _In_ APPEX_U32 InputLength,
+    _Out_ APPEX_BOOTFAST_3C_RUNTIME_1HLT_RESULT* Result
+)
+{
+    ULONG_PTR previousAffinity;
+    BOOLEAN enabledOnce;
+
+    if (Result == NULL) {
+        return STATUS_INVALID_PARAMETER;
+    }
+
+    AppexBootfast3c1HltInitResult(Result);
+    enabledOnce = AppexBootfast3c1HltInputAllowsOnce(Input, InputLength);
+    if (!enabledOnce) {
+        AppexBootfast3c1HltFinalize(Result, STATUS_ACCESS_DENIED, APPEX_BOOTFAST_3C_1HLT_ABORT_BLOCKED);
+        return STATUS_SUCCESS;
+    }
+
+    InterlockedExchange((volatile LONG*)&g_Bootfast3cAllowRuntime1Hlt, 1);
+    InterlockedExchange((volatile LONG*)&g_Bootfast3cHardBlockRuntime1Hlt, 0);
+
+    if (KeGetCurrentIrql() != PASSIVE_LEVEL) {
+        AppexBootfast3c1HltFinalize(Result, STATUS_INVALID_DEVICE_STATE, APPEX_BOOTFAST_3C_1HLT_ABORT_NOT_PASSIVE);
+        return STATUS_SUCCESS;
+    }
+
+    previousAffinity = KeSetSystemAffinityThreadEx((KAFFINITY)1);
+    Result->CpuIndex = KeGetCurrentProcessorNumber();
+    Result->AffinityPinned = (Result->CpuIndex == 0) ? 1U : 0U;
+    if (Result->AffinityPinned != 1) {
+        KeRevertToUserAffinityThreadEx(previousAffinity);
+        AppexBootfast3c1HltFinalize(Result, STATUS_INVALID_DEVICE_STATE, APPEX_BOOTFAST_3C_1HLT_ABORT_AFFINITY);
+        return STATUS_SUCCESS;
+    }
+
+    (VOID)AppexBootfast3c1HltRunOnce(Result);
+    KeRevertToUserAffinityThreadEx(previousAffinity);
+    return STATUS_SUCCESS;
+}
+
+#endif

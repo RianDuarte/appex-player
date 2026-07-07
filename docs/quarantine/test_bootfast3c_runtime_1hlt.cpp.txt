@@ -1,0 +1,333 @@
+// APPEXPlayer - BOOTFAST-3C runtime 1-HLT test.
+#include <windows.h>
+
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <cstddef>
+#include <fstream>
+#include <iterator>
+#include <string>
+
+#include "../../driver/appexhyper/inc/appex_bootfast_3c_runtime_1hlt_result.h"
+
+#define APPEX_USERMODE_PATH "\\\\.\\AppexHyper"
+#define IOCTL_APPEX_BOOTFAST_3C_RUNTIME_1HLT CTL_CODE(FILE_DEVICE_UNKNOWN, 0x8F5, METHOD_BUFFERED, FILE_ANY_ACCESS)
+#define APPEX_BOOTFAST_3C_RUNTIME_1HLT_VERSION 1U
+#define APPEX_BOOTFAST_3C_RUNTIME_1HLT_INPUT_MAGIC 0x4150505843333148ULL
+#define APPEX_BOOTFAST_3C_RUNTIME_1HLT_ACK_MAGIC 0x334331484C544143ULL
+#define STATUS_SUCCESS_32 0x00000000u
+#define STATUS_ACCESS_DENIED_32 0xC0000022u
+
+#pragma pack(push, 4)
+typedef struct _APPEX_BOOTFAST_3C_RUNTIME_1HLT_INPUT {
+    uint32_t Version;
+    uint32_t Size;
+    uint64_t Magic;
+    uint64_t AckMagic;
+    uint32_t EnableOnce;
+    uint32_t AcknowledgeRisk;
+    uint32_t RequireOneVmlaunch;
+    uint32_t RequireOneHltExit;
+    uint32_t RequireNoVmresume;
+    uint32_t RequireNoVmread;
+    uint32_t RequireNoLoop;
+    uint32_t RequireNo4Hlt;
+} APPEX_BOOTFAST_3C_RUNTIME_1HLT_INPUT;
+#pragma pack(pop)
+
+static_assert(sizeof(APPEX_BOOTFAST_3C_RUNTIME_1HLT_RESULT) == APPEX_BOOTFAST_3C_RUNTIME_1HLT_RESULT_SIZE, "result size");
+static_assert(offsetof(APPEX_BOOTFAST_3C_RUNTIME_1HLT_RESULT, GateInitial) == APPEX_BOOTFAST_3C_RUNTIME_1HLT_OFF_GATE_INITIAL, "gate offset");
+static_assert(offsetof(APPEX_BOOTFAST_3C_RUNTIME_1HLT_RESULT, HostCr0) == APPEX_BOOTFAST_3C_RUNTIME_1HLT_OFF_HOST_CR0, "host cr0 offset");
+static_assert(offsetof(APPEX_BOOTFAST_3C_RUNTIME_1HLT_RESULT, GuestCr0) == APPEX_BOOTFAST_3C_RUNTIME_1HLT_OFF_GUEST_CR0, "guest cr0 offset");
+static_assert(offsetof(APPEX_BOOTFAST_3C_RUNTIME_1HLT_RESULT, Plan3cBuilt) == APPEX_BOOTFAST_3C_RUNTIME_1HLT_OFF_PLAN3C_BUILT, "plan offset");
+static_assert(offsetof(APPEX_BOOTFAST_3C_RUNTIME_1HLT_RESULT, VmlaunchAttempted) == APPEX_BOOTFAST_3C_RUNTIME_1HLT_OFF_VMLAUNCH_ATTEMPTED, "launch offset");
+static_assert(offsetof(APPEX_BOOTFAST_3C_RUNTIME_1HLT_RESULT, VmExitReason) == APPEX_BOOTFAST_3C_RUNTIME_1HLT_OFF_VMEXIT_REASON, "exit reason offset");
+static_assert(offsetof(APPEX_BOOTFAST_3C_RUNTIME_1HLT_RESULT, GateFinal) == APPEX_BOOTFAST_3C_RUNTIME_1HLT_OFF_GATE_FINAL, "gate final offset");
+static_assert(offsetof(APPEX_BOOTFAST_3C_RUNTIME_1HLT_RESULT, Status) == APPEX_BOOTFAST_3C_RUNTIME_1HLT_OFF_STATUS, "status offset");
+
+static int g_passed = 0;
+static int g_failed = 0;
+
+static void Check(bool condition, const char* name)
+{
+    if (condition) {
+        ++g_passed;
+    } else {
+        ++g_failed;
+        std::printf("FAIL: %s\n", name);
+    }
+}
+
+static HANDLE OpenDriver()
+{
+    return CreateFileA(APPEX_USERMODE_PATH, GENERIC_READ | GENERIC_WRITE, 0, nullptr,
+                       OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+}
+
+static bool CallRuntime(const APPEX_BOOTFAST_3C_RUNTIME_1HLT_INPUT* input,
+                        APPEX_BOOTFAST_3C_RUNTIME_1HLT_RESULT* result)
+{
+    HANDLE driver = OpenDriver();
+    DWORD bytesReturned = 0;
+    DWORD inputSize = input != nullptr ? sizeof(*input) : 0;
+    BOOL ok;
+
+    if (driver == INVALID_HANDLE_VALUE) {
+        std::printf("CreateFile failed: %lu\n", GetLastError());
+        return false;
+    }
+
+    std::memset(result, 0, sizeof(*result));
+    ok = DeviceIoControl(driver, IOCTL_APPEX_BOOTFAST_3C_RUNTIME_1HLT,
+                         (LPVOID)input, inputSize,
+                         result, sizeof(*result), &bytesReturned, nullptr);
+    CloseHandle(driver);
+
+    if (!ok) {
+        std::printf("DeviceIoControl failed: %lu\n", GetLastError());
+        return false;
+    }
+
+    Check(bytesReturned == sizeof(*result), "result size returned");
+    return true;
+}
+
+static APPEX_BOOTFAST_3C_RUNTIME_1HLT_INPUT EnabledInput()
+{
+    APPEX_BOOTFAST_3C_RUNTIME_1HLT_INPUT input;
+    std::memset(&input, 0, sizeof(input));
+    input.Version = APPEX_BOOTFAST_3C_RUNTIME_1HLT_VERSION;
+    input.Size = sizeof(input);
+    input.Magic = APPEX_BOOTFAST_3C_RUNTIME_1HLT_INPUT_MAGIC;
+    input.AckMagic = APPEX_BOOTFAST_3C_RUNTIME_1HLT_ACK_MAGIC;
+    input.EnableOnce = 1;
+    input.AcknowledgeRisk = 1;
+    input.RequireOneVmlaunch = 1;
+    input.RequireOneHltExit = 1;
+    input.RequireNoVmresume = 1;
+    input.RequireNoVmread = 1;
+    input.RequireNoLoop = 1;
+    input.RequireNo4Hlt = 1;
+    return input;
+}
+
+static void PrintResult(const APPEX_BOOTFAST_3C_RUNTIME_1HLT_RESULT& r)
+{
+    std::printf("Version=%u Size=%u Status=0x%08X Abort=%u Abi=%u KernelSize=%u UserSize=%u\n",
+                r.Version, r.Size, (uint32_t)r.Status, r.AbortReason,
+                r.AbiLayoutOk, r.ExpectedStructSizeKernel, r.ExpectedStructSizeUser);
+    std::printf("Gate=%u/%u HardBlock=%u/%u Cpu=%u Passive=%u Affinity=%u PreflightReused=%u\n",
+                r.GateInitial, r.GateFinal, r.HardBlockInitial, r.HardBlockFinal,
+                r.CpuIndex, r.PassiveLevelObserved, r.AffinityPinned, r.PreflightReused);
+    std::printf("Caps: VmxBasic=%u True=%u Secondary=%u\n",
+                r.VmxBasicValid, r.TrueControlsAvailable, r.SecondaryControlsAvailable);
+    std::printf("Fixed: CR0=0x%llX/0x%llX CR4=0x%llX/0x%llX\n",
+                (unsigned long long)r.Cr0Fixed0, (unsigned long long)r.Cr0Fixed1,
+                (unsigned long long)r.Cr4Fixed0, (unsigned long long)r.Cr4Fixed1);
+    std::printf("Host: CR0=0x%llX CR3=0x%llX CR4=0x%llX RSP=0x%llX RIP=0x%llX EFER=0x%llX PAT=0x%llX\n",
+                (unsigned long long)r.HostCr0, (unsigned long long)r.HostCr3,
+                (unsigned long long)r.HostCr4, (unsigned long long)r.HostRsp,
+                (unsigned long long)r.HostRip, (unsigned long long)r.HostEfer,
+                (unsigned long long)r.HostPat);
+    std::printf("Guest: CR0=0x%llX CR3=0x%llX CR4=0x%llX RIP=0x%llX RSP=0x%llX RFLAGS=0x%llX EFER=0x%llX PAT=0x%llX\n",
+                (unsigned long long)r.GuestCr0, (unsigned long long)r.GuestCr3,
+                (unsigned long long)r.GuestCr4, (unsigned long long)r.GuestRip,
+                (unsigned long long)r.GuestRsp, (unsigned long long)r.GuestRflags,
+                (unsigned long long)r.GuestEfer, (unsigned long long)r.GuestPat);
+    std::printf("Plan/guest: built=%u valid=%u fields=%u contract=%u mem=%u stub=%u stack=%u gdt=%u tss=%u paging=%u/%u state=%u\n",
+                r.Plan3cBuilt, r.Plan3cValid, r.Plan3cFieldCount, r.GuestContractValid,
+                r.GuestMemoryAllocated, r.GuestStubInstalled, r.GuestStackInstalled,
+                r.GuestGdtInstalled, r.GuestTssInstalled, r.GuestPagingInstalled,
+                r.GuestPagingValid, r.GuestStateValid);
+    std::printf("VMX: on=%u/%u vmcs=%u clear=%u/%u ptrld=%u/%u write=%u/%u fail=%u\n",
+                r.VmxonAttempted, r.VmxonSucceeded, r.VmcsAllocated,
+                r.VmclearAttempted, r.VmclearSucceeded,
+                r.VmptrldAttempted, r.VmptrldSucceeded,
+                r.VmwriteAttempted, r.VmwriteSucceeded, r.VmwriteFailedCount);
+    std::printf("Launch/exit: launch=%u/%u instrErr=%u exit=%u reason=0x%llX hlt=%u resume=%u read=%u loop=%u fourhlt=%u\n",
+                r.VmlaunchAttempted, r.VmlaunchSucceeded, r.VmInstructionError,
+                r.VmExitObserved, (unsigned long long)r.VmExitReason,
+                r.HltExitObserved, r.VmresumeAttempted, r.VmreadAttempted,
+                r.LoopEntered, r.FourHltUsed);
+    std::printf("Cleanup: off=%u/%u cleanup=%u/%u resources=%u\n",
+                r.VmxoffAttempted, r.VmxoffSucceeded,
+                r.CleanupStarted, r.CleanupCompleted, r.ResourcesFreed);
+}
+
+static void ValidateAbiOnly()
+{
+    Check(sizeof(APPEX_BOOTFAST_3C_RUNTIME_1HLT_RESULT) == APPEX_BOOTFAST_3C_RUNTIME_1HLT_RESULT_SIZE, "abi: sizeof");
+    Check(offsetof(APPEX_BOOTFAST_3C_RUNTIME_1HLT_RESULT, HostCr0) == APPEX_BOOTFAST_3C_RUNTIME_1HLT_OFF_HOST_CR0, "abi: host cr0");
+    Check(offsetof(APPEX_BOOTFAST_3C_RUNTIME_1HLT_RESULT, GuestCr0) == APPEX_BOOTFAST_3C_RUNTIME_1HLT_OFF_GUEST_CR0, "abi: guest cr0");
+    Check(offsetof(APPEX_BOOTFAST_3C_RUNTIME_1HLT_RESULT, VmlaunchAttempted) == APPEX_BOOTFAST_3C_RUNTIME_1HLT_OFF_VMLAUNCH_ATTEMPTED, "abi: launch");
+    Check(offsetof(APPEX_BOOTFAST_3C_RUNTIME_1HLT_RESULT, VmExitReason) == APPEX_BOOTFAST_3C_RUNTIME_1HLT_OFF_VMEXIT_REASON, "abi: exit reason");
+    Check(offsetof(APPEX_BOOTFAST_3C_RUNTIME_1HLT_RESULT, GateFinal) == APPEX_BOOTFAST_3C_RUNTIME_1HLT_OFF_GATE_FINAL, "abi: gate final");
+}
+
+static void ValidateBlocked(const APPEX_BOOTFAST_3C_RUNTIME_1HLT_RESULT& r)
+{
+    Check(r.Version == APPEX_BOOTFAST_3C_RUNTIME_1HLT_RESULT_VERSION, "blocked: version");
+    Check(r.Size == sizeof(APPEX_BOOTFAST_3C_RUNTIME_1HLT_RESULT), "blocked: size");
+    Check(r.GateInitial == 0, "blocked: gate initial");
+    Check(r.HardBlockInitial == 1, "blocked: hardblock initial");
+    Check((uint32_t)r.Status == STATUS_ACCESS_DENIED_32, "blocked: status access denied");
+    Check(r.VmxonAttempted == 0, "blocked: vmxon not attempted");
+    Check(r.VmlaunchAttempted == 0, "blocked: launch not attempted");
+    Check(r.VmresumeAttempted == 0, "blocked: resume not attempted");
+    Check(r.VmreadAttempted == 0, "blocked: read not attempted");
+    Check(r.GateFinal == 0, "blocked: gate final");
+    Check(r.HardBlockFinal == 1, "blocked: hardblock final");
+}
+
+static void ValidateEnabled(const APPEX_BOOTFAST_3C_RUNTIME_1HLT_RESULT& r)
+{
+    Check((uint32_t)r.Status == STATUS_SUCCESS_32, "enabled: status success");
+    Check(r.AbiLayoutOk == 1, "enabled: abi layout");
+    Check(r.Plan3cBuilt == 1, "enabled: plan built");
+    Check(r.Plan3cValid == 1, "enabled: plan valid");
+    Check(r.Plan3cFieldCount == 75, "enabled: field count");
+    Check(r.GuestMemoryAllocated == 1, "enabled: guest memory");
+    Check(r.GuestStubInstalled == 1, "enabled: stub");
+    Check(r.GuestStackInstalled == 1, "enabled: stack");
+    Check(r.GuestGdtInstalled == 1, "enabled: gdt");
+    Check(r.GuestTssInstalled == 1, "enabled: tss");
+    Check(r.GuestPagingInstalled == 1, "enabled: paging installed");
+    Check(r.GuestPagingValid == 1, "enabled: paging valid");
+    Check(r.GuestStateValid == 1, "enabled: guest state");
+    Check(r.VmxonAttempted == 1 && r.VmxonSucceeded == 1, "enabled: vmxon");
+    Check(r.VmcsAllocated == 1, "enabled: vmcs allocated");
+    Check(r.VmclearAttempted == 1 && r.VmclearSucceeded == 1, "enabled: vmclear");
+    Check(r.VmptrldAttempted == 1 && r.VmptrldSucceeded == 1, "enabled: vmptrld");
+    Check(r.VmwriteAttempted > 0, "enabled: vmwrite attempted");
+    Check(r.VmwriteFailedCount == 0, "enabled: vmwrite failures");
+    Check(r.VmlaunchAttempted == 1, "enabled: launch attempted");
+    Check(r.VmlaunchSucceeded == 1, "enabled: launch succeeded");
+    Check(r.VmExitObserved == 1, "enabled: exit observed");
+    Check(r.HltExitObserved == 1, "enabled: hlt exit");
+    Check(r.VmresumeAttempted == 0, "enabled: resume not attempted");
+    Check(r.VmreadAttempted == 0, "enabled: read not attempted");
+    Check(r.LoopEntered == 0, "enabled: no loop");
+    Check(r.FourHltUsed == 0, "enabled: no four hlt");
+    Check(r.VmxoffAttempted == 1 && r.VmxoffSucceeded == 1, "enabled: vmxoff");
+    Check(r.CleanupCompleted == 1, "enabled: cleanup");
+    Check(r.ResourcesFreed == 1, "enabled: resources");
+    Check(r.GateFinal == 0, "enabled: gate final");
+    Check(r.HardBlockFinal == 1, "enabled: hardblock final");
+}
+
+static std::string ReadText(const char* path)
+{
+    std::ifstream file(path, std::ios::binary);
+    if (!file) return std::string();
+    return std::string((std::istreambuf_iterator<char>(file)),
+                       std::istreambuf_iterator<char>());
+}
+
+static void BuildForbiddenTokens(std::string* tokens)
+{
+    tokens[0] = std::string("__vmx") + "_vmresume";
+    tokens[1] = std::string("__vmx") + "_vmread";
+    tokens[2] = std::string("VM") + "READ loop";
+    tokens[3] = std::string("0x") + "8F3";
+    tokens[4] = std::string("Vmcs") + "Readback";
+    tokens[5] = std::string("4") + "HLT";
+    tokens[6] = std::string("5.4") + "J";
+}
+
+static int RunSourceAudit()
+{
+    const char* paths[] = {
+        "../../driver/appexhyper/inc/appex_bootfast_3c_runtime_1hlt.h",
+        "../../driver/appexhyper/inc/appex_bootfast_3c_runtime_1hlt_result.h",
+        "../../driver/appexhyper/appex_bootfast_3c_runtime_1hlt.c"
+    };
+    std::string tokens[7];
+    BuildForbiddenTokens(tokens);
+
+    for (const char* path : paths) {
+        std::string text = ReadText(path);
+        Check(!text.empty(), "source readable");
+        for (const auto& token : tokens) {
+            Check(text.find(token) == std::string::npos, "forbidden token absent");
+        }
+    }
+    return g_failed == 0 ? 0 : 1;
+}
+
+static int RunAbi()
+{
+    ValidateAbiOnly();
+    std::printf("sizeof(APPEX_BOOTFAST_3C_RUNTIME_1HLT_RESULT)=%zu\n",
+                sizeof(APPEX_BOOTFAST_3C_RUNTIME_1HLT_RESULT));
+    std::printf("HostCr0=%zu GuestCr0=%zu Plan3cBuilt=%zu Launch=%zu ExitReason=%zu GateFinal=%zu Status=%zu\n",
+                offsetof(APPEX_BOOTFAST_3C_RUNTIME_1HLT_RESULT, HostCr0),
+                offsetof(APPEX_BOOTFAST_3C_RUNTIME_1HLT_RESULT, GuestCr0),
+                offsetof(APPEX_BOOTFAST_3C_RUNTIME_1HLT_RESULT, Plan3cBuilt),
+                offsetof(APPEX_BOOTFAST_3C_RUNTIME_1HLT_RESULT, VmlaunchAttempted),
+                offsetof(APPEX_BOOTFAST_3C_RUNTIME_1HLT_RESULT, VmExitReason),
+                offsetof(APPEX_BOOTFAST_3C_RUNTIME_1HLT_RESULT, GateFinal),
+                offsetof(APPEX_BOOTFAST_3C_RUNTIME_1HLT_RESULT, Status));
+    return g_failed == 0 ? 0 : 1;
+}
+
+static int RunBlocked()
+{
+    APPEX_BOOTFAST_3C_RUNTIME_1HLT_RESULT result;
+    Check(CallRuntime(nullptr, &result), "blocked ioctl call");
+    PrintResult(result);
+    ValidateBlocked(result);
+    return g_failed == 0 ? 0 : 1;
+}
+
+static int RunEnabledOnce()
+{
+    APPEX_BOOTFAST_3C_RUNTIME_1HLT_INPUT input = EnabledInput();
+    APPEX_BOOTFAST_3C_RUNTIME_1HLT_RESULT result;
+    DWORD_PTR previousAffinity = SetThreadAffinityMask(GetCurrentThread(), 1);
+    Check(previousAffinity != 0, "thread pinned to cpu0");
+    Check(CallRuntime(&input, &result), "enabled ioctl call");
+    PrintResult(result);
+    ValidateEnabled(result);
+    if (previousAffinity != 0) {
+        SetThreadAffinityMask(GetCurrentThread(), previousAffinity);
+    }
+    return g_failed == 0 ? 0 : 1;
+}
+
+static int RunPostState()
+{
+    APPEX_BOOTFAST_3C_RUNTIME_1HLT_RESULT result;
+    Check(CallRuntime(nullptr, &result), "post-state ioctl call");
+    PrintResult(result);
+    ValidateBlocked(result);
+    return g_failed == 0 ? 0 : 1;
+}
+
+int main(int argc, char** argv)
+{
+    int rc = 2;
+
+    if (argc != 2) {
+        std::printf("usage: test_bootfast3c_runtime_1hlt.exe --abi|--source-audit|--blocked|--enabled-once|--post-state|--full\n");
+        return 2;
+    }
+
+    if (std::strcmp(argv[1], "--abi") == 0) rc = RunAbi();
+    else if (std::strcmp(argv[1], "--source-audit") == 0) rc = RunSourceAudit();
+    else if (std::strcmp(argv[1], "--blocked") == 0) rc = RunBlocked();
+    else if (std::strcmp(argv[1], "--enabled-once") == 0) rc = RunEnabledOnce();
+    else if (std::strcmp(argv[1], "--post-state") == 0) rc = RunPostState();
+    else if (std::strcmp(argv[1], "--full") == 0) {
+        std::printf("--full intentionally excludes enabled-once; run explicit modes for runtime.\n");
+        ValidateAbiOnly();
+        rc = RunSourceAudit();
+    } else {
+        std::printf("unknown mode: %s\n", argv[1]);
+        rc = 2;
+    }
+
+    std::printf("passed=%d failed=%d\n", g_passed, g_failed);
+    std::printf("RESULT: %s\n", (rc == 0 && g_failed == 0) ? "PASS" : "FAIL");
+    return (rc == 0 && g_failed == 0) ? 0 : rc;
+}

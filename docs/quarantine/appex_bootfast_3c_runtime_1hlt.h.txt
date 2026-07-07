@@ -1,0 +1,79 @@
+#pragma once
+
+#include "appex_bootfast_3c_minimal_vmcs.h"
+#include "appex_bootfast_3c_runtime_1hlt_result.h"
+
+#if defined(_KERNEL_MODE) || defined(_NTDDK_)
+#include <ntddk.h>
+#else
+#include <stdint.h>
+#ifndef _In_
+#define _In_
+#endif
+#ifndef _In_opt_
+#define _In_opt_
+#endif
+#ifndef _Out_
+#define _Out_
+#endif
+typedef int32_t NTSTATUS;
+#endif
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#define APPEX_BOOTFAST_3C_RUNTIME_1HLT_VERSION 1U
+#define APPEX_BOOTFAST_3C_RUNTIME_1HLT_INPUT_MAGIC 0x4150505843333148ULL
+#define APPEX_BOOTFAST_3C_RUNTIME_1HLT_ACK_MAGIC 0x334331484C544143ULL
+
+#define APPEX_BOOTFAST_3C_1HLT_ABORT_NONE 0U
+#define APPEX_BOOTFAST_3C_1HLT_ABORT_BLOCKED 1U
+#define APPEX_BOOTFAST_3C_1HLT_ABORT_INVALID_INPUT 2U
+#define APPEX_BOOTFAST_3C_1HLT_ABORT_NOT_PASSIVE 3U
+#define APPEX_BOOTFAST_3C_1HLT_ABORT_AFFINITY 4U
+#define APPEX_BOOTFAST_3C_1HLT_ABORT_ALLOCATION 5U
+#define APPEX_BOOTFAST_3C_1HLT_ABORT_MSR 6U
+#define APPEX_BOOTFAST_3C_1HLT_ABORT_PLAN 7U
+#define APPEX_BOOTFAST_3C_1HLT_ABORT_GUEST_STATE 8U
+#define APPEX_BOOTFAST_3C_1HLT_ABORT_VMXON 9U
+#define APPEX_BOOTFAST_3C_1HLT_ABORT_VMCS 10U
+#define APPEX_BOOTFAST_3C_1HLT_ABORT_VMWRITE 11U
+#define APPEX_BOOTFAST_3C_1HLT_ABORT_VMLAUNCH 12U
+#define APPEX_BOOTFAST_3C_1HLT_ABORT_UNEXPECTED_EXIT 13U
+
+#pragma pack(push, 4)
+typedef struct _APPEX_BOOTFAST_3C_RUNTIME_1HLT_INPUT {
+    APPEX_U32 Version;
+    APPEX_U32 Size;
+    APPEX_U64 Magic;
+    APPEX_U64 AckMagic;
+    APPEX_U32 EnableOnce;
+    APPEX_U32 AcknowledgeRisk;
+    APPEX_U32 RequireOneVmlaunch;
+    APPEX_U32 RequireOneHltExit;
+    APPEX_U32 RequireNoVmresume;
+    APPEX_U32 RequireNoVmread;
+    APPEX_U32 RequireNoLoop;
+    APPEX_U32 RequireNo4Hlt;
+} APPEX_BOOTFAST_3C_RUNTIME_1HLT_INPUT;
+#pragma pack(pop)
+
+typedef APPEX_BOOTFAST_3C_RUNTIME_1HLT_INPUT *PAPPEX_BOOTFAST_3C_RUNTIME_1HLT_INPUT;
+typedef APPEX_BOOTFAST_3C_RUNTIME_1HLT_RESULT *PAPPEX_BOOTFAST_3C_RUNTIME_1HLT_RESULT;
+
+#if defined(_KERNEL_MODE) || defined(_NTDDK_)
+extern volatile LONG g_Bootfast3cAllowRuntime1Hlt;
+extern volatile LONG g_Bootfast3cHardBlockRuntime1Hlt;
+
+NTSTATUS
+AppexBootfast3cRuntime1HltHandleIoctl(
+    _In_opt_ const APPEX_BOOTFAST_3C_RUNTIME_1HLT_INPUT* Input,
+    _In_ APPEX_U32 InputLength,
+    _Out_ APPEX_BOOTFAST_3C_RUNTIME_1HLT_RESULT* Result
+);
+#endif
+
+#ifdef __cplusplus
+}
+#endif

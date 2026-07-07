@@ -29,8 +29,10 @@
 #include "inc/appex_ref_vmcs.h"
 #include "inc/appex_ref_ept.h"
 #include "inc/appex_ref_cpu.h"
+#include "inc/appex_vmx_engine.h"
 #include "inc/appex_bootfast_vmx.h"
 #include "inc/appex_bootfast_3c_runtime_preflight.h"
+// #include "inc/appex_bootfast_3c_runtime_1hlt.h" — removed from safe commit
 
 extern volatile UINT64 g_49dPendingSingleInject;
 extern volatile UINT64 g_49qIoTraceIndex;
@@ -959,6 +961,7 @@ NTSTATUS DriverEntry(PDRIVER_OBJECT DriverObject, PUNICODE_STRING RegistryPath)
     devExt->DeviceObject = deviceObject;
     KeInitializeSpinLock(&devExt->VmxLock);
     AppexVmxCoreInitialize(&devExt->VmxCore);
+    AppexVmxEngineInitializeOffline();
 
     // Create symbolic link
     RtlInitUnicodeString(&symbolicLink, APPEX_SYMBOLIC_LINK_NAME);
@@ -9209,6 +9212,8 @@ NTSTATUS AppexDeviceControl(PDEVICE_OBJECT DeviceObject, PIRP Irp)
             }
             break;
         }
+
+        // BOOTFAST-3C-RUNTIME2: REMOVED from safe commit (0x8F5 runtime 1HLT)
 
         // 5.1L-VMCS-STATE-AUDIT1: VMCS host/guest state audit (audit-only)
         case IOCTL_APPEX_51L_VMCS_STATE_AUDIT:

@@ -1,0 +1,125 @@
+#pragma once
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef unsigned int       APPEX_U32;
+typedef unsigned long long APPEX_U64;
+typedef long               APPEX_NTSTATUS_COMPAT;
+
+#define APPEX_BOOTFAST_3C_RUNTIME_1HLT_RESULT_VERSION 1U
+#define APPEX_BOOTFAST_3C_RUNTIME_1HLT_RESULT_SIZE 380U
+
+#define APPEX_BOOTFAST_3C_RUNTIME_1HLT_OFF_GATE_INITIAL 8U
+#define APPEX_BOOTFAST_3C_RUNTIME_1HLT_OFF_HOST_CR0 92U
+#define APPEX_BOOTFAST_3C_RUNTIME_1HLT_OFF_GUEST_CR0 148U
+#define APPEX_BOOTFAST_3C_RUNTIME_1HLT_OFF_PLAN3C_BUILT 212U
+#define APPEX_BOOTFAST_3C_RUNTIME_1HLT_OFF_VMLAUNCH_ATTEMPTED 300U
+#define APPEX_BOOTFAST_3C_RUNTIME_1HLT_OFF_VMEXIT_REASON 316U
+#define APPEX_BOOTFAST_3C_RUNTIME_1HLT_OFF_GATE_FINAL 364U
+#define APPEX_BOOTFAST_3C_RUNTIME_1HLT_OFF_STATUS 372U
+
+#pragma pack(push, 4)
+
+typedef struct _APPEX_BOOTFAST_3C_RUNTIME_1HLT_RESULT {
+    APPEX_U32 Version;
+    APPEX_U32 Size;
+
+    APPEX_U32 GateInitial;
+    APPEX_U32 HardBlockInitial;
+
+    APPEX_U32 CpuIndex;
+    APPEX_U32 PassiveLevelObserved;
+    APPEX_U32 AffinityPinned;
+
+    APPEX_U32 AbiLayoutOk;
+    APPEX_U32 ExpectedStructSizeKernel;
+    APPEX_U32 ExpectedStructSizeUser;
+    APPEX_U32 Reserved0;
+
+    APPEX_U32 PreflightReused;
+    APPEX_U32 VmxBasicValid;
+    APPEX_U32 TrueControlsAvailable;
+    APPEX_U32 SecondaryControlsAvailable;
+
+    APPEX_U64 Cr0Fixed0;
+    APPEX_U64 Cr0Fixed1;
+    APPEX_U64 Cr4Fixed0;
+    APPEX_U64 Cr4Fixed1;
+
+    APPEX_U64 HostCr0;
+    APPEX_U64 HostCr3;
+    APPEX_U64 HostCr4;
+    APPEX_U64 HostRsp;
+    APPEX_U64 HostRip;
+    APPEX_U64 HostEfer;
+    APPEX_U64 HostPat;
+
+    APPEX_U64 GuestCr0;
+    APPEX_U64 GuestCr3;
+    APPEX_U64 GuestCr4;
+    APPEX_U64 GuestRip;
+    APPEX_U64 GuestRsp;
+    APPEX_U64 GuestRflags;
+    APPEX_U64 GuestEfer;
+    APPEX_U64 GuestPat;
+
+    APPEX_U32 Plan3cBuilt;
+    APPEX_U32 Plan3cValid;
+    APPEX_U32 Plan3cFieldCount;
+    APPEX_U32 GuestContractValid;
+
+    APPEX_U32 GuestMemoryAllocated;
+    APPEX_U32 GuestStubInstalled;
+    APPEX_U32 GuestStackInstalled;
+    APPEX_U32 GuestGdtInstalled;
+    APPEX_U32 GuestTssInstalled;
+    APPEX_U32 GuestPagingInstalled;
+    APPEX_U32 GuestPagingValid;
+    APPEX_U32 GuestStateValid;
+
+    APPEX_U32 VmxonAttempted;
+    APPEX_U32 VmxonSucceeded;
+    APPEX_U32 VmcsAllocated;
+
+    APPEX_U32 VmclearAttempted;
+    APPEX_U32 VmclearSucceeded;
+    APPEX_U32 VmptrldAttempted;
+    APPEX_U32 VmptrldSucceeded;
+
+    APPEX_U32 VmwriteAttempted;
+    APPEX_U32 VmwriteSucceeded;
+    APPEX_U32 VmwriteFailedCount;
+
+    APPEX_U32 VmlaunchAttempted;
+    APPEX_U32 VmlaunchSucceeded;
+    APPEX_U32 VmInstructionError;
+    APPEX_U32 VmExitObserved;
+
+    APPEX_U64 VmExitReason;
+    APPEX_U32 HltExitObserved;
+    APPEX_U32 VmresumeAttempted;
+    APPEX_U32 VmreadAttempted;
+    APPEX_U32 LoopEntered;
+    APPEX_U32 FourHltUsed;
+
+    APPEX_U32 VmxoffAttempted;
+    APPEX_U32 VmxoffSucceeded;
+
+    APPEX_U32 CleanupStarted;
+    APPEX_U32 CleanupCompleted;
+    APPEX_U32 ResourcesFreed;
+
+    APPEX_U32 GateFinal;
+    APPEX_U32 HardBlockFinal;
+
+    APPEX_NTSTATUS_COMPAT Status;
+    APPEX_U32 AbortReason;
+} APPEX_BOOTFAST_3C_RUNTIME_1HLT_RESULT;
+
+#pragma pack(pop)
+
+#ifdef __cplusplus
+}
+#endif

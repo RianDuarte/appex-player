@@ -391,6 +391,8 @@ extern "C" {
 // BOOTFAST-3C: real capability/fixed-bits runtime preflight, no VMCS setup, no launch
 #define IOCTL_APPEX_BOOTFAST_3C_RUNTIME_PREFLIGHT CTL_CODE(FILE_DEVICE_UNKNOWN, 0x8F4, METHOD_BUFFERED, FILE_ANY_ACCESS)
 
+// BOOTFAST-3C-RUNTIME2: REMOVED from safe commit (0x8F5 runtime 1HLT)
+
 // Driver version
 #define APPEX_DRIVER_VERSION_MAJOR 0
 #define APPEX_DRIVER_VERSION_MINOR 1
