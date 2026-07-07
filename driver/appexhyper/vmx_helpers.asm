@@ -47,6 +47,15 @@ EXTERN g_FirstLaunchVmxoffStatus:QWORD
 EXTERN g_FirstLaunchVmreadStatus:QWORD
 EXTERN g_FirstLaunchPhase:QWORD
 
+; Fase 5.1V: First controlled VMLAUNCH HLT exit globals
+EXTERN g_51vExitReason:QWORD
+EXTERN g_51vExitQualification:QWORD
+EXTERN g_51vGuestRipOnExit:QWORD
+EXTERN g_51vGuestRspOnExit:QWORD
+EXTERN g_51vGuestRflagsOnExit:QWORD
+EXTERN g_51vVmreadStatus:QWORD
+EXTERN g_51vVmexitPhase:QWORD
+
 ; Fase 4.8D: first controlled VMRESUME globals
 EXTERN g_48dExitCount:QWORD
 EXTERN g_48dFirstExitReason:QWORD
@@ -775,6 +784,62 @@ AppexVmlaunchSafeReturn:
     pop rbx
     ret
 AppexVmlaunchSafeEnterAsm ENDP
+
+;==============================================================================
+; Appex51vEntry0VmexitStubAsm - Fase 5.1V first controlled VMLAUNCH.
+; Captures the first VM-exit and returns to AppexVmlaunchSafeEnterAsm's
+; continuation. No VMRESUME, no VMXOFF, no CR4 restore here; C owns cleanup.
+;==============================================================================
+Appex51vEntry0VmexitStubAsm PROC
+    mov rax, 1
+    mov QWORD PTR [g_51vVmexitPhase], rax
+
+    ; VM_EXIT_REASON encoding 0x4402.
+    mov rcx, 04402h
+    vmread rax, rcx
+    setz dl
+    setc r8b
+    movzx edx, dl
+    shl r8b, 1
+    or dl, r8b
+    movzx edx, dl
+    mov QWORD PTR [g_51vVmreadStatus], rdx
+    mov QWORD PTR [g_51vExitReason], rax
+
+    ; EXIT_QUALIFICATION encoding 0x6400.
+    mov rcx, 06400h
+    vmread rax, rcx
+    mov QWORD PTR [g_51vExitQualification], rax
+
+    ; GUEST_RIP encoding 0x681E.
+    mov rcx, 0681Eh
+    vmread rax, rcx
+    mov QWORD PTR [g_51vGuestRipOnExit], rax
+
+    ; GUEST_RSP encoding 0x681C.
+    mov rcx, 0681Ch
+    vmread rax, rcx
+    mov QWORD PTR [g_51vGuestRspOnExit], rax
+
+    ; GUEST_RFLAGS encoding 0x6820.
+    mov rcx, 06820h
+    vmread rax, rcx
+    mov QWORD PTR [g_51vGuestRflagsOnExit], rax
+
+    mov rax, 2
+    mov QWORD PTR [g_51vVmexitPhase], rax
+
+    ; Restore the CPU state saved by AppexVmlaunchSafeEnterAsm before
+    ; returning to the normal C cleanup/completion path.
+    mov rax, QWORD PTR [g_VmlaunchSavedCr8]
+    mov cr8, rax
+    mov rax, QWORD PTR [g_VmlaunchSavedRflags]
+    push rax
+    popfq
+
+    mov rsp, QWORD PTR [g_VmlaunchOrigRsp]
+    jmp QWORD PTR [g_VmlaunchContRip]
+Appex51vEntry0VmexitStubAsm ENDP
 
 ;==============================================================================
 ; UCHAR AppexAsmVmxOffStatus(void)
