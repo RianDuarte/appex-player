@@ -497,6 +497,10 @@ int main(int argc, char* argv[])
     check_eq64("Cr4RestoredCount", r.Cr4RestoredCount, 1);
     check_eq64("CleanupSucceededCount", r.CleanupSucceededCount, 1);
     check_eq64("VmxInstructionError", r.VmxInstructionError, 0);
+    check_eq64("CompletionIrqlAuditAvailable", r.CompletionIrqlAuditAvailable, 1);
+    check_eq64("CompletionIrqlValid", r.CompletionIrqlValid, 1);
+    check_eq64("CompletionIrqlSafeForIoComplete", r.CompletionIrqlSafeForIoComplete, 1);
+    check_true("CompletionIrql <= DISPATCH_LEVEL", r.CompletionIrql <= 2);
     check_eq64("FailureMask", r.FailureMask, 0);
     check_eq64("ValidationFailureMask", r.ValidationFailureMask, 0);
     check_eq64("CleanupFailureMask", r.CleanupFailureMask, 0);

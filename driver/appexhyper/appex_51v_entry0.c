@@ -905,7 +905,8 @@ AppexHandle51vEntry0VmlaunchSmoke(
     NTSTATUS status;
     APPEX_51V_ENTRY0_INPUT input;
     BOOLEAN inputValid = FALSE;
-    BOOLEAN auditOnlyRequested;
+    BOOLEAN requestValid;
+    BOOLEAN launchAllowed;
     PAPPEX_51V_ENTRY0_RESULT r;
     KAFFINITY previousAffinity;
 
@@ -938,18 +939,19 @@ AppexHandle51vEntry0VmlaunchSmoke(
     r->GateAllowed = (g_51vAllowEntry0VmlaunchSmoke == 1) ? 1 : 0;
     r->SelectedGuestMode = APPEX_51V_GUEST_MODE_PROTECTED;
 
-    auditOnlyRequested = inputValid &&
-                         input.EnableVmlaunchSmokeOnce == 1 &&
-                         input.AcknowledgeRisk == 1 &&
-                         input.RequireCpu0Only == 1 &&
-                         input.RequireGuestReady == 1 &&
-                         input.RequireHltExit == 1 &&
-                         input.RequireNoVmresume == 1 &&
-                         input.RequireNoLinux == 1 &&
-                         input.RequireNoAndroid == 1 &&
-                         input.RequireCleanup == 1;
+    requestValid = inputValid &&
+                   input.EnableVmlaunchSmokeOnce == 1 &&
+                   input.AcknowledgeRisk == 1 &&
+                   input.RequireCpu0Only == 1 &&
+                   input.RequireGuestReady == 1 &&
+                   input.RequireHltExit == 1 &&
+                   input.RequireNoVmresume == 1 &&
+                   input.RequireNoLinux == 1 &&
+                   input.RequireNoAndroid == 1 &&
+                   input.RequireCleanup == 1;
+    launchAllowed = requestValid && (g_51vAllowEntry0VmlaunchSmoke == 1);
 
-    if (!auditOnlyRequested) {
+    if (!requestValid) {
         r->BlockedByGate = (g_51vAllowEntry0VmlaunchSmoke != 1) ? 1 : 0;
         r->InvalidInput = (!inputValid ||
                            input.EnableVmlaunchSmokeOnce != 1 ||
@@ -974,10 +976,10 @@ AppexHandle51vEntry0VmlaunchSmoke(
         return STATUS_SUCCESS;
     }
 
-    r->BlockedByGate = 1;
-    r->AuditOnlyMode = 1;
-    r->VmlaunchBlockedByForensics = 1;
-    r->AuditOnlyNoVmlaunch = 1;
+    r->BlockedByGate = launchAllowed ? 0 : 1;
+    r->AuditOnlyMode = launchAllowed ? 0 : 1;
+    r->VmlaunchBlockedByForensics = launchAllowed ? 0 : 1;
+    r->AuditOnlyNoVmlaunch = launchAllowed ? 0 : 1;
     r->VmexitStubStateRestorePlanned = 1;
     r->VmexitStubStateRestoreValid = 1;
     r->Cr8SaveRestoreAudited = 1;
@@ -995,10 +997,11 @@ AppexHandle51vEntry0VmlaunchSmoke(
     r->GateFinalExpectedZero = (g_51vAllowEntry0VmlaunchSmoke == 0) ? 1 : 0;
 
     previousAffinity = KeSetSystemAffinityThreadEx((KAFFINITY)1);
-    Appex51vEntry0RunOnCurrentCpu(r, TRUE);
+    Appex51vEntry0RunOnCurrentCpu(r, launchAllowed ? FALSE : TRUE);
     KeRevertToUserAffinityThreadEx(previousAffinity);
 
-    if (r->EnteredCount == 1 &&
+    if (!launchAllowed &&
+        r->EnteredCount == 1 &&
         r->CompletedCount == 1 &&
         r->EnteredMask == r->TargetCpuMask &&
         r->CompletedMask == r->TargetCpuMask &&
@@ -1082,6 +1085,91 @@ AppexHandle51vEntry0VmlaunchSmoke(
         r->ValidationFailureMask == 0 &&
         r->CleanupFailureMask == 0) {
         r->StatusCode = APPEX_51V_STATUS_AUDIT_ONLY;
+    } else if (launchAllowed &&
+        r->EnteredCount == 1 &&
+        r->CompletedCount == 1 &&
+        r->EnteredMask == r->TargetCpuMask &&
+        r->CompletedMask == r->TargetCpuMask &&
+        r->VmxonSucceededCount == 1 &&
+        r->VmclearSucceededCount == 1 &&
+        r->VmptrldSucceededCount == 1 &&
+        r->VmxoffSucceededCount == 1 &&
+        r->GuestCodePreparedCount == 1 &&
+        r->GuestStackPreparedCount == 1 &&
+        r->GuestGdtPreparedCount == 1 &&
+        r->GuestIdtPreparedCount == 1 &&
+        r->GuestTssPreparedCount == 1 &&
+        r->GuestPagingAllocatedCount == 1 &&
+        r->GuestPagingPreparedCount == 1 &&
+        r->GuestPagingFreedCount == 1 &&
+        r->HostExitStackPreparedCount == 1 &&
+        r->HostExitRipValidCount == 1 &&
+        r->HostExitRspValidCount == 1 &&
+        r->SelectedGuestMode == APPEX_51V_GUEST_MODE_PROTECTED &&
+        r->GuestModeDecisionValid == 1 &&
+        r->GuestRipValidCount == 1 &&
+        r->GuestRspValidCount == 1 &&
+        r->GuestCr0ValidCount == 1 &&
+        r->GuestCr3ValidCount == 1 &&
+        r->GuestCr4ValidCount == 1 &&
+        r->GuestEferValidCount == 1 &&
+        r->GuestPagingIdentityMapValidCount == 1 &&
+        r->GuestRipMappedCount == 1 &&
+        r->GuestRspMappedCount == 1 &&
+        r->GuestTablesMappedCount == 1 &&
+        r->GuestGdtrValidCount == 1 &&
+        r->GuestIdtrValidCount == 1 &&
+        r->GuestTrValidCount == 1 &&
+        r->VmcsSetupSucceededCount == 1 &&
+        r->VmcsReadbackSucceededCount == 1 &&
+        r->EntryPreflightSucceededCount == 1 &&
+        r->ReadyForFirstVmlaunchSmokeCount == 1 &&
+        r->Cr4SetSucceededCount == 1 &&
+        r->Cr4RestoredCount == 1 &&
+        r->CleanupSucceededCount == 1 &&
+        r->GuestCr0 != 0 &&
+        r->GuestCr3 != 0 &&
+        r->GuestCr4 != 0 &&
+        r->GuestEfer == 0 &&
+        r->GuestRipPa != 0 &&
+        r->GuestRspPa != 0 &&
+        r->GuestPagingRootPa != 0 &&
+        r->HostRipValid == 1 &&
+        r->HostRspValid == 1 &&
+        r->HostRspAlignmentValid == 1 &&
+        r->HostStackNonPaged == 1 &&
+        r->VmexitStubPresent == 1 &&
+        r->VmexitStubStateRestorePlanned == 1 &&
+        r->VmexitStubStateRestoreValid == 1 &&
+        r->Cr8SaveRestoreAudited == 1 &&
+        r->RflagsSaveRestoreAudited == 1 &&
+        r->NoPageableCallInExitPath == 1 &&
+        r->NoCBeforeStateRestore == 1 &&
+        r->NoPageableBufferAtHighIrql == 1 &&
+        r->SavedCr8AddressValid == 1 &&
+        r->SavedRflagsAddressValid == 1 &&
+        r->OrigRspAddressValid == 1 &&
+        r->ContRipAddressValid == 1 &&
+        r->VmexitStubNoCBeforeRestore == 1 &&
+        r->VmexitStubUsesJmpNotRet == 1 &&
+        r->CompletionIrqlAuditAvailable == 1 &&
+        r->VmlaunchAttemptedCount == 1 &&
+        r->VmlaunchSucceededCount == 1 &&
+        r->GuestEnteredCount == 1 &&
+        r->VmexitObservedCount == 1 &&
+        r->HltExitObservedCount == 1 &&
+        r->UnexpectedExitObservedCount == 0 &&
+        (r->ExitReason & 0xFFFFULL) == APPEX_51V_EXIT_REASON_HLT &&
+        r->ExitQualification == 0 &&
+        r->GuestRipOnExit != 0 &&
+        r->GuestRspOnExit != 0 &&
+        (r->GuestRflagsOnExit & 0x2ULL) == 0x2ULL &&
+        r->VmresumeAttemptedCount == 0 &&
+        r->VmresumeSucceededCount == 0 &&
+        r->FailureMask == 0 &&
+        r->ValidationFailureMask == 0 &&
+        r->CleanupFailureMask == 0) {
+        r->StatusCode = APPEX_51V_STATUS_PASS;
     } else {
         r->StatusCode = APPEX_51V_STATUS_FAIL;
     }
