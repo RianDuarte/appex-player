@@ -382,6 +382,9 @@ extern "C" {
 // 5.4-FRANKENPORT4: Single-shot scaffold plan audit (audit-only, no VMX)
 #define IOCTL_APPEX_54_FRANKENPORT4_SCAFFOLD_AUDIT CTL_CODE(FILE_DEVICE_UNKNOWN, 0x8E1, METHOD_BUFFERED, FILE_ANY_ACCESS)
 
+// 5.4-FRANKENPORT5: Host stack allocation + PrepareHostRsp audit (audit-only, no VMX)
+#define IOCTL_APPEX_54_FRANKENPORT5_HOST_STACK_PREPARE_AUDIT CTL_CODE(FILE_DEVICE_UNKNOWN, 0x8E2, METHOD_BUFFERED, FILE_ANY_ACCESS)
+
 // Driver version
 #define APPEX_DRIVER_VERSION_MAJOR 0
 #define APPEX_DRIVER_VERSION_MINOR 1
@@ -10937,6 +10940,56 @@ typedef APPEX_FRANKENPORT4_SCAFFOLD_AUDIT_RESULT *PAPPEX_FRANKENPORT4_SCAFFOLD_A
 
 NTSTATUS
 AppexHandle54Frankenport4ScaffoldAudit(
+    PIRP Irp, PIO_STACK_LOCATION irpSp, ULONG inputLength, ULONG outputLength,
+    PVOID *outputBuffer, ULONG *bytesReturned
+);
+
+// 5.4-FRANKENPORT5: Host stack allocation + PrepareHostRsp audit result
+#define APPEX_FRANKENPORT5_HOST_STACK_PREPARE_AUDIT_MAGIC 0x355246415F505850ULL
+
+typedef struct _APPEX_FRANKENPORT5_HOST_STACK_PREPARE_AUDIT_RESULT {
+    UINT64 Magic;
+    UINT64 Version;
+    UINT32 Status;
+    UINT32 IoctlAuditOnly;
+    UINT32 RuntimeForbidden;
+    UINT32 CallerStackRejected;
+    UINT32 DedicatedStackRequired;
+    UINT32 HostStackAllocateAttempted;
+    UINT32 HostStackAllocated;
+    UINT32 HostStackValidated;
+    UINT32 HostStackFreed;
+    UINT32 HostStackPoisoned;
+    UINT32 HostStackCanaryLowValid;
+    UINT32 HostStackCanaryHighValid;
+    UINT64 HostStackSize;
+    UINT64 StackTop;
+    UINT64 StackBottom;
+    UINT32 StackAlignmentValid;
+    UINT32 PrepareHostRspAttempted;
+    UINT32 PrepareHostRspSucceeded;
+    UINT64 PreparedHostRsp;
+    UINT32 PreparedHostRspValid;
+    UINT32 PreparedHostRspSource;
+    UINT32 PreparedHostRspFromDedicatedStack;
+    UINT32 CallerRspUsedAsHostRsp;
+    UINT32 VmcsHostRspWriteExecuted;
+    UINT32 AsmStubExecuted;
+    UINT32 VmxonExecuted;
+    UINT32 VmlaunchExecuted;
+    UINT32 VmresumeExecuted;
+    UINT32 NoRuntime;
+    UINT32 NoVmcsWrite;
+    UINT32 NoAsmExecution;
+    UINT32 NoVmxExecution;
+    UINT32 Old54LoopAbsent;
+    UINT32 Reserved[8];
+} APPEX_FRANKENPORT5_HOST_STACK_PREPARE_AUDIT_RESULT;
+
+typedef APPEX_FRANKENPORT5_HOST_STACK_PREPARE_AUDIT_RESULT *PAPPEX_FRANKENPORT5_HOST_STACK_PREPARE_AUDIT_RESULT;
+
+NTSTATUS
+AppexHandle54Frankenport5HostStackPrepareAudit(
     PIRP Irp, PIO_STACK_LOCATION irpSp, ULONG inputLength, ULONG outputLength,
     PVOID *outputBuffer, ULONG *bytesReturned
 );

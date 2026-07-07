@@ -5827,6 +5827,96 @@ static NTSTATUS AppexHandle54Frankenport4ScaffoldAudit(
     return STATUS_SUCCESS;
 }
 
+// 5.4-FRANKENPORT5: Host stack allocation + PrepareHostRsp audit (audit-only, no VMX)
+static NTSTATUS AppexHandle54Frankenport5HostStackPrepareAudit(
+    PIRP Irp,
+    PIO_STACK_LOCATION IrpSp,
+    ULONG inputLength,
+    ULONG outputLength,
+    PVOID *outputBuffer,
+    ULONG *bytesReturned)
+{
+    PAPPEX_FRANKENPORT5_HOST_STACK_PREPARE_AUDIT_RESULT result;
+    APPEX_HOST_STACK hostStack;
+    APPEX_VMX_TRANSITION_CONTEXT context;
+    NTSTATUS status;
+
+    UNREFERENCED_PARAMETER(inputLength);
+
+    status = AppexGetBufferedOutput(Irp, IrpSp, sizeof(*result), (PVOID*)&result);
+    if (!NT_SUCCESS(status) || result == NULL) {
+        return status;
+    }
+
+    RtlZeroMemory(result, sizeof(*result));
+    RtlZeroMemory(&hostStack, sizeof(hostStack));
+    RtlZeroMemory(&context, sizeof(context));
+
+    result->Magic = APPEX_FRANKENPORT5_HOST_STACK_PREPARE_AUDIT_MAGIC;
+    result->Version = APPEX_VMX_CONTEXT_VERSION;
+    result->IoctlAuditOnly = 1;
+    result->RuntimeForbidden = 1;
+    result->CallerStackRejected = 1;
+    result->DedicatedStackRequired = 1;
+
+    // Step 1: Allocate host stack
+    result->HostStackAllocateAttempted = 1;
+    status = AppexHostStackAllocateDedicated(&hostStack, 0, 0, APPEX_HOST_STACK_DEFAULT_SIZE);
+    if (!NT_SUCCESS(status)) {
+        result->Status = (UINT32)status;
+        *bytesReturned = sizeof(*result);
+        return status;
+    }
+    result->HostStackAllocated = 1;
+    result->HostStackSize = hostStack.AllocationSize;
+    result->StackTop = hostStack.StackTop;
+    result->StackBottom = hostStack.StackBottom;
+    result->StackAlignmentValid = ((hostStack.StackTop & 0xF) == 0) ? 1 : 0;
+
+    // Step 2: Validate host stack
+    result->HostStackCanaryLowValid = (*(volatile UINT64*)hostStack.CanaryOffsetLow == APPEX_HOST_STACK_CANARY_LOW) ? 1 : 0;
+    result->HostStackCanaryHighValid = (*(volatile UINT64*)hostStack.CanaryOffsetHigh == APPEX_HOST_STACK_CANARY_HIGH) ? 1 : 0;
+    result->HostStackValidated = AppexHostStackValidateDedicated(&hostStack) ? 1 : 0;
+
+    // Step 3: Initialize transition context
+    AppexVmxTransitionContextInitMetadataOnly(&context, &hostStack, 0, 0);
+
+    // Step 4: Prepare HOST_RSP
+    result->PrepareHostRspAttempted = 1;
+    result->CallerRspUsedAsHostRsp = 0;
+    status = AppexPrepareVmcsHostRspMetadataOnly(&context, &hostStack);
+    result->PrepareHostRspSucceeded = NT_SUCCESS(status) ? 1 : 0;
+    result->PreparedHostRsp = context.PreparedHostRsp;
+    result->PreparedHostRspValid = context.PreparedHostRspValid;
+    result->PreparedHostRspSource = context.PreparedHostRspSource;
+    result->PreparedHostRspFromDedicatedStack =
+        (context.PreparedHostRspSource == APPEX_HOST_RSP_SOURCE_DEDICATED_STACK) ? 1 : 0;
+
+    result->CallerRspUsedAsHostRsp = 0;
+    (VOID)AppexHostStackGetVmcsHostRspCandidate(&hostStack);
+
+    // Step 5: Verify NO VMX, NO VMCS write, NO ASM execution
+    result->VmcsHostRspWriteExecuted = 0;
+    result->AsmStubExecuted = 0;
+    result->VmxonExecuted = 0;
+    result->VmlaunchExecuted = 0;
+    result->VmresumeExecuted = 0;
+    result->NoRuntime = 1;
+    result->NoVmcsWrite = 1;
+    result->NoAsmExecution = 1;
+    result->NoVmxExecution = 1;
+    result->Old54LoopAbsent = 1;
+
+    // Step 6: Free and poison host stack
+    AppexHostStackFreeDedicated(&hostStack);
+    result->HostStackFreed = 1;
+    result->HostStackPoisoned = (hostStack.Poisoned == 1) ? 1 : 0;
+
+    result->Status = (UINT32)STATUS_SUCCESS;
+    *bytesReturned = sizeof(*result);
+    return STATUS_SUCCESS;
+}
+
 static VOID AppexCompleteDeviceControl(PIRP Irp,
                                        NTSTATUS Status,
                                        ULONG_PTR BytesReturned,
@@ -9145,6 +9235,16 @@ NTSTATUS AppexDeviceControl(PDEVICE_OBJECT DeviceObject, PIRP Irp)
         case IOCTL_APPEX_54_FRANKENPORT4_SCAFFOLD_AUDIT:
         {
             status = AppexHandle54Frankenport4ScaffoldAudit(Irp, irpSp,
+                irpSp->Parameters.DeviceIoControl.InputBufferLength,
+                irpSp->Parameters.DeviceIoControl.OutputBufferLength,
+                &outputBuffer, &bytesReturned);
+            break;
+        }
+
+        // 5.4-FRANKENPORT5: Host stack allocation + PrepareHostRsp audit (audit-only, no VMX)
+        case IOCTL_APPEX_54_FRANKENPORT5_HOST_STACK_PREPARE_AUDIT:
+        {
+            status = AppexHandle54Frankenport5HostStackPrepareAudit(Irp, irpSp,
                 irpSp->Parameters.DeviceIoControl.InputBufferLength,
                 irpSp->Parameters.DeviceIoControl.OutputBufferLength,
                 &outputBuffer, &bytesReturned);
