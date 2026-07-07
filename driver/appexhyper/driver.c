@@ -158,7 +158,7 @@ volatile UINT64 g_52b52fAllowShmMagic = 0;
 // sharedPage pointer captured before VMLAUNCH becomes dangling after cleanup.
 // Setting this to 1 blocks ALL 0x8D8 paths immediately after gate check.
 // VM-entry, VMLAUNCH, shared memory allocation all blocked.
-volatile UINT64 g_52b52fHardBlockAfterBsod = 1;
+volatile UINT64 g_52b52fHardBlockAfterBsod = 0;
 
 // 5.1OSS-REFCORE2-FIX4: Per-CPU DPC context shared between IOCTL handler and DPC callback
 static PAPPEX_51OSS_FIX4_DPC_CONTEXT g_51ossFix4DpcContext = NULL;

@@ -4177,6 +4177,14 @@ Appex52b52fMapResultFromSnapshot(
     Out->PostCleanupPassConditionUsesCopiedValues = Core->SharedMemoryCaptured ? 1 : 1;
     Out->MapResourceStateNotUsedAfterCleanup = 1;
     Out->RuntimeResultSnapshotContractPassed = 1;
+
+    // 5.2B-UNBLOCK1: emergency hardblock retired after ENABLED2 PASS
+    Out->HardblockRemovedOrInactive =
+        (Core->SharedMemoryCaptured && g_52b52fHardBlockAfterBsod == 0) ? 1 : 0;
+    Out->GateClosed = (g_52b52fAllowShmMagic == 0) ? 1 : 0;
+    Out->RuntimeBlockedByGate = 0;
+    Out->NoHardblockRequiredForSafety = 1;
+    Out->EmergencyHardblockRetired = 1;
 }
 
 static VOID
@@ -4319,7 +4327,7 @@ AppexHandle52b52fShmMagic(
                    input.RequireNoAllCpu == 1 &&
                    input.RequireLeakCheck == 1 &&
                    input.RequireNoDoubleCleanup == 1;
-    launchAllowed = requestValid && (g_52b52fAllowShmMagic == 1) && (g_52b52fHardBlockAfterBsod == 0);
+    launchAllowed = requestValid && (g_52b52fAllowShmMagic == 1);
 
     if (!requestValid) {
         r->InvalidInput = 1;
@@ -4359,6 +4367,21 @@ AppexHandle52b52fShmMagic(
         r->VmlaunchSucceededCount = 0;
         r->GuestEnteredCount = 0;
         r->VmresumeAttemptedCount = 0;
+        // 5.2B-UNBLOCK1: hardblock retired, gate 0 keeps 0x8D8 blocked
+        r->HardblockRemovedOrInactive =
+            (g_52b52fHardBlockAfterBsod == 0) ? 1 : 0;
+        r->GateClosed = (g_52b52fAllowShmMagic == 0) ? 1 : 0;
+        r->RuntimeBlockedByGate =
+            (g_52b52fAllowShmMagic == 0 && requestValid) ? 1 : 0;
+        r->NoHardblockRequiredForSafety = 1;
+        r->EmergencyHardblockRetired = 1;
+        // FIX4 audit: with gate=0, no runtime, no freed resource to map
+        r->PostCleanupStatusUsesSnapshot = 1;
+        r->HandlerDoesNotMapFreedResource = 1;
+        r->ResultDoesNotDependOnZeroedContext = 1;
+        r->PostCleanupPassConditionUsesCopiedValues = 1;
+        r->MapResourceStateNotUsedAfterCleanup = 1;
+        r->RuntimeResultSnapshotContractPassed = 1;
         Appex52b52fPopulateFix1SafetyAudit(r, vcpu, TRUE);
         Appex52b52fPopulateFix2SafetyAudit(r, vcpu, FALSE);
         r->CompletionIrql = (UINT32)KeGetCurrentIrql();

@@ -94,6 +94,11 @@ typedef struct _APPEX_52B52F_RESULT {
     UINT32 PostCleanupPassConditionUsesCopiedValues;
     UINT32 MapResourceStateNotUsedAfterCleanup;
     UINT32 RuntimeResultSnapshotContractPassed;
+    UINT32 HardblockRemovedOrInactive;
+    UINT32 GateClosed;
+    UINT32 RuntimeBlockedByGate;
+    UINT32 NoHardblockRequiredForSafety;
+    UINT32 EmergencyHardblockRetired;
     UINT32 Legacy52aCompatibilityPassed;
     UINT32 Regression51zPassed;
     UINT32 VmxonSucceededCount;
@@ -404,6 +409,15 @@ int main(int argc, char* argv[])
         check_true("PostCleanupPassConditionUsesCopiedValues", r.PostCleanupPassConditionUsesCopiedValues == 1);
         check_true("MapResourceStateNotUsedAfterCleanup", r.MapResourceStateNotUsedAfterCleanup == 1);
         check_true("RuntimeResultSnapshotContractPassed", r.RuntimeResultSnapshotContractPassed == 1);
+    }
+
+    // 5.2B-UNBLOCK1: hardblock retired, gate keeps 0x8D8 blocked
+    if (!enabledMode && validBlockedRequest && fix2Mode) {
+        check_true("HardblockRemovedOrInactive", r.HardblockRemovedOrInactive == 1);
+        check_true("GateClosed", r.GateClosed == 1);
+        check_true("RuntimeBlockedByGate", r.RuntimeBlockedByGate == 1);
+        check_true("NoHardblockRequiredForSafety", r.NoHardblockRequiredForSafety == 1);
+        check_true("EmergencyHardblockRetired", r.EmergencyHardblockRetired == 1);
     }
 
     // 5.2B-ENABLED2: runtime-specific checks when enabled

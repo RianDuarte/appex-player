@@ -10283,6 +10283,13 @@ typedef struct _APPEX_52B52F_RESULT {
     UINT32 MapResourceStateNotUsedAfterCleanup;
     UINT32 RuntimeResultSnapshotContractPassed;
 
+    // 5.2B-UNBLOCK1: Emergency hardblock retired after ENABLED2 PASS
+    UINT32 HardblockRemovedOrInactive;
+    UINT32 GateClosed;
+    UINT32 RuntimeBlockedByGate;
+    UINT32 NoHardblockRequiredForSafety;
+    UINT32 EmergencyHardblockRetired;
+
     UINT32 Legacy52aCompatibilityPassed;
     UINT32 Regression51zPassed;
 
