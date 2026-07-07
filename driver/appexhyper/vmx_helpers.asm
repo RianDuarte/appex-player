@@ -56,6 +56,16 @@ EXTERN g_51vGuestRflagsOnExit:QWORD
 EXTERN g_51vVmreadStatus:QWORD
 EXTERN g_51vVmexitPhase:QWORD
 
+; Fase 5.1W: Hardened VMLAUNCH restore context globals
+EXTERN g_51wActiveRestoreContext:QWORD
+EXTERN g_51wExitReason:QWORD
+EXTERN g_51wExitQualification:QWORD
+EXTERN g_51wGuestRipOnExit:QWORD
+EXTERN g_51wGuestRspOnExit:QWORD
+EXTERN g_51wGuestRflagsOnExit:QWORD
+EXTERN g_51wVmreadStatus:QWORD
+EXTERN g_51wVmexitPhase:QWORD
+
 ; Fase 4.8D: first controlled VMRESUME globals
 EXTERN g_48dExitCount:QWORD
 EXTERN g_48dFirstExitReason:QWORD
@@ -840,6 +850,141 @@ Appex51vEntry0VmexitStubAsm PROC
     mov rsp, QWORD PTR [g_VmlaunchOrigRsp]
     jmp QWORD PTR [g_VmlaunchContRip]
 Appex51vEntry0VmexitStubAsm ENDP
+
+;==============================================================================
+; UCHAR Appex51wVmlaunchHardenedEnterAsm(APPEX_VMLAUNCH_RESTORE_CONTEXT *ctx)
+;
+; 5.1W trampoline. Unlike AppexVmlaunchSafeEnterAsm, all restore state is
+; written into the explicit context supplied by C and protected by Active.
+;==============================================================================
+Appex51wVmlaunchHardenedEnterAsm PROC
+    push rbx
+    push rbp
+    push rsi
+    push rdi
+    push r12
+    push r13
+    push r14
+    push r15
+    sub rsp, 20h
+
+    mov rbx, rcx
+    test rbx, rbx
+    jz Appex51wVmlaunchHardenedInvalidContext
+
+    mov QWORD PTR [rbx + 000h], rsp
+    mov QWORD PTR [rbx + 030h], 1
+    mov rax, OFFSET Appex51wVmlaunchHardenedAfterVmexit
+    mov QWORD PTR [rbx + 008h], rax
+    mov QWORD PTR [rbx + 038h], 1
+
+    mov rax, cr8
+    mov QWORD PTR [rbx + 010h], rax
+    mov QWORD PTR [rbx + 040h], 1
+    pushfq
+    pop rax
+    mov QWORD PTR [rbx + 018h], rax
+    mov QWORD PTR [rbx + 048h], 1
+
+    vmlaunch
+
+    ; Only VMfail paths return here directly.
+    setz al
+    setc dl
+    movzx eax, al
+    shl dl, 1
+    or al, dl
+    jmp Appex51wVmlaunchHardenedReturn
+
+Appex51wVmlaunchHardenedAfterVmexit:
+    xor eax, eax
+    jmp Appex51wVmlaunchHardenedReturn
+
+Appex51wVmlaunchHardenedInvalidContext:
+    mov eax, 3
+
+Appex51wVmlaunchHardenedReturn:
+    add rsp, 20h
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rdi
+    pop rsi
+    pop rbp
+    pop rbx
+    ret
+Appex51wVmlaunchHardenedEnterAsm ENDP
+
+;==============================================================================
+; Appex51wEntry1VmexitStubAsm - 5.1W hardened context VM-exit stub.
+; Captures the first VM-exit and restores through g_51wActiveRestoreContext.
+; No C calls, no VMRESUME, no pageable buffers.
+;==============================================================================
+Appex51wEntry1VmexitStubAsm PROC
+    mov r11, QWORD PTR [g_51wActiveRestoreContext]
+    test r11, r11
+    jz Appex51wEntry1VmexitNoContext
+
+    mov QWORD PTR [r11 + 070h], 1
+    mov rax, 1
+    mov QWORD PTR [g_51wVmexitPhase], rax
+
+    ; VM_EXIT_REASON encoding 0x4402.
+    mov rcx, 04402h
+    vmread rax, rcx
+    setz dl
+    setc r8b
+    movzx edx, dl
+    shl r8b, 1
+    or dl, r8b
+    movzx edx, dl
+    mov QWORD PTR [g_51wVmreadStatus], rdx
+    mov QWORD PTR [g_51wExitReason], rax
+
+    ; EXIT_QUALIFICATION encoding 0x6400.
+    mov rcx, 06400h
+    vmread rax, rcx
+    mov QWORD PTR [g_51wExitQualification], rax
+
+    ; GUEST_RIP encoding 0x681E.
+    mov rcx, 0681Eh
+    vmread rax, rcx
+    mov QWORD PTR [g_51wGuestRipOnExit], rax
+
+    ; GUEST_RSP encoding 0x681C.
+    mov rcx, 0681Ch
+    vmread rax, rcx
+    mov QWORD PTR [g_51wGuestRspOnExit], rax
+
+    ; GUEST_RFLAGS encoding 0x6820.
+    mov rcx, 06820h
+    vmread rax, rcx
+    mov QWORD PTR [g_51wGuestRflagsOnExit], rax
+
+    mov rax, 2
+    mov QWORD PTR [g_51wVmexitPhase], rax
+
+    ; Restore CPU state strictly from the hardened context.
+    mov rax, QWORD PTR [r11 + 010h]
+    mov cr8, rax
+    mov QWORD PTR [r11 + 058h], 1
+
+    mov rax, QWORD PTR [r11 + 018h]
+    push rax
+    popfq
+    mov QWORD PTR [r11 + 060h], 1
+
+    mov QWORD PTR [r11 + 050h], 1
+    mov QWORD PTR [r11 + 068h], 1
+    mov rsp, QWORD PTR [r11 + 000h]
+    jmp QWORD PTR [r11 + 008h]
+
+Appex51wEntry1VmexitNoContext:
+    cli
+    hlt
+    jmp Appex51wEntry1VmexitNoContext
+Appex51wEntry1VmexitStubAsm ENDP
 
 ;==============================================================================
 ; UCHAR AppexAsmVmxOffStatus(void)

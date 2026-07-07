@@ -344,6 +344,8 @@ extern "C" {
 
 // Fase 5.1V-ENTRY0: First controlled VMLAUNCH smoke CPU0-only
 #define IOCTL_APPEX_51V_ENTRY0_VMLAUNCH_SMOKE CTL_CODE(FILE_DEVICE_UNKNOWN, 0x8D2, METHOD_BUFFERED, FILE_ANY_ACCESS)
+// Fase 5.1W-ENTRY1: Hardened VMLAUNCH restore context CPU0-only
+#define IOCTL_APPEX_51W_ENTRY1_HARDENED_CONTEXT CTL_CODE(FILE_DEVICE_UNKNOWN, 0x8D3, METHOD_BUFFERED, FILE_ANY_ACCESS)
 
 // Driver version
 #define APPEX_DRIVER_VERSION_MAJOR 0
@@ -9303,6 +9305,168 @@ AppexHandle51vEntry0VmlaunchSmoke(
 );
 
 VOID Appex51vEntry0VmexitStubAsm(VOID);
+
+// ============================================================================
+// Fase 5.1W-ENTRY1: Hardened VMLAUNCH Restore Context CPU0-only
+// ============================================================================
+#define APPEX_51W_ENTRY1_MAGIC                  0x57314551
+#define APPEX_51W_ENTRY1_VERSION                1
+
+#define APPEX_51W_STATUS_BLOCKED                0
+#define APPEX_51W_STATUS_PASS                   1
+#define APPEX_51W_STATUS_FAIL                   2
+#define APPEX_51W_STATUS_AUDIT_ONLY             3
+
+#define APPEX_51W_EXIT_REASON_HLT               12
+
+typedef struct _APPEX_VMLAUNCH_RESTORE_CONTEXT {
+    UINT64 OrigRsp;
+    UINT64 ContRip;
+    UINT64 SavedCr8;
+    UINT64 SavedRflags;
+    volatile UINT64 Active;
+    UINT32 CpuIndex;
+    UINT32 Reserved;
+
+    UINT64 OrigRspSaved;
+    UINT64 ContRipSaved;
+    UINT64 Cr8Saved;
+    UINT64 RflagsSaved;
+
+    UINT64 OrigRspRestored;
+    UINT64 Cr8Restored;
+    UINT64 RflagsRestored;
+    UINT64 ContinuationRipUsed;
+    UINT64 VmexitStubUsedContext;
+} APPEX_VMLAUNCH_RESTORE_CONTEXT;
+
+typedef APPEX_VMLAUNCH_RESTORE_CONTEXT *PAPPEX_VMLAUNCH_RESTORE_CONTEXT;
+
+typedef struct _APPEX_51W_ENTRY1_INPUT {
+    UINT32 Magic;
+    UINT32 StructSize;
+
+    UINT32 EnableEntry1SingleShot;
+    UINT32 AcknowledgeRisk;
+
+    UINT32 RequireCpu0Only;
+    UINT32 RequireHardenedContext;
+    UINT32 RequireNoVmresume;
+    UINT32 RequireCleanup;
+
+    UINT32 RequireHltExit;
+    UINT32 RequireNoLinux;
+    UINT32 RequireNoAndroid;
+    UINT32 Reserved;
+} APPEX_51W_ENTRY1_INPUT;
+
+typedef APPEX_51W_ENTRY1_INPUT *PAPPEX_51W_ENTRY1_INPUT;
+
+typedef struct _APPEX_51W_ENTRY1_RESULT {
+    UINT32 Magic;
+    UINT32 StructSize;
+    UINT32 StatusCode;
+    UINT32 Version;
+
+    UINT32 CpuCount;
+    UINT32 TargetCpu;
+    UINT32 TargetCpuCount;
+    UINT32 GateAllowed;
+
+    UINT32 BlockedByGate;
+    UINT32 InvalidInput;
+    UINT32 AuditOnlyMode;
+    UINT32 Reserved0;
+
+    UINT32 HardenedContextAllocated;
+    UINT32 HardenedContextNonPaged;
+    UINT32 HardenedContextOwnerValid;
+    UINT32 HardenedContextActiveSet;
+
+    UINT32 HardenedContextActiveCleared;
+    UINT32 HardenedContextCpuMatches;
+    UINT32 ConcurrentAttemptBlocked;
+    UINT32 HardenedContextPointerValid;
+
+    UINT32 OrigRspSaved;
+    UINT32 ContRipSaved;
+    UINT32 Cr8Saved;
+    UINT32 RflagsSaved;
+
+    UINT32 OrigRspRestored;
+    UINT32 Cr8Restored;
+    UINT32 RflagsRestored;
+    UINT32 ContinuationRipUsed;
+
+    UINT32 HostRipValid;
+    UINT32 HostRspValid;
+    UINT32 HostRspAlignmentValid;
+    UINT32 NoCBeforeStateRestore;
+    UINT32 NoPageableCallInExitPath;
+
+    UINT32 VmxonSucceededCount;
+    UINT32 VmclearSucceededCount;
+    UINT32 VmptrldSucceededCount;
+
+    UINT32 GuestReadinessSucceededCount;
+    UINT32 VmcsSetupSucceededCount;
+    UINT32 VmcsReadbackSucceededCount;
+    UINT32 EntryPreflightSucceededCount;
+    UINT32 ReadyForVmlaunchCount;
+
+    UINT32 VmlaunchAttemptedCount;
+    UINT32 VmlaunchSucceededCount;
+    UINT32 GuestEnteredCount;
+
+    UINT32 VmexitObservedCount;
+    UINT32 HltExitObservedCount;
+    UINT32 UnexpectedExitObservedCount;
+
+    UINT32 VmresumeAttemptedCount;
+
+    UINT32 CompletionIrql;
+    UINT32 CompletionIrqlValid;
+    UINT32 CompletionIrqlSafeForIoComplete;
+
+    UINT32 VmxoffSucceededCount;
+    UINT32 Cr4RestoredCount;
+    UINT32 CleanupSucceededCount;
+
+    UINT32 EnteredCount;
+    UINT32 CompletedCount;
+
+    UINT64 EnteredMask;
+    UINT64 CompletedMask;
+    UINT64 TargetCpuMask;
+
+    UINT64 ExitReason;
+    UINT64 ExitQualification;
+    UINT64 GuestRipOnExit;
+    UINT64 GuestRspOnExit;
+    UINT64 GuestRflagsOnExit;
+    UINT64 VmxInstructionError;
+
+    UINT64 HostExitRip;
+    UINT64 HostExitRsp;
+    UINT64 VmcsHostRip;
+    UINT64 VmcsHostRsp;
+    UINT64 VmcsGuestRip;
+    UINT64 VmcsGuestRsp;
+
+    UINT64 FailureMask;
+    UINT64 CleanupFailureMask;
+} APPEX_51W_ENTRY1_RESULT;
+
+typedef APPEX_51W_ENTRY1_RESULT *PAPPEX_51W_ENTRY1_RESULT;
+
+NTSTATUS
+AppexHandle51wEntry1HardenedContext(
+    PIRP Irp, PIO_STACK_LOCATION irpSp, ULONG inputLength, ULONG outputLength,
+    PVOID *outputBuffer, ULONG *bytesReturned
+);
+
+UCHAR Appex51wVmlaunchHardenedEnterAsm(PAPPEX_VMLAUNCH_RESTORE_CONTEXT Context);
+VOID Appex51wEntry1VmexitStubAsm(VOID);
 
 #ifdef __cplusplus
 }

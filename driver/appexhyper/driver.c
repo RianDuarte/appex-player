@@ -133,6 +133,9 @@ volatile UINT64 g_51uAllowGuest1PagingReadiness = 0;
 // 5.1V-ENTRY0: First controlled VMLAUNCH smoke gate - default 0 = BLOCKED
 volatile UINT64 g_51vAllowEntry0VmlaunchSmoke = 0;
 
+// 5.1W-ENTRY1: Hardened VMLAUNCH restore context gate - default 0 = BLOCKED
+volatile UINT64 g_51wAllowEntry1HardenedContext = 0;
+
 // 5.1OSS-REFCORE2-FIX4: Per-CPU DPC context shared between IOCTL handler and DPC callback
 static PAPPEX_51OSS_FIX4_DPC_CONTEXT g_51ossFix4DpcContext = NULL;
 
@@ -324,6 +327,13 @@ AppexHandle51uGuest1PagingReadiness(
 // 5.1V-ENTRY0: First controlled VMLAUNCH smoke (defined in appex_51v_entry0.c)
 NTSTATUS
 AppexHandle51vEntry0VmlaunchSmoke(
+    PIRP Irp, PIO_STACK_LOCATION irpSp, ULONG inputLength, ULONG outputLength,
+    PVOID *outputBuffer, ULONG *bytesReturned
+);
+
+// 5.1W-ENTRY1: Hardened VMLAUNCH restore context (defined in appex_51v_entry0.c)
+NTSTATUS
+AppexHandle51wEntry1HardenedContext(
     PIRP Irp, PIO_STACK_LOCATION irpSp, ULONG inputLength, ULONG outputLength,
     PVOID *outputBuffer, ULONG *bytesReturned
 );
@@ -8803,6 +8813,16 @@ NTSTATUS AppexDeviceControl(PDEVICE_OBJECT DeviceObject, PIRP Irp)
         case IOCTL_APPEX_51V_ENTRY0_VMLAUNCH_SMOKE:
         {
             status = AppexHandle51vEntry0VmlaunchSmoke(Irp, irpSp,
+                irpSp->Parameters.DeviceIoControl.InputBufferLength,
+                irpSp->Parameters.DeviceIoControl.OutputBufferLength,
+                &outputBuffer, &bytesReturned);
+            break;
+        }
+
+        // 5.1W-ENTRY1: Hardened VMLAUNCH restore context CPU0-only
+        case IOCTL_APPEX_51W_ENTRY1_HARDENED_CONTEXT:
+        {
+            status = AppexHandle51wEntry1HardenedContext(Irp, irpSp,
                 irpSp->Parameters.DeviceIoControl.InputBufferLength,
                 irpSp->Parameters.DeviceIoControl.OutputBufferLength,
                 &outputBuffer, &bytesReturned);
