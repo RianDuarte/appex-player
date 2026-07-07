@@ -160,6 +160,9 @@ volatile UINT64 g_52b52fAllowShmMagic = 0;
 // VM-entry, VMLAUNCH, shared memory allocation all blocked.
 volatile UINT64 g_52b52fHardBlockAfterBsod = 0;
 
+// 5.2D-SHM2: Shared memory stub variation gate - default 0 = BLOCKED
+volatile UINT64 g_52dAllowShm2StubVariation = 0;
+
 // 5.1OSS-REFCORE2-FIX4: Per-CPU DPC context shared between IOCTL handler and DPC callback
 static PAPPEX_51OSS_FIX4_DPC_CONTEXT g_51ossFix4DpcContext = NULL;
 
@@ -8977,6 +8980,16 @@ NTSTATUS AppexDeviceControl(PDEVICE_OBJECT DeviceObject, PIRP Irp)
                 break;
             }
             status = AppexHandle52b52fShmMagic(Irp, irpSp,
+                irpSp->Parameters.DeviceIoControl.InputBufferLength,
+                irpSp->Parameters.DeviceIoControl.OutputBufferLength,
+                &outputBuffer, &bytesReturned);
+            break;
+        }
+
+        // 5.2D-SHM2: Shared memory stub variation, multi-field write, no VMRESUME
+        case IOCTL_APPEX_52D_SHM2_STUB_VARIATION:
+        {
+            status = AppexHandle52dShm2StubVariation(Irp, irpSp,
                 irpSp->Parameters.DeviceIoControl.InputBufferLength,
                 irpSp->Parameters.DeviceIoControl.OutputBufferLength,
                 &outputBuffer, &bytesReturned);

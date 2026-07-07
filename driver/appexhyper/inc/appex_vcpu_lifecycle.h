@@ -153,3 +153,26 @@ Appex52b52fValidateSharedMemory(
     UINT64 *ObservedSequence,
     UINT64 *ObservedGuestState
 );
+
+// 5.2D-SHM2: Stub variation patch with multi-field write
+BOOLEAN
+Appex52dPatchGuestStubForShm2(
+    PVOID GuestCode,
+    PAPPEX_GUEST_SHARED_PAGE SharedPage,
+    UINT32 *PatchSize
+);
+
+BOOLEAN
+Appex52dValidateSharedMemory2(
+    PAPPEX_GUEST_SHARED_PAGE SharedPage,
+    UINT64 *ObservedMagic,
+    UINT64 *ObservedVersion,
+    UINT64 *ObservedSequence,
+    UINT64 *ObservedGuestState,
+    UINT64 *ObservedPatternA,
+    UINT64 *ObservedPatternB,
+    UINT64 *ObservedPatternC,
+    UINT64 *ObservedChecksum,
+    UINT64 *ObservedStubPhase,
+    UINT64 *ObservedStubCompleted
+);

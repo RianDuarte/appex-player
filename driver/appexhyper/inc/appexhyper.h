@@ -358,6 +358,9 @@ extern "C" {
 // Fase 5.2B-5.2F: Shared memory magic write path, no VMRESUME
 #define IOCTL_APPEX_52B_52F_SHM_MAGIC CTL_CODE(FILE_DEVICE_UNKNOWN, 0x8D8, METHOD_BUFFERED, FILE_ANY_ACCESS)
 
+// Fase 5.2D-SHM2: Shared memory stub variation, multi-field write, no VMRESUME
+#define IOCTL_APPEX_52D_SHM2_STUB_VARIATION CTL_CODE(FILE_DEVICE_UNKNOWN, 0x8D9, METHOD_BUFFERED, FILE_ANY_ACCESS)
+
 // Driver version
 #define APPEX_DRIVER_VERSION_MAJOR 0
 #define APPEX_DRIVER_VERSION_MINOR 1
@@ -9868,6 +9871,10 @@ typedef struct _APPEX_VCPU_CONTEXT {
 
     UINT64 Flags;
 
+    // 5.2D-SHM2: Stub patch variant selector — 0=5.2B, 1=5.2D multi-field
+    UINT32 StubPatchVariant;
+    UINT32 StubPatchReserved;
+
     APPEX_VCPU_RESOURCE VmxonResource;
     APPEX_VCPU_RESOURCE VmcsResource;
     APPEX_VCPU_RESOURCE GuestCodeResource;
@@ -10171,16 +10178,23 @@ typedef struct _APPEX_GUEST_SHARED_PAGE {
     volatile UINT64 Version;
     volatile UINT64 Sequence;
     volatile UINT64 GuestState;
+    volatile UINT64 PatternA;
+    volatile UINT64 PatternB;
+    volatile UINT64 PatternC;
+    volatile UINT64 Checksum;
+    volatile UINT64 StubPhase;
+    volatile UINT64 StubCompleted;
     volatile UINT64 ExitReasonSeenByGuest;
     volatile UINT64 LastGuestRip;
     volatile UINT64 LastGuestRsp;
-    volatile UINT64 Reserved[57];
+    volatile UINT64 Reserved[50];
 } APPEX_GUEST_SHARED_PAGE;
 
 typedef APPEX_GUEST_SHARED_PAGE *PAPPEX_GUEST_SHARED_PAGE;
 
 extern volatile UINT64 g_52b52fAllowShmMagic;
 extern volatile UINT64 g_52b52fHardBlockAfterBsod;
+extern volatile UINT64 g_52dAllowShm2StubVariation;
 
 typedef struct _APPEX_52B52F_INPUT {
     UINT32 Magic;
@@ -10353,6 +10367,136 @@ typedef APPEX_52B52F_RESULT *PAPPEX_52B52F_RESULT;
 
 NTSTATUS
 AppexHandle52b52fShmMagic(
+    PIRP Irp, PIO_STACK_LOCATION irpSp, ULONG inputLength, ULONG outputLength,
+    PVOID *outputBuffer, ULONG *bytesReturned
+);
+
+#define APPEX_52D_MAGIC                 0x32444853
+#define APPEX_52D_VERSION               1
+#define APPEX_52D_STATUS_BLOCKED        0
+#define APPEX_52D_STATUS_PASS           1
+#define APPEX_52D_STATUS_FAIL           2
+#define APPEX_52D_STATUS_AUDIT_ONLY     3
+
+#define APPEX_52D_SHM_MAGIC_EXPECTED    APPEX_SHM_MAGIC_EXPECTED
+#define APPEX_52D_PATTERN_A             0x1111222233334444ULL
+#define APPEX_52D_PATTERN_B             0x5555666677778888ULL
+#define APPEX_52D_PATTERN_C             0x99AABBCCDDEEFF00ULL
+
+typedef struct _APPEX_52D_INPUT {
+    UINT32 Magic;
+    UINT32 StructSize;
+    UINT32 EnableShm2SingleShot;
+    UINT32 AcknowledgeRisk;
+    UINT32 RequireCpu0Only;
+    UINT32 RequireSharedMemory;
+    UINT32 RequireHostReadback;
+    UINT32 RequireNoVmresume;
+    UINT32 RequireNoQemu;
+    UINT32 RequireNoLinux;
+    UINT32 RequireNoAndroid;
+    UINT32 RequireNoAllCpu;
+    UINT32 RequireLeakCheck;
+    UINT32 RequireNoDoubleCleanup;
+} APPEX_52D_INPUT;
+
+typedef APPEX_52D_INPUT *PAPPEX_52D_INPUT;
+
+typedef struct _APPEX_52D_RESULT {
+    UINT32 Magic;
+    UINT32 StructSize;
+    UINT32 StatusCode;
+    UINT32 CpuCount;
+    UINT32 TargetCpu;
+    UINT32 TargetCpuCount;
+    UINT32 BlockedByGate;
+    UINT32 InvalidInput;
+    UINT32 QemuBlockedConfirmed;
+    UINT32 AndroidNotAttempted;
+    UINT32 LinuxNotAttempted;
+    UINT32 AllCpuNotAttempted;
+    UINT32 SharedMemoryAllocated;
+    UINT32 SharedMemoryNonPaged;
+    UINT32 SharedMemoryPhysicalValid;
+    UINT32 SharedMemoryMappedForGuest;
+    UINT32 SharedMemoryZeroedBeforeLaunch;
+    UINT32 SharedMemoryOwnedByContext;
+    UINT32 SharedMemoryFreedByContext;
+    UINT32 SharedMemoryPaBelow4G;
+    UINT32 SharedMemoryIdentityMapped;
+    UINT32 SharedMemoryNotReadAfterFree;
+    UINT32 GuestStubPatchedForShm;
+    UINT32 GuestMagicWritePlanned;
+    UINT32 GuestMagicWriteValidated;
+    UINT32 PatternAValidated;
+    UINT32 PatternBValidated;
+    UINT32 PatternCValidated;
+    UINT32 ChecksumValidated;
+    UINT32 StubPhaseValidated;
+    UINT32 StubCompletedValidated;
+    UINT32 MultiFieldWriteValidated;
+    UINT32 Shm2VariationValidated;
+    UINT32 HostReadbackValidated;
+    UINT32 ActiveSet;
+    UINT32 ActiveAlreadySetBlocked;
+    UINT32 ActiveCleared;
+    UINT32 GlobalLaunchGuardUsed;
+    UINT32 GlobalLaunchGuardCleared;
+    UINT32 CleanupStarted;
+    UINT32 CleanupFinished;
+    UINT32 DoubleCleanupPrevented;
+    UINT32 LeakCheckPassed;
+    UINT32 NoPageableMemoryUsed;
+    UINT32 RuntimeBlockedDueToFixMode;
+    UINT32 VmxonSucceededCount;
+    UINT32 VmclearSucceededCount;
+    UINT32 VmptrldSucceededCount;
+    UINT32 GuestReadinessSucceededCount;
+    UINT32 VmcsSetupSucceededCount;
+    UINT32 EntryPreflightSucceededCount;
+    UINT32 ReadyForVmlaunchCount;
+    UINT32 VmlaunchAttemptedCount;
+    UINT32 VmlaunchSucceededCount;
+    UINT32 GuestEnteredCount;
+    UINT32 VmexitObservedCount;
+    UINT32 HltExitObservedCount;
+    UINT32 UnexpectedExitObservedCount;
+    UINT32 VmresumeAttemptedCount;
+    UINT32 CompletionIrql;
+    UINT32 CompletionIrqlValid;
+    UINT32 CompletionIrqlSafeForIoComplete;
+    UINT32 VmxoffSucceededCount;
+    UINT32 Cr4RestoredCount;
+    UINT32 CleanupSucceededCount;
+    UINT64 SharedMemoryVa;
+    UINT64 SharedMemoryPa;
+    UINT64 SharedMemorySize;
+    UINT64 ExpectedMagic;
+    UINT64 ObservedMagic;
+    UINT64 ObservedVersion;
+    UINT64 ObservedSequence;
+    UINT64 ObservedGuestState;
+    UINT64 ObservedPatternA;
+    UINT64 ObservedPatternB;
+    UINT64 ObservedPatternC;
+    UINT64 ExpectedChecksum;
+    UINT64 ObservedChecksum;
+    UINT64 ObservedStubPhase;
+    UINT64 ObservedStubCompleted;
+    UINT64 ExitReason;
+    UINT64 ExitQualification;
+    UINT64 GuestRipOnExit;
+    UINT64 GuestRspOnExit;
+    UINT64 GuestRflagsOnExit;
+    UINT64 VmxInstructionError;
+    UINT64 FailureMask;
+    UINT64 CleanupFailureMask;
+} APPEX_52D_RESULT;
+
+typedef APPEX_52D_RESULT *PAPPEX_52D_RESULT;
+
+NTSTATUS
+AppexHandle52dShm2StubVariation(
     PIRP Irp, PIO_STACK_LOCATION irpSp, ULONG inputLength, ULONG outputLength,
     PVOID *outputBuffer, ULONG *bytesReturned
 );
