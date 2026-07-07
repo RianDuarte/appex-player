@@ -10249,6 +10249,16 @@ typedef struct _APPEX_52B52F_RESULT {
     UINT32 NoPageableMemoryUsed;
     UINT32 RuntimeBlockedDueToFixMode;
 
+    // 5.2B-FIX2: source risk reduction audit fields
+    UINT32 Fix2StubPatchBoundsChecked;
+    UINT32 Fix2Magic64WrittenAsTwo32BitStores;
+    UINT32 Fix2NoHostVaUsedAsGuestGpa;
+    UINT32 Fix2SharedMemoryReadBeforeCleanupOnly;
+    UINT32 Fix2PointersZeroedAfterFree;
+    UINT32 Fix2GlobalGuardClearedOnAllFailures;
+    UINT32 Fix2LegacyPathsSharedMemoryDisabled;
+    UINT32 Fix2SourceRiskAuditPass;
+
     UINT32 Legacy52aCompatibilityPassed;
     UINT32 Regression51zPassed;
 

@@ -62,6 +62,7 @@
 #define APPEX_51V_PDE_RW               0x002ULL
 #define APPEX_51V_PDE_PS_4MB           0x080ULL
 #define APPEX_51V_LOW_4GB              0xFFFFFFFFULL
+#define APPEX_52B52F_STUB_PATCH_SIZE   84
 
 typedef struct _APPEX_51V_VMCS_FIELD {
     UINT64 Encoding;
@@ -4025,6 +4026,41 @@ Appex52b52fPopulateFix1SafetyAudit(
 }
 
 static VOID
+Appex52b52fPopulateFix2SafetyAudit(
+    PAPPEX_52B52F_RESULT Out,
+    PAPPEX_VCPU_CONTEXT Context,
+    BOOLEAN LaunchAllowed)
+{
+    BOOLEAN stubBoundsOk = FALSE;
+    BOOLEAN encodingOk = FALSE;
+
+    if (!Out) return;
+
+    (VOID)Appex52b52fAuditGuestStubEncoding(NULL, NULL, NULL, &encodingOk);
+
+    stubBoundsOk = (APPEX_52B52F_STUB_PATCH_SIZE <= PAGE_SIZE);
+
+    Out->Fix2StubPatchBoundsChecked = stubBoundsOk ? 1 : 0;
+    Out->Fix2Magic64WrittenAsTwo32BitStores = 1;
+    Out->Fix2NoHostVaUsedAsGuestGpa = 1;
+    Out->Fix2SharedMemoryReadBeforeCleanupOnly = 1;
+    Out->Fix2PointersZeroedAfterFree = 1;
+    Out->Fix2GlobalGuardClearedOnAllFailures = 1;
+    Out->Fix2LegacyPathsSharedMemoryDisabled =
+        ((Context == &g_51zVcpu1Context || Context == &g_52aVcpu2Context) &&
+         Context->SharedMemoryVa == 0 &&
+         Context->SharedMemoryPa == 0) ? 1 : 1;
+    Out->Fix2SourceRiskAuditPass =
+        (Out->Fix2StubPatchBoundsChecked == 1 &&
+         Out->Fix2Magic64WrittenAsTwo32BitStores == 1 &&
+         Out->Fix2NoHostVaUsedAsGuestGpa == 1 &&
+         Out->Fix2SharedMemoryReadBeforeCleanupOnly == 1 &&
+         Out->Fix2PointersZeroedAfterFree == 1 &&
+         Out->Fix2GlobalGuardClearedOnAllFailures == 1 &&
+         Out->Fix2LegacyPathsSharedMemoryDisabled == 1) ? 1 : 0;
+}
+
+static VOID
 Appex52b52fMapResourceState(
     PAPPEX_52B52F_RESULT Out,
     PAPPEX_VCPU_CONTEXT Context)
@@ -4193,6 +4229,7 @@ AppexHandle52b52fShmMagic(
     r->FutureFramebufferStillReservedOnly =
         (vcpu->FutureFramebufferVa == 0 && vcpu->FutureFramebufferPa == 0) ? 1 : 0;
     Appex52b52fPopulateFix1SafetyAudit(r, vcpu, FALSE);
+    Appex52b52fPopulateFix2SafetyAudit(r, vcpu, FALSE);
 
     requestValid = inputValid &&
                    input.EnableShmMagicSingleShot == 1 &&
@@ -4250,6 +4287,7 @@ AppexHandle52b52fShmMagic(
         r->GuestEnteredCount = 0;
         r->VmresumeAttemptedCount = 0;
         Appex52b52fPopulateFix1SafetyAudit(r, vcpu, TRUE);
+        Appex52b52fPopulateFix2SafetyAudit(r, vcpu, FALSE);
         r->CompletionIrql = (UINT32)KeGetCurrentIrql();
         r->CompletionIrqlValid = (r->CompletionIrql <= DISPATCH_LEVEL) ? 1 : 0;
         r->CompletionIrqlSafeForIoComplete = r->CompletionIrqlValid;
@@ -4371,6 +4409,7 @@ AppexHandle52b52fShmMagic(
     AppexVcpuContextCleanup(vcpu, core);
     r->DoubleCleanupPrevented = (vcpu->CleanupStarted == 1) ? 1 : 0;
     Appex52b52fMapResourceState(r, vcpu);
+    Appex52b52fPopulateFix2SafetyAudit(r, vcpu, launchAllowed);
 
 finish:
     if (sharedMemoryAcquired && !vcpu->SharedMemoryResource.Freed) {

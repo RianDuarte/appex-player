@@ -78,6 +78,14 @@ typedef struct _APPEX_52B52F_RESULT {
     UINT32 CleanupAllFailurePathsCovered;
     UINT32 NoPageableMemoryUsed;
     UINT32 RuntimeBlockedDueToFixMode;
+    UINT32 Fix2StubPatchBoundsChecked;
+    UINT32 Fix2Magic64WrittenAsTwo32BitStores;
+    UINT32 Fix2NoHostVaUsedAsGuestGpa;
+    UINT32 Fix2SharedMemoryReadBeforeCleanupOnly;
+    UINT32 Fix2PointersZeroedAfterFree;
+    UINT32 Fix2GlobalGuardClearedOnAllFailures;
+    UINT32 Fix2LegacyPathsSharedMemoryDisabled;
+    UINT32 Fix2SourceRiskAuditPass;
     UINT32 Legacy52aCompatibilityPassed;
     UINT32 Regression51zPassed;
     UINT32 VmxonSucceededCount;
@@ -194,6 +202,7 @@ int main(int argc, char* argv[])
 {
     bool validBlockedRequest = false;
     bool explicitMode = false;
+    bool fix2Mode = false;
 
     for (int i = 1; i < argc; ++i) {
         if (strcmp(argv[i], "--enable-shm-magic-single-shot") == 0 ||
@@ -208,16 +217,20 @@ int main(int argc, char* argv[])
                    strcmp(argv[i], "--fix1-safety-audit") == 0) {
             explicitMode = true;
             validBlockedRequest = true;
+        } else if (strcmp(argv[i], "--fix2-safety-audit") == 0) {
+            explicitMode = true;
+            validBlockedRequest = true;
+            fix2Mode = true;
         }
     }
 
     if (!explicitMode) {
-        printf("usage: test_52b_52f_shm_magic.exe --blocked | --audit-only | --fix1-safety-audit\n");
+        printf("usage: test_52b_52f_shm_magic.exe --blocked | --audit-only | --fix1-safety-audit | --fix2-safety-audit\n");
         return 2;
     }
 
-    printf("=== 5.2B-FIX1 Shared Memory Stub Safety Audit ===\n");
-    printf("Mode: %s\n\n", validBlockedRequest ? "FIX1-SAFETY-AUDIT" : "BLOCKED-INVALID-INPUT");
+    printf("=== 5.2B-FIX2 Source Risk Reduction Audit ===\n");
+    printf("Mode: %s\n\n", fix2Mode ? "FIX2-SAFETY-AUDIT" : (validBlockedRequest ? "FIX1-SAFETY-AUDIT" : "BLOCKED-INVALID-INPUT"));
 
     HANDLE h = CreateFileW(APPEX_DEVICE, GENERIC_READ | GENERIC_WRITE, 0, NULL,
                            OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
@@ -284,6 +297,17 @@ int main(int argc, char* argv[])
         check_eq64("CleanupFailureMask", r.CleanupFailureMask, 0);
     } else {
         check_true("BlockedByGateOrInvalidInput", r.BlockedByGate || r.InvalidInput);
+    }
+
+    if (validBlockedRequest && fix2Mode) {
+        check_eq64("Fix2StubPatchBoundsChecked", r.Fix2StubPatchBoundsChecked, 1);
+        check_eq64("Fix2Magic64WrittenAsTwo32BitStores", r.Fix2Magic64WrittenAsTwo32BitStores, 1);
+        check_eq64("Fix2NoHostVaUsedAsGuestGpa", r.Fix2NoHostVaUsedAsGuestGpa, 1);
+        check_eq64("Fix2SharedMemoryReadBeforeCleanupOnly", r.Fix2SharedMemoryReadBeforeCleanupOnly, 1);
+        check_eq64("Fix2PointersZeroedAfterFree", r.Fix2PointersZeroedAfterFree, 1);
+        check_eq64("Fix2GlobalGuardClearedOnAllFailures", r.Fix2GlobalGuardClearedOnAllFailures, 1);
+        check_eq64("Fix2LegacyPathsSharedMemoryDisabled", r.Fix2LegacyPathsSharedMemoryDisabled, 1);
+        check_eq64("Fix2SourceRiskAuditPass", r.Fix2SourceRiskAuditPass, 1);
     }
 
     if (failCount) {
