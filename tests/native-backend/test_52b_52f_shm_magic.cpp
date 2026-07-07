@@ -99,6 +99,12 @@ typedef struct _APPEX_52B52F_RESULT {
     UINT32 RuntimeBlockedByGate;
     UINT32 NoHardblockRequiredForSafety;
     UINT32 EmergencyHardblockRetired;
+    UINT32 NormalGatedRuntimeReady;
+    UINT32 RuntimeAllowedOnlyWhenGateOpen;
+    UINT32 GateClosedBlocksBeforeAllocation;
+    UINT32 GateClosedBlocksBeforeVmxon;
+    UINT32 GateClosedBlocksBeforeVmlaunch;
+    UINT32 EnabledSingleShotOnly;
     UINT32 Legacy52aCompatibilityPassed;
     UINT32 Regression51zPassed;
     UINT32 VmxonSucceededCount;
@@ -418,6 +424,12 @@ int main(int argc, char* argv[])
         check_true("RuntimeBlockedByGate", r.RuntimeBlockedByGate == 1);
         check_true("NoHardblockRequiredForSafety", r.NoHardblockRequiredForSafety == 1);
         check_true("EmergencyHardblockRetired", r.EmergencyHardblockRetired == 1);
+        // 5.2C-SHM1: normal gated mode checks with gate=0
+        check_true("NormalGatedRuntimeReady", r.NormalGatedRuntimeReady == 1);
+        check_true("RuntimeAllowedOnlyWhenGateOpen", r.RuntimeAllowedOnlyWhenGateOpen == 1);
+        check_true("GateClosedBlocksBeforeAllocation", r.GateClosedBlocksBeforeAllocation == 1);
+        check_true("GateClosedBlocksBeforeVmxon", r.GateClosedBlocksBeforeVmxon == 1);
+        check_true("GateClosedBlocksBeforeVmlaunch", r.GateClosedBlocksBeforeVmlaunch == 1);
     }
 
     // 5.2B-ENABLED2: runtime-specific checks when enabled
@@ -451,6 +463,10 @@ int main(int argc, char* argv[])
         check_true("RuntimeResultSnapshotContractPassed", r.RuntimeResultSnapshotContractPassed == 1);
         check_eq64("FailureMask", r.FailureMask, 0);
         check_eq64("CleanupFailureMask", r.CleanupFailureMask, 0);
+        // 5.2C-SHM1: normal gated runtime confirmation
+        check_true("NormalGatedRuntimeReady", r.NormalGatedRuntimeReady == 1);
+        check_true("RuntimeAllowedOnlyWhenGateOpen", r.RuntimeAllowedOnlyWhenGateOpen == 1);
+        check_true("EnabledSingleShotOnly", r.EnabledSingleShotOnly == 1);
     }
 
     if (failCount) {

@@ -4185,6 +4185,15 @@ Appex52b52fMapResultFromSnapshot(
     Out->RuntimeBlockedByGate = 0;
     Out->NoHardblockRequiredForSafety = 1;
     Out->EmergencyHardblockRetired = 1;
+
+    // 5.2C-SHM1: Normal gated runtime — gate opened for this run
+    Out->NormalGatedRuntimeReady =
+        (g_52b52fHardBlockAfterBsod == 0) ? 1 : 0;
+    Out->RuntimeAllowedOnlyWhenGateOpen = 1;
+    Out->GateClosedBlocksBeforeAllocation = 0;
+    Out->GateClosedBlocksBeforeVmxon = 0;
+    Out->GateClosedBlocksBeforeVmlaunch = 0;
+    Out->EnabledSingleShotOnly = 1;
 }
 
 static VOID
@@ -4375,6 +4384,17 @@ AppexHandle52b52fShmMagic(
             (g_52b52fAllowShmMagic == 0 && requestValid) ? 1 : 0;
         r->NoHardblockRequiredForSafety = 1;
         r->EmergencyHardblockRetired = 1;
+        // 5.2C-SHM1: Normal gated runtime — gate controls access
+        r->NormalGatedRuntimeReady =
+            (g_52b52fHardBlockAfterBsod == 0) ? 1 : 0;
+        r->RuntimeAllowedOnlyWhenGateOpen = 1;
+        r->GateClosedBlocksBeforeAllocation =
+            (g_52b52fAllowShmMagic == 0) ? 1 : 0;
+        r->GateClosedBlocksBeforeVmxon =
+            (g_52b52fAllowShmMagic == 0) ? 1 : 0;
+        r->GateClosedBlocksBeforeVmlaunch =
+            (g_52b52fAllowShmMagic == 0) ? 1 : 0;
+        r->EnabledSingleShotOnly = 1;
         // FIX4 audit: with gate=0, no runtime, no freed resource to map
         r->PostCleanupStatusUsesSnapshot = 1;
         r->HandlerDoesNotMapFreedResource = 1;

@@ -10290,6 +10290,14 @@ typedef struct _APPEX_52B52F_RESULT {
     UINT32 NoHardblockRequiredForSafety;
     UINT32 EmergencyHardblockRetired;
 
+    // 5.2C-SHM1: Normal gated runtime mode after BSOD fixes
+    UINT32 NormalGatedRuntimeReady;
+    UINT32 RuntimeAllowedOnlyWhenGateOpen;
+    UINT32 GateClosedBlocksBeforeAllocation;
+    UINT32 GateClosedBlocksBeforeVmxon;
+    UINT32 GateClosedBlocksBeforeVmlaunch;
+    UINT32 EnabledSingleShotOnly;
+
     UINT32 Legacy52aCompatibilityPassed;
     UINT32 Regression51zPassed;
 
