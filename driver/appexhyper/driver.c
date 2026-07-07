@@ -172,6 +172,9 @@ volatile UINT64 g_52fAllowShm4NegativeFuzz = 0;
 // 5.3A-PREFLIGHT0: VMRESUME readiness audit gate - default 0 = BLOCKED
 volatile UINT64 g_53aAllowVmresumeReadiness = 0;
 
+// 5.3B-TWOHLT1: Two-HLT stub prep gate - default 0 = BLOCKED (audit-only)
+volatile UINT64 g_53bAllowTwoHltStubPrep = 0;
+
 // 5.1OSS-REFCORE2-FIX4: Per-CPU DPC context shared between IOCTL handler and DPC callback
 static PAPPEX_51OSS_FIX4_DPC_CONTEXT g_51ossFix4DpcContext = NULL;
 
@@ -9029,6 +9032,16 @@ NTSTATUS AppexDeviceControl(PDEVICE_OBJECT DeviceObject, PIRP Irp)
         case IOCTL_APPEX_53A_PREFLIGHT0_VMRESUME_READINESS:
         {
             status = AppexHandle53aPreflight0VmresumeReadiness(Irp, irpSp,
+                irpSp->Parameters.DeviceIoControl.InputBufferLength,
+                irpSp->Parameters.DeviceIoControl.OutputBufferLength,
+                &outputBuffer, &bytesReturned);
+            break;
+        }
+
+        // 5.3B-TWOHLT1: Two-HLT guest stub prep (audit-only, no runtime)
+        case IOCTL_APPEX_53B_TWOHLT_STUB_PREP:
+        {
+            status = AppexHandle53bTwoHltStubPrep(Irp, irpSp,
                 irpSp->Parameters.DeviceIoControl.InputBufferLength,
                 irpSp->Parameters.DeviceIoControl.OutputBufferLength,
                 &outputBuffer, &bytesReturned);

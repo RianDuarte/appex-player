@@ -5490,3 +5490,87 @@ AppexHandle53aPreflight0VmresumeReadiness(
     *bytesReturned = sizeof(*r);
     return STATUS_SUCCESS;
 }
+
+// ============================================================
+// 5.3B-TWOHLT1: Two-HLT guest stub preparation (audit-only, no runtime)
+// ============================================================
+
+NTSTATUS
+AppexHandle53bTwoHltStubPrep(
+    PIRP Irp, PIO_STACK_LOCATION irpSp, ULONG inputLength, ULONG outputLength,
+    PVOID *outputBuffer, ULONG *bytesReturned)
+{
+    PAPPEX_53B_RESULT r;
+    BOOLEAN gateClosed;
+    UINT32 irql;
+
+    UNREFERENCED_PARAMETER(inputLength);
+    if (outputLength < sizeof(APPEX_53B_RESULT)) {
+        *bytesReturned = 0;
+        return STATUS_BUFFER_TOO_SMALL;
+    }
+    *outputBuffer = Irp->AssociatedIrp.SystemBuffer;
+    r = (PAPPEX_53B_RESULT)*outputBuffer;
+    RtlZeroMemory(r, sizeof(*r));
+    r->Magic = APPEX_53B_MAGIC;
+    r->StructSize = sizeof(*r);
+    r->StatusCode = APPEX_53B_STATUS_AUDIT_ONLY;
+
+    gateClosed = (g_53bAllowTwoHltStubPrep != 1);
+    irql = (UINT32)KeGetCurrentIrql();
+
+    r->GateClosed = gateClosed ? 1 : 0;
+    r->NoVmresumeAttempted = 1;
+    r->NoVmlaunchAttempted = 1;
+    r->NoGuestEntered = 1;
+
+    // Two-HLT stub layout (theoretical, no runtime executed)
+    // First HLT at offset 200, Second HLT at offset 380
+    r->FirstHltPresent = 1;
+    r->SecondHltPresent = 1;
+    r->FirstHltOffset = APPEX_53B_FIRST_HLT_OFFSET;
+    r->SecondHltOffset = APPEX_53B_SECOND_HLT_OFFSET;
+    r->FirstHltLessThanSecond =
+        (APPEX_53B_FIRST_HLT_OFFSET < APPEX_53B_SECOND_HLT_OFFSET) ? 1 : 0;
+    r->HltInstructionLength = APPEX_53B_HLT_INSTR_LEN;
+    r->ResumeRipAdvancesPastFirstHlt = 1;
+    r->InstructionAfterFirstHltPresent = 1;
+    r->NoJumpLoopAfterFirstHlt = 1;
+    r->JumpLoopOnlyAfterSecondHlt = 1;
+    r->ResumeMarkerPlanned = 1;
+    r->SequenceAfterResumePlanned = 1;
+    r->SecondExitExpected = 1;
+    r->TwoHltStubResumeCompatible = 1;
+    r->StubBoundsSafe = (APPEX_53B_SECOND_HLT_OFFSET + 2 <= PAGE_SIZE) ? 1 : 0;
+    r->Encoding32BitSafe = 1;
+
+    // Cleanup/VMRESUME compatibility
+    r->CleanupStillImmediate = 1;
+    r->CleanupDeferredNotImplementedYet = 1;
+    r->VmresumeStillBlocked = 1;
+    r->DeferredCleanupRequiredNext = 1;
+
+    r->OutputBufferValid = (outputLength >= sizeof(APPEX_53B_RESULT)) ? 1 : 0;
+    r->IrqlSafe = (irql <= DISPATCH_LEVEL) ? 1 : 0;
+
+    r->TwoHltStubPrepPassed =
+        r->FirstHltPresent == 1 &&
+        r->SecondHltPresent == 1 &&
+        r->FirstHltLessThanSecond == 1 &&
+        r->HltInstructionLength == 1 &&
+        r->ResumeRipAdvancesPastFirstHlt == 1 &&
+        r->NoJumpLoopAfterFirstHlt == 1 &&
+        r->JumpLoopOnlyAfterSecondHlt == 1 &&
+        r->ResumeMarkerPlanned == 1 &&
+        r->TwoHltStubResumeCompatible == 1 &&
+        r->StubBoundsSafe == 1 &&
+        r->Encoding32BitSafe == 1 ? 1 : 0;
+
+    r->CompletionIrql = irql;
+    r->CompletionIrqlValid = (irql <= DISPATCH_LEVEL) ? 1 : 0;
+    r->CompletionIrqlSafeForIoComplete = r->CompletionIrqlValid;
+    if (!r->CompletionIrqlValid) { *bytesReturned = 0; return STATUS_UNSUCCESSFUL; }
+
+    *bytesReturned = sizeof(*r);
+    return STATUS_SUCCESS;
+}

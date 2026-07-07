@@ -370,6 +370,9 @@ extern "C" {
 // Fase 5.3A-PREFLIGHT0: VMRESUME readiness audit (audit-only, no runtime)
 #define IOCTL_APPEX_53A_PREFLIGHT0_VMRESUME_READINESS CTL_CODE(FILE_DEVICE_UNKNOWN, 0x8DC, METHOD_BUFFERED, FILE_ANY_ACCESS)
 
+// Fase 5.3B-TWOHLT1: Two-HLT guest stub prep for future VMRESUME (audit-only)
+#define IOCTL_APPEX_53B_TWOHLT_STUB_PREP CTL_CODE(FILE_DEVICE_UNKNOWN, 0x8DD, METHOD_BUFFERED, FILE_ANY_ACCESS)
+
 // Driver version
 #define APPEX_DRIVER_VERSION_MAJOR 0
 #define APPEX_DRIVER_VERSION_MINOR 1
@@ -10219,6 +10222,7 @@ extern volatile UINT64 g_52dAllowShm2StubVariation;
 extern volatile UINT64 g_52eAllowShm3SequenceValidation;
 extern volatile UINT64 g_52fAllowShm4NegativeFuzz;
 extern volatile UINT64 g_53aAllowVmresumeReadiness;
+extern volatile UINT64 g_53bAllowTwoHltStubPrep;
 
 typedef struct _APPEX_52B52F_INPUT {
     UINT32 Magic;
@@ -10700,6 +10704,50 @@ typedef APPEX_53A_RESULT *PAPPEX_53A_RESULT;
 
 NTSTATUS
 AppexHandle53aPreflight0VmresumeReadiness(
+    PIRP Irp, PIO_STACK_LOCATION irpSp, ULONG inputLength, ULONG outputLength,
+    PVOID *outputBuffer, ULONG *bytesReturned
+);
+
+// 5.3B-TWOHLT1 constants
+#define APPEX_53B_MAGIC             0x30424853
+#define APPEX_53B_STATUS_BLOCKED    0
+#define APPEX_53B_STATUS_AUDIT_ONLY 3
+#define APPEX_53B_FIRST_HLT_OFFSET  200
+#define APPEX_53B_SECOND_HLT_OFFSET 380
+#define APPEX_53B_HLT_INSTR_LEN     1
+
+typedef struct _APPEX_53B_INPUT {
+    UINT32 Magic; UINT32 StructSize; UINT32 Mode; UINT32 Reserved[5];
+} APPEX_53B_INPUT;
+
+typedef struct _APPEX_53B_RESULT {
+    UINT32 Magic; UINT32 StructSize; UINT32 StatusCode;
+    UINT32 GateClosed; UINT32 NoVmresumeAttempted; UINT32 NoVmlaunchAttempted;
+    UINT32 NoGuestEntered;
+    UINT32 FirstHltPresent; UINT32 SecondHltPresent;
+    UINT32 FirstHltOffset; UINT32 SecondHltOffset;
+    UINT32 FirstHltLessThanSecond;
+    UINT32 HltInstructionLength;
+    UINT32 ResumeRipAdvancesPastFirstHlt;
+    UINT32 InstructionAfterFirstHltPresent;
+    UINT32 NoJumpLoopAfterFirstHlt;
+    UINT32 JumpLoopOnlyAfterSecondHlt;
+    UINT32 ResumeMarkerPlanned; UINT32 SequenceAfterResumePlanned;
+    UINT32 SecondExitExpected;
+    UINT32 TwoHltStubResumeCompatible;
+    UINT32 StubBoundsSafe; UINT32 Encoding32BitSafe;
+    UINT32 CleanupStillImmediate; UINT32 CleanupDeferredNotImplementedYet;
+    UINT32 VmresumeStillBlocked; UINT32 DeferredCleanupRequiredNext;
+    UINT32 OutputBufferValid; UINT32 IrqlSafe;
+    UINT32 TwoHltStubPrepPassed;
+    UINT32 CompletionIrql; UINT32 CompletionIrqlValid;
+    UINT32 CompletionIrqlSafeForIoComplete;
+} APPEX_53B_RESULT;
+
+typedef APPEX_53B_RESULT *PAPPEX_53B_RESULT;
+
+NTSTATUS
+AppexHandle53bTwoHltStubPrep(
     PIRP Irp, PIO_STACK_LOCATION irpSp, ULONG inputLength, ULONG outputLength,
     PVOID *outputBuffer, ULONG *bytesReturned
 );
