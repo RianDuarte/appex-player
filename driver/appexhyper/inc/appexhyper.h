@@ -352,6 +352,8 @@ extern "C" {
 #define IOCTL_APPEX_51Y_VCPU0_OWNERSHIP_AUDIT CTL_CODE(FILE_DEVICE_UNKNOWN, 0x8D5, METHOD_BUFFERED, FILE_ANY_ACCESS)
 // Fase 5.1Z-VCPU1: persistent CPU0 vCPU context integration
 #define IOCTL_APPEX_51Z_VCPU1_PERSISTENT_CONTEXT CTL_CODE(FILE_DEVICE_UNKNOWN, 0x8D6, METHOD_BUFFERED, FILE_ANY_ACCESS)
+// Fase 5.2A-VCPU2: persistent CPU0 vCPU resource allocators
+#define IOCTL_APPEX_52A_VCPU2_RESOURCE_ALLOCATORS CTL_CODE(FILE_DEVICE_UNKNOWN, 0x8D7, METHOD_BUFFERED, FILE_ANY_ACCESS)
 
 // Driver version
 #define APPEX_DRIVER_VERSION_MAJOR 0
@@ -9777,6 +9779,21 @@ AppexHandle51yVcpu0OwnershipAudit(
 #define APPEX_VCPU_CONTEXT_MAGIC                0x31554356
 #define APPEX_VCPU_CONTEXT_VERSION              1
 
+typedef struct _APPEX_VCPU_RESOURCE {
+    UINT64 RawVa;
+    UINT64 Va;
+    UINT64 Pa;
+    UINT64 Size;
+    UINT64 Alignment;
+    UINT64 OwnerContextVa;
+    UINT32 Allocated;
+    UINT32 Prepared;
+    UINT32 Freed;
+    UINT32 Reserved;
+} APPEX_VCPU_RESOURCE;
+
+typedef APPEX_VCPU_RESOURCE *PAPPEX_VCPU_RESOURCE;
+
 typedef struct _APPEX_VCPU_CONTEXT {
     UINT32 Magic;
     UINT32 StructSize;
@@ -9828,6 +9845,17 @@ typedef struct _APPEX_VCPU_CONTEXT {
     UINT64 FutureFramebufferPa;
 
     UINT64 Flags;
+
+    APPEX_VCPU_RESOURCE VmxonResource;
+    APPEX_VCPU_RESOURCE VmcsResource;
+    APPEX_VCPU_RESOURCE GuestCodeResource;
+    APPEX_VCPU_RESOURCE GuestStackResource;
+    APPEX_VCPU_RESOURCE GuestGdtResource;
+    APPEX_VCPU_RESOURCE GuestIdtResource;
+    APPEX_VCPU_RESOURCE GuestTssResource;
+    APPEX_VCPU_RESOURCE GuestPagingResource;
+    APPEX_VCPU_RESOURCE HostExitStackResource;
+    APPEX_VCPU_RESOURCE RestoreContextResource;
 } APPEX_VCPU_CONTEXT;
 
 typedef APPEX_VCPU_CONTEXT *PAPPEX_VCPU_CONTEXT;
@@ -9956,6 +9984,148 @@ typedef APPEX_51Z_VCPU1_RESULT *PAPPEX_51Z_VCPU1_RESULT;
 
 NTSTATUS
 AppexHandle51zVcpu1PersistentContext(
+    PIRP Irp, PIO_STACK_LOCATION irpSp, ULONG inputLength, ULONG outputLength,
+    PVOID *outputBuffer, ULONG *bytesReturned
+);
+
+// ============================================================================
+// Fase 5.2A-VCPU2: Persistent Resource Allocators, No VMRESUME
+// ============================================================================
+#define APPEX_52A_VCPU2_MAGIC                   0x32415651
+#define APPEX_52A_VCPU2_VERSION                 1
+
+#define APPEX_52A_STATUS_BLOCKED                0
+#define APPEX_52A_STATUS_PASS                   1
+#define APPEX_52A_STATUS_FAIL                   2
+#define APPEX_52A_STATUS_AUDIT_ONLY             3
+
+typedef struct _APPEX_52A_VCPU2_INPUT {
+    UINT32 Magic;
+    UINT32 StructSize;
+
+    UINT32 EnableVcpu2SingleShot;
+    UINT32 AcknowledgeRisk;
+
+    UINT32 RequireCpu0Only;
+    UINT32 RequirePersistentAllocators;
+    UINT32 RequireNoVmresume;
+    UINT32 RequireCleanup;
+
+    UINT32 RequireNoQemu;
+    UINT32 RequireNoLinux;
+    UINT32 RequireNoAndroid;
+    UINT32 RequireNoAllCpu;
+
+    UINT32 RequireLeakCheck;
+    UINT32 RequireNoDoubleCleanup;
+    UINT32 RequireLegacyCompatibility;
+    UINT32 Reserved;
+} APPEX_52A_VCPU2_INPUT;
+
+typedef APPEX_52A_VCPU2_INPUT *PAPPEX_52A_VCPU2_INPUT;
+
+typedef struct _APPEX_52A_VCPU2_RESULT {
+    UINT32 Magic;
+    UINT32 StructSize;
+    UINT32 StatusCode;
+    UINT32 Version;
+
+    UINT32 CpuCount;
+    UINT32 TargetCpu;
+    UINT32 TargetCpuCount;
+    UINT32 GateAllowed;
+
+    UINT32 BlockedByGate;
+    UINT32 InvalidInput;
+
+    UINT32 QemuBlockedConfirmed;
+    UINT32 AndroidNotAttempted;
+    UINT32 LinuxNotAttempted;
+
+    UINT32 PersistentContextAllocated;
+    UINT32 PersistentContextNonPaged;
+    UINT32 PersistentContextInitialized;
+    UINT32 PersistentAllocatorsPresent;
+
+    UINT32 VmxonAllocatedByContext;
+    UINT32 VmcsAllocatedByContext;
+    UINT32 GuestCodeAllocatedByContext;
+    UINT32 GuestStackAllocatedByContext;
+    UINT32 GuestGdtAllocatedByContext;
+    UINT32 GuestIdtAllocatedByContext;
+    UINT32 GuestTssAllocatedByContext;
+    UINT32 GuestPagingAllocatedByContext;
+    UINT32 HostExitStackAllocatedByContext;
+    UINT32 RestoreContextAllocatedByContext;
+
+    UINT32 VmxonFreedByContext;
+    UINT32 VmcsFreedByContext;
+    UINT32 GuestCodeFreedByContext;
+    UINT32 GuestStackFreedByContext;
+    UINT32 GuestGdtFreedByContext;
+    UINT32 GuestIdtFreedByContext;
+    UINT32 GuestTssFreedByContext;
+    UINT32 GuestPagingFreedByContext;
+    UINT32 HostExitStackFreedByContext;
+    UINT32 RestoreContextFreedByContext;
+
+    UINT32 FutureSharedMemoryReserved;
+    UINT32 FutureFramebufferReserved;
+
+    UINT32 ActiveSet;
+    UINT32 ActiveAlreadySetBlocked;
+    UINT32 ActiveCleared;
+
+    UINT32 CleanupStarted;
+    UINT32 CleanupFinished;
+    UINT32 DoubleCleanupPrevented;
+    UINT32 LeakCheckPassed;
+
+    UINT32 LegacyCompatibilityPassed;
+
+    UINT32 VmxonSucceededCount;
+    UINT32 VmclearSucceededCount;
+    UINT32 VmptrldSucceededCount;
+
+    UINT32 GuestReadinessSucceededCount;
+    UINT32 VmcsSetupSucceededCount;
+    UINT32 VmcsReadbackSucceededCount;
+    UINT32 EntryPreflightSucceededCount;
+    UINT32 ReadyForVmlaunchCount;
+
+    UINT32 VmlaunchAttemptedCount;
+    UINT32 VmlaunchSucceededCount;
+    UINT32 GuestEnteredCount;
+
+    UINT32 VmexitObservedCount;
+    UINT32 HltExitObservedCount;
+    UINT32 UnexpectedExitObservedCount;
+
+    UINT32 VmresumeAttemptedCount;
+
+    UINT32 CompletionIrql;
+    UINT32 CompletionIrqlValid;
+    UINT32 CompletionIrqlSafeForIoComplete;
+
+    UINT32 VmxoffSucceededCount;
+    UINT32 Cr4RestoredCount;
+    UINT32 CleanupSucceededCount;
+
+    UINT64 ExitReason;
+    UINT64 ExitQualification;
+    UINT64 GuestRipOnExit;
+    UINT64 GuestRspOnExit;
+    UINT64 GuestRflagsOnExit;
+    UINT64 VmxInstructionError;
+
+    UINT64 FailureMask;
+    UINT64 CleanupFailureMask;
+} APPEX_52A_VCPU2_RESULT;
+
+typedef APPEX_52A_VCPU2_RESULT *PAPPEX_52A_VCPU2_RESULT;
+
+NTSTATUS
+AppexHandle52aVcpu2ResourceAllocators(
     PIRP Irp, PIO_STACK_LOCATION irpSp, ULONG inputLength, ULONG outputLength,
     PVOID *outputBuffer, ULONG *bytesReturned
 );
