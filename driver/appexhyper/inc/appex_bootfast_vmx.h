@@ -1,0 +1,203 @@
+// APPEXPlayer - BOOTFAST offline VMX lifecycle contract
+#pragma once
+
+#if defined(_KERNEL_MODE) || defined(_NTDDK_)
+#include <ntddk.h>
+#else
+#include <stdint.h>
+#ifndef _Out_
+#define _Out_
+#endif
+#ifndef _In_
+#define _In_
+#endif
+#ifndef _Inout_
+#define _Inout_
+#endif
+typedef void *PVOID;
+typedef uint8_t BOOLEAN;
+typedef int32_t NTSTATUS;
+typedef uint16_t UINT16;
+typedef uint32_t UINT32;
+typedef uint64_t UINT64;
+typedef uintptr_t ULONG_PTR;
+typedef void VOID;
+typedef struct _PHYSICAL_ADDRESS {
+    int64_t QuadPart;
+} PHYSICAL_ADDRESS;
+#ifndef TRUE
+#define TRUE 1
+#define FALSE 0
+#endif
+#endif
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#define APPEX_BOOTFAST_VMX_MAGIC       0x4150504558424656ULL
+#define APPEX_BOOTFAST_VMX_VERSION     1
+#define APPEX_BOOTFAST_HOST_STACK_SIZE 0x8000
+#define APPEX_BOOTFAST_GUEST_MEM_SIZE  0x4000
+
+#define APPEX_BOOTFAST_ABORT_NONE              0
+#define APPEX_BOOTFAST_ABORT_INVALID_INPUT     1
+#define APPEX_BOOTFAST_ABORT_BAD_STATE         2
+#define APPEX_BOOTFAST_ABORT_ALLOCATION_FAILED 3
+
+typedef struct _APPEX_BOOTFAST_VMX_REGION {
+    PVOID Va;
+    PHYSICAL_ADDRESS Pa;
+    UINT32 Size;
+    UINT32 RevisionId;
+    UINT32 Valid;
+} APPEX_BOOTFAST_VMX_REGION;
+
+typedef struct _APPEX_BOOTFAST_HOST_STATE {
+    UINT64 Cr0;
+    UINT64 Cr3;
+    UINT64 Cr4;
+    UINT64 Rsp;
+    UINT64 Rip;
+    UINT16 Cs;
+    UINT16 Ds;
+    UINT16 Es;
+    UINT16 Ss;
+    UINT16 Fs;
+    UINT16 Gs;
+    UINT16 Tr;
+    UINT64 GdtrBase;
+    UINT16 GdtrLimit;
+    UINT64 IdtrBase;
+    UINT16 IdtrLimit;
+    UINT64 SysenterCs;
+    UINT64 SysenterEsp;
+    UINT64 SysenterEip;
+} APPEX_BOOTFAST_HOST_STATE;
+
+typedef struct _APPEX_BOOTFAST_GUEST_STATE {
+    UINT64 Cr0;
+    UINT64 Cr3;
+    UINT64 Cr4;
+    UINT64 Rsp;
+    UINT64 Rip;
+    UINT64 Rflags;
+    UINT16 Cs;
+    UINT16 Ds;
+    UINT16 Es;
+    UINT16 Ss;
+} APPEX_BOOTFAST_GUEST_STATE;
+
+typedef struct _APPEX_BOOTFAST_VCPU {
+    UINT64 Magic;
+    UINT32 Version;
+    UINT32 CpuIndex;
+    UINT32 Initialized;
+
+    APPEX_BOOTFAST_VMX_REGION Vmxon;
+    APPEX_BOOTFAST_VMX_REGION Vmcs;
+
+    APPEX_BOOTFAST_HOST_STATE Host;
+    APPEX_BOOTFAST_GUEST_STATE Guest;
+
+    PVOID HostStackVa;
+    UINT32 HostStackSize;
+    UINT64 HostRsp;
+
+    PVOID GuestMemoryVa;
+    PHYSICAL_ADDRESS GuestMemoryPa;
+    UINT32 GuestMemorySize;
+
+    UINT32 VmxonPrepared;
+    UINT32 VmcsPrepared;
+    UINT32 HostStatePrepared;
+    UINT32 GuestStatePrepared;
+    UINT32 ControlsPrepared;
+    UINT32 ReadyForVmxon;
+    UINT32 ReadyForVmcsSetup;
+    UINT32 ReadyForVmlaunch;
+
+    UINT32 VmxonAttempted;
+    UINT32 VmlaunchAttempted;
+    UINT32 VmresumeAttempted;
+    UINT32 VmexitObserved;
+
+    UINT32 CleanupStarted;
+    UINT32 CleanupCompleted;
+    UINT32 VmxoffDone;
+    UINT32 ResourcesFreed;
+
+    NTSTATUS LastStatus;
+    UINT32 AbortReason;
+} APPEX_BOOTFAST_VCPU;
+
+NTSTATUS
+AppexBootfastVcpuInitialize(
+    _Out_ APPEX_BOOTFAST_VCPU* Vcpu,
+    _In_ UINT32 CpuIndex
+);
+
+BOOLEAN
+AppexBootfastVcpuValidate(
+    _In_ const APPEX_BOOTFAST_VCPU* Vcpu
+);
+
+NTSTATUS
+AppexBootfastPrepareVmxonRegionOffline(
+    _Inout_ APPEX_BOOTFAST_VCPU* Vcpu,
+    _In_ UINT32 RevisionId
+);
+
+NTSTATUS
+AppexBootfastPrepareVmcsRegionOffline(
+    _Inout_ APPEX_BOOTFAST_VCPU* Vcpu,
+    _In_ UINT32 RevisionId
+);
+
+NTSTATUS
+AppexBootfastPrepareHostStateOffline(
+    _Inout_ APPEX_BOOTFAST_VCPU* Vcpu
+);
+
+NTSTATUS
+AppexBootfastPrepareGuestStateOffline(
+    _Inout_ APPEX_BOOTFAST_VCPU* Vcpu,
+    _In_ UINT64 GuestRip,
+    _In_ UINT64 GuestRsp
+);
+
+NTSTATUS
+AppexBootfastPrepareControlsOffline(
+    _Inout_ APPEX_BOOTFAST_VCPU* Vcpu
+);
+
+BOOLEAN
+AppexBootfastIsReadyForVmxon(
+    _In_ const APPEX_BOOTFAST_VCPU* Vcpu
+);
+
+BOOLEAN
+AppexBootfastIsReadyForVmcsSetup(
+    _In_ const APPEX_BOOTFAST_VCPU* Vcpu
+);
+
+BOOLEAN
+AppexBootfastIsReadyForVmlaunch(
+    _In_ const APPEX_BOOTFAST_VCPU* Vcpu
+);
+
+VOID
+AppexBootfastVcpuAbort(
+    _Inout_ APPEX_BOOTFAST_VCPU* Vcpu,
+    _In_ UINT32 AbortReason,
+    _In_ NTSTATUS Status
+);
+
+VOID
+AppexBootfastVcpuCleanupOffline(
+    _Inout_ APPEX_BOOTFAST_VCPU* Vcpu
+);
+
+#ifdef __cplusplus
+}
+#endif

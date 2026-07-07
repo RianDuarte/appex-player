@@ -29,7 +29,6 @@
 #include "inc/appex_ref_vmcs.h"
 #include "inc/appex_ref_ept.h"
 #include "inc/appex_ref_cpu.h"
-#include "inc/appex_54j_runtime.h"
 
 extern volatile UINT64 g_49dPendingSingleInject;
 extern volatile UINT64 g_49qIoTraceIndex;
@@ -186,11 +185,6 @@ volatile UINT64 g_53pack2AllowFirstVmresume = 0;
 volatile UINT64 g_54fAllowRuntimeGateScaffold = 0;
 // 5.4F-RUNTIME-GATE-SCAFFOLD: Hard block after BSOD - default 1 = ACTIVE
 volatile UINT64 g_54fHardBlockRuntimeAfterBsod = 1;
-
-// 5.4J-FORENSIC1: Closed after CLOCK_WATCHDOG_TIMEOUT; default 0 = BLOCKED
-volatile UINT64 g_54jAllowFirstSafeRuntime1 = 0;
-// 5.4J-FIRST-SAFE-RUNTIME1: Hard block after BSOD - default 1 = ACTIVE
-volatile UINT64 g_54jHardBlockFirstRuntimeAfterBsod = 1;
 
 // 5.1OSS-REFCORE2-FIX4: Per-CPU DPC context shared between IOCTL handler and DPC callback
 static PAPPEX_51OSS_FIX4_DPC_CONTEXT g_51ossFix4DpcContext = NULL;
@@ -9139,16 +9133,6 @@ NTSTATUS AppexDeviceControl(PDEVICE_OBJECT DeviceObject, PIRP Irp)
         case IOCTL_APPEX_54F_RUNTIME_GATE_SCAFFOLD:
         {
             status = AppexHandle54fRuntimeGateScaffold(Irp, irpSp,
-                irpSp->Parameters.DeviceIoControl.InputBufferLength,
-                irpSp->Parameters.DeviceIoControl.OutputBufferLength,
-                &outputBuffer, &bytesReturned);
-            break;
-        }
-
-        // 5.4J-FIRST-SAFE-RUNTIME1: First safe runtime re-entry with new contracts
-        case IOCTL_APPEX_54J_FIRST_SAFE_RUNTIME1:
-        {
-            status = AppexHandle54jFirstSafeRuntime1(Irp, irpSp,
                 irpSp->Parameters.DeviceIoControl.InputBufferLength,
                 irpSp->Parameters.DeviceIoControl.OutputBufferLength,
                 &outputBuffer, &bytesReturned);

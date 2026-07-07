@@ -150,8 +150,8 @@ REM 5.4I-RUNTIME-PLAN-CLOSE: Final offline runtime plan before first safe VMX re
 cl.exe %CLFLAGS% /Iinc /I"%INCKM%" /I"%INCSH%" /I"%INCUM%" appex_54_runtime_plan.c
 if errorlevel 1 pause && exit /b %errorlevel%
 
-REM 5.4J-FIRST-SAFE-RUNTIME1: First safe runtime re-entry with new contracts (BLOCKED by default)
-cl.exe %CLFLAGS% /Iinc /I"%INCKM%" /I"%INCSH%" /I"%INCUM%" appex_54j_runtime.c
+REM BOOTFAST-2: Offline VMX lifecycle contract (no VMX execution)
+cl.exe %CLFLAGS% /Iinc /I"%INCKM%" /I"%INCSH%" /I"%INCUM%" appex_bootfast_vmx.c
 if errorlevel 1 pause && exit /b %errorlevel%
 
 REM 5.1OSS-REFCORE1: OSS refcore source files
@@ -225,21 +225,17 @@ move /Y appex_54_asm_wrapper_prep.obj "%BLD%\"
 if errorlevel 1 pause && exit /b %errorlevel%
 move /Y appex_54_runtime_plan.obj "%BLD%\"
 if errorlevel 1 pause && exit /b %errorlevel%
-move /Y appex_54j_runtime.obj "%BLD%\"
+move /Y appex_bootfast_vmx.obj "%BLD%\"
 if errorlevel 1 pause && exit /b %errorlevel%
 
 echo [3/4] Linking appexhyper.sys...
-link.exe /OUT:"%BLD%\appexhyper.sys" /NOLOGO /SUBSYSTEM:NATIVE /DRIVER /ENTRY:DriverEntry /MACHINE:AMD64 /DEBUG /PDB:"%BLD%\appexhyper.pdb" /MAP:"%BLD%\appexhyper.map" "%BLD%\driver.obj" "%BLD%\cpuid.obj" "%BLD%\appex_vcpu.obj" "%BLD%\appex_vmcs.obj" "%BLD%\appex_vmexit.obj" "%BLD%\appex_stage0.obj" "%BLD%\appex_aehd_adapter.obj" "%BLD%\appex_cpuid.obj" "%BLD%\appex_msr.obj" "%BLD%\appex_guest_memory.obj" "%BLD%\appex_ept.obj" "%BLD%\appex_vmxon.obj" "%BLD%\appex_vmcs_smoke.obj" "%BLD%\appex_full_vmcs_smoke.obj" "%BLD%\appex_eptp_invept_smoke.obj" "%BLD%\appex_final_prelaunch_vmcs_ept.obj" "%BLD%\appex_first_vmlaunch_cpuid_exit.obj" "%BLD%\appex_48c_open_source_guided.obj" "%BLD%\appex_51k_vm_lifecycle.obj" "%BLD%\appex_51r_vmcs3.obj" "%BLD%\appex_51s_vmcs4.obj" "%BLD%\appex_51t_guest0.obj" "%BLD%\appex_51u_guest1.obj" "%BLD%\appex_51v_entry0.obj" "%BLD%\appex_vcpu_lifecycle.obj" "%BLD%\appex_51l_vmcs_state_audit.obj" "%BLD%\appex_51m_per_cpu_state.obj" "%BLD%\appex_51n_ept_builder.obj" "%BLD%\appex_ref_vmx.obj" "%BLD%\appex_ref_controls.obj" "%BLD%\appex_ref_vmcs.obj" "%BLD%\appex_ref_ept.obj" "%BLD%\appex_ref_cpu.obj" "%BLD%\appex_ref_vmx_lifecycle.obj" "%BLD%\appex_host_stack.obj" "%BLD%\appex_54_stub4.obj" "%BLD%\appex_54_transition_context.obj" "%BLD%\appex_54_asm_contract.obj" "%BLD%\appex_54_integration_preflight.obj" "%BLD%\appex_54_asm_wrapper_prep.obj" "%BLD%\appex_54_runtime_plan.obj" "%BLD%\appex_54j_runtime.obj" "%BLD%\appex_54_vmx_entry_stub.obj" "%BLD%\vmx_helpers.obj" /LIBPATH:"%WLIB%" ntoskrnl.lib hal.lib
+link.exe /OUT:"%BLD%\appexhyper.sys" /NOLOGO /SUBSYSTEM:NATIVE /DRIVER /ENTRY:DriverEntry /MACHINE:AMD64 /DEBUG /PDB:"%BLD%\appexhyper.pdb" /MAP:"%BLD%\appexhyper.map" "%BLD%\driver.obj" "%BLD%\cpuid.obj" "%BLD%\appex_vcpu.obj" "%BLD%\appex_vmcs.obj" "%BLD%\appex_vmexit.obj" "%BLD%\appex_stage0.obj" "%BLD%\appex_aehd_adapter.obj" "%BLD%\appex_cpuid.obj" "%BLD%\appex_msr.obj" "%BLD%\appex_guest_memory.obj" "%BLD%\appex_ept.obj" "%BLD%\appex_vmxon.obj" "%BLD%\appex_vmcs_smoke.obj" "%BLD%\appex_full_vmcs_smoke.obj" "%BLD%\appex_eptp_invept_smoke.obj" "%BLD%\appex_final_prelaunch_vmcs_ept.obj" "%BLD%\appex_first_vmlaunch_cpuid_exit.obj" "%BLD%\appex_48c_open_source_guided.obj" "%BLD%\appex_51k_vm_lifecycle.obj" "%BLD%\appex_51r_vmcs3.obj" "%BLD%\appex_51s_vmcs4.obj" "%BLD%\appex_51t_guest0.obj" "%BLD%\appex_51u_guest1.obj" "%BLD%\appex_51v_entry0.obj" "%BLD%\appex_vcpu_lifecycle.obj" "%BLD%\appex_51l_vmcs_state_audit.obj" "%BLD%\appex_51m_per_cpu_state.obj" "%BLD%\appex_51n_ept_builder.obj" "%BLD%\appex_ref_vmx.obj" "%BLD%\appex_ref_controls.obj" "%BLD%\appex_ref_vmcs.obj" "%BLD%\appex_ref_ept.obj" "%BLD%\appex_ref_cpu.obj" "%BLD%\appex_ref_vmx_lifecycle.obj" "%BLD%\appex_host_stack.obj" "%BLD%\appex_54_stub4.obj" "%BLD%\appex_54_transition_context.obj" "%BLD%\appex_54_asm_contract.obj" "%BLD%\appex_54_integration_preflight.obj" "%BLD%\appex_54_asm_wrapper_prep.obj" "%BLD%\appex_54_runtime_plan.obj" "%BLD%\appex_bootfast_vmx.obj" "%BLD%\appex_54_vmx_entry_stub.obj" "%BLD%\vmx_helpers.obj" /LIBPATH:"%WLIB%" ntoskrnl.lib hal.lib
 if errorlevel 1 pause && exit /b %errorlevel%
 
 echo [4/4] Copying output...
 copy /Y "%BLD%\appexhyper.sys" build\
 if exist "%BLD%\appexhyper.pdb" copy /Y "%BLD%\appexhyper.pdb" build\
 if exist "%BLD%\appexhyper.map" copy /Y "%BLD%\appexhyper.map" build\
-if not exist "C:\APPEXTest\symbols" mkdir "C:\APPEXTest\symbols"
-copy /Y "%BLD%\appexhyper.sys" "C:\APPEXTest\symbols\appexhyper.sys"
-if exist "%BLD%\appexhyper.pdb" copy /Y "%BLD%\appexhyper.pdb" "C:\APPEXTest\symbols\appexhyper.pdb"
-if exist "%BLD%\appexhyper.map" copy /Y "%BLD%\appexhyper.map" "C:\APPEXTest\symbols\appexhyper.map"
 
 REM Generate build_info.txt with metadata
 set GIT_HASH=unknown
@@ -249,13 +245,13 @@ set SYS_HASH=!SYS_HASH: =!
 set PDB_HASH=unknown
 if exist "%BLD%\appexhyper.pdb" for /f "tokens=*" %%a in ('certutil -hashfile "%BLD%\appexhyper.pdb" SHA256 ^| find /v "hash" ^| find /v "SHA256"') do set PDB_HASH=%%a
 set PDB_HASH=!PDB_HASH: =!
-echo Build timestamp: %DATE% %TIME%>"C:\APPEXTest\symbols\build_info.txt"
-echo Git commit: !GIT_HASH!>>"C:\APPEXTest\symbols\build_info.txt"
-echo appexhyper.sys SHA256: !SYS_HASH!>>"C:\APPEXTest\symbols\build_info.txt"
-echo appexhyper.pdb SHA256: !PDB_HASH!>>"C:\APPEXTest\symbols\build_info.txt"
-echo Compiler: MSVC %VSCMD_VER%>>"C:\APPEXTest\symbols\build_info.txt"
-for /f "tokens=*" %%a in ('for /f "tokens=*" %%b in (''%BLD%\appexhyper.sys'') do echo %%b 2^>nul') do echo Size: %%~za>>"C:\APPEXTest\symbols\build_info.txt"
-if exist "%BLD%\appexhyper.pdb" for /f "tokens=*" %%a in ('for /f "tokens=*" %%b in (''%BLD%\appexhyper.pdb'') do echo %%b 2^>nul') do echo PDB Size: %%~za>>"C:\APPEXTest\symbols\build_info.txt"
+echo Build timestamp: %DATE% %TIME%>"build\build_info.txt"
+echo Git commit: !GIT_HASH!>>"build\build_info.txt"
+echo appexhyper.sys SHA256: !SYS_HASH!>>"build\build_info.txt"
+echo appexhyper.pdb SHA256: !PDB_HASH!>>"build\build_info.txt"
+echo Compiler: MSVC %VSCMD_VER%>>"build\build_info.txt"
+for /f "tokens=*" %%a in ('for /f "tokens=*" %%b in (''%BLD%\appexhyper.sys'') do echo %%b 2^>nul') do echo Size: %%~za>>"build\build_info.txt"
+if exist "%BLD%\appexhyper.pdb" for /f "tokens=*" %%a in ('for /f "tokens=*" %%b in (''%BLD%\appexhyper.pdb'') do echo %%b 2^>nul') do echo PDB Size: %%~za>>"build\build_info.txt"
 if exist build\appexhyper.sys (
     echo Output: build\appexhyper.sys
     dir build\appexhyper.sys
@@ -267,6 +263,6 @@ if exist build\appexhyper.sys (
 
 echo.
 echo Build complete!
-echo Symbols preserved in C:\APPEXTest\symbols\
+echo Offline build artifacts preserved under driver\appexhyper\build only.
 endlocal
 pause
