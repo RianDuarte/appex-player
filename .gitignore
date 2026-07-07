@@ -53,3 +53,7 @@ Thumbs.db
 
 # vcpkg
 vcpkg_installed/
+
+# BOOTFAST local reference checkouts
+references/hypervisors/
+references/android_boot/

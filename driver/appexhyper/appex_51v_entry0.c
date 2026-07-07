@@ -5568,7 +5568,7 @@ AppexHandle53pack1VmresumeFoundation(
 // 5.3-PACK2: First VMRESUME single-shot runtime
 // ============================================================
 
-static VOID
+VOID
 Appex53pack2FirstVmresumeRunOnCurrentCpu(
     PAPPEX_51V_ENTRY0_RESULT r,
     PAPPEX_VCPU_CONTEXT ResourceContext,
