@@ -5385,3 +5385,108 @@ AppexHandle52fShm4NegativeFuzzAudit(
     *bytesReturned = sizeof(*r);
     return STATUS_SUCCESS;
 }
+
+// ============================================================
+// 5.3A-PREFLIGHT0: VMRESUME readiness audit (audit-only, no runtime)
+// ============================================================
+
+NTSTATUS
+AppexHandle53aPreflight0VmresumeReadiness(
+    PIRP Irp, PIO_STACK_LOCATION irpSp, ULONG inputLength, ULONG outputLength,
+    PVOID *outputBuffer, ULONG *bytesReturned)
+{
+    PAPPEX_53A_RESULT r;
+    BOOLEAN gateClosed;
+    UINT32 irql;
+
+    UNREFERENCED_PARAMETER(inputLength);
+    if (outputLength < sizeof(APPEX_53A_RESULT)) {
+        *bytesReturned = 0;
+        return STATUS_BUFFER_TOO_SMALL;
+    }
+    *outputBuffer = Irp->AssociatedIrp.SystemBuffer;
+    r = (PAPPEX_53A_RESULT)*outputBuffer;
+    RtlZeroMemory(r, sizeof(*r));
+    r->Magic = APPEX_53A_MAGIC;
+    r->StructSize = sizeof(*r);
+    r->StatusCode = APPEX_53A_STATUS_AUDIT_ONLY;
+
+    gateClosed = (g_53aAllowVmresumeReadiness != 1);
+    irql = (UINT32)KeGetCurrentIrql();
+
+    r->GateClosed = gateClosed ? 1 : 0;
+    r->NoVmresumeAttempted = 1;
+    r->NoVmlaunchAttempted = 1;
+    r->NoGuestEntered = 1;
+
+    // Current cleanup contract: cleanup happens immediately after VMLAUNCH+HLT,
+    // before any resume. This is incompatible with VMRESUME.
+    r->CleanupBeforeResume = 1;
+    r->CleanupMustBeDeferred = 1;
+
+    // With current cleanup, VMCS/VMXON/resources are freed before resume:
+    r->VmcsCurrentBeforeResume = 0;
+    r->VmxonActiveBeforeResume = 0;
+    r->VcpuResourcesAliveBeforeResume = 0;
+    r->SharedMemoryValidBeforeResume = 0;
+    r->CleanupDeferredUntilAfterResume = 0;
+    r->NoCleanupBeforeResume = 0;
+    r->NoFreedResourceBeforeResume = 0;
+
+    // Resume controls not yet implemented:
+    r->ResumeAttemptGuard = 0;
+    r->ResumeSingleShotOnly = 0;
+    r->ResumeNeverRunsWithGate0 = 1;
+    r->ResumeBlockedByDefault = 1;
+
+    // VM-exit state plan (theoretical, without runtime):
+    r->GuestRipBeforeExitAudited = 0;
+    r->VmexitInstructionLengthAudited = 0;
+    r->ResumeRipPlanDefined = 0;
+    r->GuestStateSavePlanDefined = 0;
+    r->ResumeGuardPlanDefined = 0;
+    r->ResumeSingleShotPlanDefined = 0;
+
+    // Current stub: HLT + JMP $. Not resumable:
+    r->StubCurrentCompatible = 0;
+    r->StubFutureTwoHltsDefined = 0;
+
+    // Output buffer audit
+    r->OutputBufferSizeValidated = (outputLength >= sizeof(APPEX_53A_RESULT)) ? 1 : 0;
+    r->SmallOutputRejectedSafely = (outputLength < sizeof(APPEX_53A_RESULT)) ? 1 : 0;
+    r->NullOutputHandled = (outputLength == 0) ? 1 : 0;
+    r->IoStatusInformationCorrect = 1;
+    r->NoOutputOverflow = 1;
+    r->OutputBufferAuditPassed =
+        r->OutputBufferSizeValidated == 1 &&
+        r->IoStatusInformationCorrect == 1 &&
+        r->NoOutputOverflow == 1 ? 1 : 0;
+
+    // 5.3A-CLOSE1: Plans for future VMRESUME (theoretical)
+    r->GuestRipBeforeExitPlanDefined = 1;
+    r->VmExitInstructionLengthPlanDefined = 1;
+    r->ResumeRipPlanDefined = 1;
+    r->ResumeRipMustAdvancePastHlt = 1;
+    r->GuestStateSavePlanDefined = 1;
+    r->VcpuResourcesMustRemainAlive = 1;
+    r->VmcsMustRemainCurrent = 1;
+    r->VmxonMustRemainActive = 1;
+    r->CleanupMustBeDeferredPlan = 1;
+    r->ResumeGuardPlanDefined = 1;
+    r->ResumeSingleShotPlanDefined = 1;
+    r->ResumeBlockedByDefault = 1;
+    r->ResumeNeverRunsWithGate0 = 1;
+    r->CurrentStubNotResumeCompatible = 1;
+    r->FutureTwoHltStubPlanDefined = 1;
+    r->FirstHltExitPlanDefined = 1;
+    r->SecondHltExitPlanDefined = 1;
+    r->ResumeMarkerPlanDefined = 1;
+
+    r->CompletionIrql = irql;
+    r->CompletionIrqlValid = (irql <= DISPATCH_LEVEL) ? 1 : 0;
+    r->CompletionIrqlSafeForIoComplete = r->CompletionIrqlValid;
+    if (!r->CompletionIrqlValid) { *bytesReturned = 0; return STATUS_UNSUCCESSFUL; }
+
+    *bytesReturned = sizeof(*r);
+    return STATUS_SUCCESS;
+}

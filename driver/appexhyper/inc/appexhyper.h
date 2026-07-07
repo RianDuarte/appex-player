@@ -367,6 +367,9 @@ extern "C" {
 // Fase 5.2F-SHM4: Negative/fuzz safety audit, no runtime
 #define IOCTL_APPEX_52F_SHM4_NEGATIVE_FUZZ_AUDIT CTL_CODE(FILE_DEVICE_UNKNOWN, 0x8DB, METHOD_BUFFERED, FILE_ANY_ACCESS)
 
+// Fase 5.3A-PREFLIGHT0: VMRESUME readiness audit (audit-only, no runtime)
+#define IOCTL_APPEX_53A_PREFLIGHT0_VMRESUME_READINESS CTL_CODE(FILE_DEVICE_UNKNOWN, 0x8DC, METHOD_BUFFERED, FILE_ANY_ACCESS)
+
 // Driver version
 #define APPEX_DRIVER_VERSION_MAJOR 0
 #define APPEX_DRIVER_VERSION_MINOR 1
@@ -10215,6 +10218,7 @@ extern volatile UINT64 g_52b52fHardBlockAfterBsod;
 extern volatile UINT64 g_52dAllowShm2StubVariation;
 extern volatile UINT64 g_52eAllowShm3SequenceValidation;
 extern volatile UINT64 g_52fAllowShm4NegativeFuzz;
+extern volatile UINT64 g_53aAllowVmresumeReadiness;
 
 typedef struct _APPEX_52B52F_INPUT {
     UINT32 Magic;
@@ -10641,6 +10645,61 @@ typedef APPEX_52F_RESULT *PAPPEX_52F_RESULT;
 
 NTSTATUS
 AppexHandle52fShm4NegativeFuzzAudit(
+    PIRP Irp, PIO_STACK_LOCATION irpSp, ULONG inputLength, ULONG outputLength,
+    PVOID *outputBuffer, ULONG *bytesReturned
+);
+
+// 5.3A-PREFLIGHT0 constants
+#define APPEX_53A_MAGIC             0x30414853
+#define APPEX_53A_STATUS_AUDIT_ONLY 3
+
+typedef struct _APPEX_53A_INPUT {
+    UINT32 Magic; UINT32 StructSize; UINT32 Mode; UINT32 Reserved[5];
+} APPEX_53A_INPUT;
+
+typedef struct _APPEX_53A_RESULT {
+    UINT32 Magic; UINT32 StructSize; UINT32 StatusCode;
+    UINT32 GateClosed; UINT32 NoVmresumeAttempted; UINT32 NoVmlaunchAttempted;
+    UINT32 NoGuestEntered;
+    UINT32 CleanupBeforeResume;  // current pattern: cleanup happens before any resume
+    UINT32 CleanupMustBeDeferred; // cleanup must be deferred for VMRESUME
+    UINT32 VmcsCurrentBeforeResume;
+    UINT32 VmxonActiveBeforeResume;
+    UINT32 VcpuResourcesAliveBeforeResume;
+    UINT32 SharedMemoryValidBeforeResume;
+    UINT32 CleanupDeferredUntilAfterResume;
+    UINT32 NoCleanupBeforeResume;
+    UINT32 NoFreedResourceBeforeResume;
+    UINT32 ResumeAttemptGuard;
+    UINT32 ResumeSingleShotOnly;
+    UINT32 ResumeNeverRunsWithGate0;
+    UINT32 ResumeBlockedByDefault;
+    UINT32 GuestRipBeforeExitAudited;
+    UINT32 VmexitInstructionLengthAudited;
+    UINT32 ResumeRipPlanDefined;
+    UINT32 GuestStateSavePlanDefined;
+    UINT32 ResumeGuardPlanDefined;
+    UINT32 ResumeSingleShotPlanDefined;
+    UINT32 StubCurrentCompatible;
+    UINT32 StubFutureTwoHltsDefined;
+    UINT32 OutputBufferSizeValidated; UINT32 SmallOutputRejectedSafely;
+    UINT32 NullOutputHandled; UINT32 IoStatusInformationCorrect;
+    UINT32 NoOutputOverflow; UINT32 OutputBufferAuditPassed;
+    UINT32 GuestRipBeforeExitPlanDefined; UINT32 VmExitInstructionLengthPlanDefined;
+    UINT32 ResumeRipMustAdvancePastHlt;
+    UINT32 VcpuResourcesMustRemainAlive;
+    UINT32 VmcsMustRemainCurrent; UINT32 VmxonMustRemainActive;
+    UINT32 CleanupMustBeDeferredPlan;
+    UINT32 CurrentStubNotResumeCompatible; UINT32 FutureTwoHltStubPlanDefined;
+    UINT32 FirstHltExitPlanDefined; UINT32 SecondHltExitPlanDefined;
+    UINT32 ResumeMarkerPlanDefined;
+    UINT32 CompletionIrql; UINT32 CompletionIrqlValid; UINT32 CompletionIrqlSafeForIoComplete;
+} APPEX_53A_RESULT;
+
+typedef APPEX_53A_RESULT *PAPPEX_53A_RESULT;
+
+NTSTATUS
+AppexHandle53aPreflight0VmresumeReadiness(
     PIRP Irp, PIO_STACK_LOCATION irpSp, ULONG inputLength, ULONG outputLength,
     PVOID *outputBuffer, ULONG *bytesReturned
 );
