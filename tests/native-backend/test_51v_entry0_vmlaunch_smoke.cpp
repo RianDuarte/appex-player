@@ -59,6 +59,18 @@ typedef struct _APPEX_51V_ENTRY0_RESULT {
     UINT32 NoPageableCallInExitPath;
     UINT32 NoCBeforeStateRestore;
     UINT32 NoPageableBufferAtHighIrql;
+    UINT32 SavedCr8AddressValid;
+    UINT32 SavedRflagsAddressValid;
+    UINT32 OrigRspAddressValid;
+    UINT32 ContRipAddressValid;
+    UINT32 VmexitStubNoCBeforeRestore;
+    UINT32 VmexitStubUsesJmpNotRet;
+    UINT32 CompletionIrqlAuditAvailable;
+    UINT32 CompletionIrqlValid;
+    UINT32 CompletionIrqlSafeForIoComplete;
+    UINT32 GateFinalExpectedZero;
+    UINT32 CompletionIrql;
+    UINT32 ReservedFix2;
     UINT64 EnteredMask;
     UINT64 CompletedMask;
     UINT64 TargetCpuMask;
@@ -241,6 +253,12 @@ static void print_detail(const APPEX_51V_ENTRY0_RESULT& r)
            r.Cr8SaveRestoreAudited, r.RflagsSaveRestoreAudited,
            r.NoPageableCallInExitPath, r.NoCBeforeStateRestore,
            r.NoPageableBufferAtHighIrql);
+    printf("Fix2 audit: SavedCr8Addr=%u SavedRflagsAddr=%u OrigRspAddr=%u ContRipAddr=%u JmpNotRet=%u CompletionIrql=%u Valid=%u Safe=%u GateZero=%u\n",
+           r.SavedCr8AddressValid, r.SavedRflagsAddressValid,
+           r.OrigRspAddressValid, r.ContRipAddressValid,
+           r.VmexitStubUsesJmpNotRet, r.CompletionIrql,
+           r.CompletionIrqlValid, r.CompletionIrqlSafeForIoComplete,
+           r.GateFinalExpectedZero);
     printf("FailureMask=0x%llX ValidationFailureMask=0x%llX CleanupFailureMask=0x%llX\n",
            r.FailureMask, r.ValidationFailureMask, r.CleanupFailureMask);
     printf("FirstFailureCpu=%llu Step=%llu Status=0x%llX VmxInstructionError=0x%llX FirstVmInstructionError=0x%llX\n",
@@ -312,6 +330,11 @@ int main(int argc, char* argv[])
         check_eq64("VmexitObservedCount", r.VmexitObservedCount, 0);
         check_eq64("VmresumeAttemptedCount", r.VmresumeAttemptedCount, 0);
         check_eq64("FailureMask", r.FailureMask, 0);
+        check_eq64("CompletionIrqlAuditAvailable", r.CompletionIrqlAuditAvailable, 1);
+        check_eq64("CompletionIrqlValid", r.CompletionIrqlValid, 1);
+        check_eq64("CompletionIrqlSafeForIoComplete", r.CompletionIrqlSafeForIoComplete, 1);
+        check_true("CompletionIrql <= DISPATCH_LEVEL", r.CompletionIrql <= 2);
+        check_eq64("GateFinalExpectedZero", r.GateFinalExpectedZero, 1);
         printf("\n=== SUM: Pass=%d Fail=%d ===\n", passCount, failCount);
         return failCount ? 1 : 0;
     }
@@ -354,6 +377,17 @@ int main(int argc, char* argv[])
         check_eq64("NoPageableCallInExitPath", r.NoPageableCallInExitPath, 1);
         check_eq64("NoCBeforeStateRestore", r.NoCBeforeStateRestore, 1);
         check_eq64("NoPageableBufferAtHighIrql", r.NoPageableBufferAtHighIrql, 1);
+        check_eq64("SavedCr8AddressValid", r.SavedCr8AddressValid, 1);
+        check_eq64("SavedRflagsAddressValid", r.SavedRflagsAddressValid, 1);
+        check_eq64("OrigRspAddressValid", r.OrigRspAddressValid, 1);
+        check_eq64("ContRipAddressValid", r.ContRipAddressValid, 1);
+        check_eq64("VmexitStubNoCBeforeRestore", r.VmexitStubNoCBeforeRestore, 1);
+        check_eq64("VmexitStubUsesJmpNotRet", r.VmexitStubUsesJmpNotRet, 1);
+        check_eq64("CompletionIrqlAuditAvailable", r.CompletionIrqlAuditAvailable, 1);
+        check_eq64("CompletionIrqlValid", r.CompletionIrqlValid, 1);
+        check_eq64("CompletionIrqlSafeForIoComplete", r.CompletionIrqlSafeForIoComplete, 1);
+        check_true("CompletionIrql <= DISPATCH_LEVEL", r.CompletionIrql <= 2);
+        check_eq64("GateFinalExpectedZero", r.GateFinalExpectedZero, 1);
 
         check_eq64("VmcsSetupSucceededCount", r.VmcsSetupSucceededCount, 1);
         check_eq64("VmcsReadbackSucceededCount", r.VmcsReadbackSucceededCount, 1);

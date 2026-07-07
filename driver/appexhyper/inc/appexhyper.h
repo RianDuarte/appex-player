@@ -9156,6 +9156,18 @@ typedef struct _APPEX_51V_ENTRY0_RESULT {
     UINT32 NoPageableCallInExitPath;
     UINT32 NoCBeforeStateRestore;
     UINT32 NoPageableBufferAtHighIrql;
+    UINT32 SavedCr8AddressValid;
+    UINT32 SavedRflagsAddressValid;
+    UINT32 OrigRspAddressValid;
+    UINT32 ContRipAddressValid;
+    UINT32 VmexitStubNoCBeforeRestore;
+    UINT32 VmexitStubUsesJmpNotRet;
+    UINT32 CompletionIrqlAuditAvailable;
+    UINT32 CompletionIrqlValid;
+    UINT32 CompletionIrqlSafeForIoComplete;
+    UINT32 GateFinalExpectedZero;
+    UINT32 CompletionIrql;
+    UINT32 ReservedFix2;
 
     UINT64 EnteredMask;
     UINT64 CompletedMask;

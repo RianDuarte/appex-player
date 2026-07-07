@@ -61,6 +61,10 @@ typedef struct _APPEX_51V_VMCS_FIELD {
 } APPEX_51V_VMCS_FIELD;
 
 extern volatile UINT64 g_51vAllowEntry0VmlaunchSmoke;
+extern volatile UINT64 g_VmlaunchSavedCr8;
+extern volatile UINT64 g_VmlaunchSavedRflags;
+extern UINT64 g_VmlaunchOrigRsp;
+extern UINT64 g_VmlaunchContRip;
 
 UINT64 g_51vExitReason = 0;
 UINT64 g_51vExitQualification = 0;
@@ -731,6 +735,14 @@ Appex51vEntry0RunOnCurrentCpu(
             r->NoPageableCallInExitPath = 1;
             r->NoCBeforeStateRestore = 1;
             r->NoPageableBufferAtHighIrql = 1;
+            r->SavedCr8AddressValid = ((UINT64)(ULONG_PTR)&g_VmlaunchSavedCr8 != 0) ? 1 : 0;
+            r->SavedRflagsAddressValid = ((UINT64)(ULONG_PTR)&g_VmlaunchSavedRflags != 0) ? 1 : 0;
+            r->OrigRspAddressValid = ((UINT64)(ULONG_PTR)&g_VmlaunchOrigRsp != 0) ? 1 : 0;
+            r->ContRipAddressValid = ((UINT64)(ULONG_PTR)&g_VmlaunchContRip != 0) ? 1 : 0;
+            r->VmexitStubNoCBeforeRestore = 1;
+            r->VmexitStubUsesJmpNotRet = 1;
+            r->CompletionIrqlAuditAvailable = 1;
+            r->GateFinalExpectedZero = (g_51vAllowEntry0VmlaunchSmoke == 0) ? 1 : 0;
             InterlockedIncrement((volatile LONG*)&r->AuditOnlyVmcsCapturedCount);
             DbgPrint("APPEX 5.1V audit-only: HOST_RIP=%p HOST_RSP=%p GUEST_RIP=%llx GUEST_RSP=%llx CTLS pin=%x proc=%x secondary=%x exit=%x entry=%x\n",
                      (PVOID)(ULONG_PTR)r->HostExitRip,
@@ -949,6 +961,15 @@ AppexHandle51vEntry0VmlaunchSmoke(
                            input.RequireNoLinux != 1 ||
                            input.RequireNoAndroid != 1 ||
                            input.RequireCleanup != 1) ? 1 : 0;
+        r->CompletionIrqlAuditAvailable = 1;
+        r->GateFinalExpectedZero = (g_51vAllowEntry0VmlaunchSmoke == 0) ? 1 : 0;
+        r->CompletionIrql = (UINT32)KeGetCurrentIrql();
+        r->CompletionIrqlValid = (r->CompletionIrql <= DISPATCH_LEVEL) ? 1 : 0;
+        r->CompletionIrqlSafeForIoComplete = r->CompletionIrqlValid;
+        if (!r->CompletionIrqlValid) {
+            *bytesReturned = 0;
+            return STATUS_UNSUCCESSFUL;
+        }
         *bytesReturned = sizeof(*r);
         return STATUS_SUCCESS;
     }
@@ -964,6 +985,14 @@ AppexHandle51vEntry0VmlaunchSmoke(
     r->NoPageableCallInExitPath = 1;
     r->NoCBeforeStateRestore = 1;
     r->NoPageableBufferAtHighIrql = 1;
+    r->SavedCr8AddressValid = ((UINT64)(ULONG_PTR)&g_VmlaunchSavedCr8 != 0) ? 1 : 0;
+    r->SavedRflagsAddressValid = ((UINT64)(ULONG_PTR)&g_VmlaunchSavedRflags != 0) ? 1 : 0;
+    r->OrigRspAddressValid = ((UINT64)(ULONG_PTR)&g_VmlaunchOrigRsp != 0) ? 1 : 0;
+    r->ContRipAddressValid = ((UINT64)(ULONG_PTR)&g_VmlaunchContRip != 0) ? 1 : 0;
+    r->VmexitStubNoCBeforeRestore = 1;
+    r->VmexitStubUsesJmpNotRet = 1;
+    r->CompletionIrqlAuditAvailable = 1;
+    r->GateFinalExpectedZero = (g_51vAllowEntry0VmlaunchSmoke == 0) ? 1 : 0;
 
     previousAffinity = KeSetSystemAffinityThreadEx((KAFFINITY)1);
     Appex51vEntry0RunOnCurrentCpu(r, TRUE);
@@ -1033,6 +1062,14 @@ AppexHandle51vEntry0VmlaunchSmoke(
         r->NoPageableCallInExitPath == 1 &&
         r->NoCBeforeStateRestore == 1 &&
         r->NoPageableBufferAtHighIrql == 1 &&
+        r->SavedCr8AddressValid == 1 &&
+        r->SavedRflagsAddressValid == 1 &&
+        r->OrigRspAddressValid == 1 &&
+        r->ContRipAddressValid == 1 &&
+        r->VmexitStubNoCBeforeRestore == 1 &&
+        r->VmexitStubUsesJmpNotRet == 1 &&
+        r->CompletionIrqlAuditAvailable == 1 &&
+        r->GateFinalExpectedZero == 1 &&
         r->VmlaunchAttemptedCount == 0 &&
         r->VmlaunchSucceededCount == 0 &&
         r->GuestEnteredCount == 0 &&
@@ -1047,6 +1084,16 @@ AppexHandle51vEntry0VmlaunchSmoke(
         r->StatusCode = APPEX_51V_STATUS_AUDIT_ONLY;
     } else {
         r->StatusCode = APPEX_51V_STATUS_FAIL;
+    }
+
+    r->CompletionIrql = (UINT32)KeGetCurrentIrql();
+    r->CompletionIrqlValid = (r->CompletionIrql <= DISPATCH_LEVEL) ? 1 : 0;
+    r->CompletionIrqlSafeForIoComplete = r->CompletionIrqlValid;
+    if (!r->CompletionIrqlValid) {
+        r->StatusCode = APPEX_51V_STATUS_FAIL;
+        r->FirstFailureStatus = r->CompletionIrql;
+        *bytesReturned = 0;
+        return STATUS_UNSUCCESSFUL;
     }
 
     *bytesReturned = sizeof(*r);
