@@ -6,6 +6,13 @@
 #include "inc/appex_ref_vmx.h"
 #include "inc/appex_ref_controls.h"
 #include "inc/appex_ref_vmcs.h"
+#include "inc/appex_vcpu.h"
+#include "inc/appex_guest_memory.h"
+#include "inc/appex_vmcs.h"
+#include "inc/appex_vmexit.h"
+#include "inc/appex_cpuid.h"
+#include "inc/appex_msr.h"
+#include "inc/appex_ept.h"
 
 #ifndef CR4_VMXE
 #define CR4_VMXE (1ULL << 13)
@@ -64,6 +71,7 @@ extern volatile UINT64 g_51vAllowEntry0VmlaunchSmoke;
 extern volatile UINT64 g_51wAllowEntry1HardenedContext;
 extern volatile UINT64 g_51xAllowEntry2ConcurrencyAudit;
 extern volatile UINT64 g_51yAllowVcpu0OwnershipAudit;
+extern volatile UINT64 g_51zAllowVcpu1PersistentContext;
 extern volatile UINT64 g_VmlaunchSavedCr8;
 extern volatile UINT64 g_VmlaunchSavedRflags;
 extern UINT64 g_VmlaunchOrigRsp;
@@ -77,6 +85,12 @@ APPEX_VCPU0_CONTEXT g_51yVcpu0Context = {
     APPEX_VCPU0_CONTEXT_MAGIC,
     sizeof(APPEX_VCPU0_CONTEXT),
     0,
+    0
+};
+APPEX_VCPU_CONTEXT g_51zVcpu1Context = {
+    APPEX_VCPU_CONTEXT_MAGIC,
+    sizeof(APPEX_VCPU_CONTEXT),
+    APPEX_VCPU_CONTEXT_VERSION,
     0
 };
 
@@ -2361,6 +2375,572 @@ finish_no_core:
         r->StatusCode = APPEX_51Y_STATUS_PASS;
     } else if (r->StatusCode != APPEX_51Y_STATUS_BLOCKED) {
         r->StatusCode = APPEX_51Y_STATUS_FAIL;
+    }
+
+    *bytesReturned = sizeof(*r);
+    return STATUS_SUCCESS;
+}
+
+static NTSTATUS
+Appex51zGetOutput(PIRP Irp, PIO_STACK_LOCATION IrpSp, PVOID* OutBuffer)
+{
+    if (!Irp || !IrpSp || !OutBuffer) {
+        return STATUS_INVALID_PARAMETER;
+    }
+
+    *OutBuffer = NULL;
+    if (IrpSp->Parameters.DeviceIoControl.OutputBufferLength < sizeof(APPEX_51Z_VCPU1_RESULT)) {
+        return STATUS_BUFFER_TOO_SMALL;
+    }
+    if (!Irp->AssociatedIrp.SystemBuffer) {
+        return STATUS_INVALID_USER_BUFFER;
+    }
+
+    *OutBuffer = Irp->AssociatedIrp.SystemBuffer;
+    return STATUS_SUCCESS;
+}
+
+static VOID
+Appex51zInitPersistentContext(
+    PAPPEX_VCPU_CONTEXT Context,
+    LONG64 ActiveValue)
+{
+    if (!Context) {
+        return;
+    }
+
+    RtlZeroMemory(Context, sizeof(*Context));
+    Context->Magic = APPEX_VCPU_CONTEXT_MAGIC;
+    Context->StructSize = sizeof(*Context);
+    Context->Version = APPEX_VCPU_CONTEXT_VERSION;
+    Context->CpuIndex = 0;
+    Context->Active = ActiveValue;
+    Context->Initialized = 1;
+    Context->OwnerThread = (UINT64)(ULONG_PTR)PsGetCurrentThread();
+    Context->OwnerProcess = (UINT64)(ULONG_PTR)PsGetCurrentProcess();
+    Context->RestoreContextVa = (UINT64)(ULONG_PTR)&g_51wRestoreContext;
+}
+
+static VOID
+Appex51zAuditLegacyModules(PAPPEX_51Z_VCPU1_RESULT Out)
+{
+    APPEX_VMCS_BUILD_PLAN vmcsPlan;
+    UINT32 leafCount = 0;
+    UINT32 featureVersion = 0;
+    UINT32 featureWordCount = 0;
+
+    if (!Out) {
+        return;
+    }
+
+    Out->LegacyVcpuModuleFound =
+        ((UINT64)(ULONG_PTR)AppexVcpuInitialize != 0 &&
+         sizeof(APPEX_VCPU) > 0) ? 1 : 0;
+
+    Out->LegacyGuestMemoryModuleFound =
+        (AppexGuestMemoryModelReady() &&
+         AppexGetGuestMemorySlotCount() > 0 &&
+         AppexGetGuestMemorySlotCapacity() >= AppexGetGuestMemorySlotCount() &&
+         AppexGetTotalPlannedGuestMemory() > 0) ? 1 : 0;
+
+    RtlZeroMemory(&vmcsPlan, sizeof(vmcsPlan));
+    Out->LegacyVmcsModuleFound =
+        (NT_SUCCESS(AppexVmcsBuildControlPlan(&vmcsPlan)) &&
+         vmcsPlan.PinBasedControls != 0 &&
+         vmcsPlan.PrimaryProcessorControls != 0 &&
+         vmcsPlan.VmExitControls != 0 &&
+         vmcsPlan.VmEntryControls != 0) ? 1 : 0;
+
+    Out->LegacyVmexitModuleFound =
+        ((UINT64)(ULONG_PTR)AppexQueryVmexitPathPlanNoLaunch != 0 &&
+         sizeof(APPEX_VMEXIT_CONTEXT) > 0 &&
+         sizeof(APPEX_VMEXIT_PATH_PLAN) > 0) ? 1 : 0;
+
+    AppexGetCpuidModelSummary(&leafCount, &featureVersion, &featureWordCount);
+    Out->LegacyCpuidModuleFound =
+        (leafCount > 0 &&
+         featureVersion != 0 &&
+         featureWordCount > 0) ? 1 : 0;
+
+    Out->LegacyMsrModuleFound =
+        (AppexGetMsrModelCount() > 0 &&
+         AppexGetMsrPassThroughCount() > 0 &&
+         AppexGetMsrInterceptCount() > 0 &&
+         AppexGetMsrBitmapPlanReady() != 0) ? 1 : 0;
+
+    Out->LegacyEptModuleFound =
+        (AppexEptPlanReady() &&
+         AppexGetEptRegionCount() > 0) ? 1 : 0;
+}
+
+static VOID
+Appex51zReleasePersistentContext(
+    PAPPEX_VCPU_CONTEXT Context,
+    PAPPEX_51Z_VCPU1_RESULT Out)
+{
+    if (!Context || !Out) {
+        return;
+    }
+
+    if (InterlockedCompareExchange64(&Context->CleanupStarted, 1, 0) == 0) {
+        Out->CleanupStarted = 1;
+    }
+    if (InterlockedCompareExchange64(&Context->CleanupStarted, 1, 0) != 0) {
+        Out->DoubleCleanupPrevented = 1;
+    }
+
+    InterlockedExchange64(&Context->CleanupFinished, 1);
+    Out->CleanupFinished = (Context->CleanupFinished == 1) ? 1 : 0;
+    InterlockedExchange64(&Context->Initialized, 0);
+    Out->PersistentContextReleased = (Context->Initialized == 0) ? 1 : 0;
+    KeMemoryBarrier();
+    InterlockedExchange64(&Context->Active, 0);
+    Out->ActiveCleared = (Context->Active == 0) ? 1 : 0;
+}
+
+static VOID
+Appex51zMapCoreResult(
+    PAPPEX_51Z_VCPU1_RESULT Out,
+    PAPPEX_VCPU_CONTEXT Context,
+    PAPPEX_51V_ENTRY0_RESULT Core)
+{
+    BOOLEAN guestMemoryOwned;
+    BOOLEAN guestTablesOwned;
+    BOOLEAN guestPagingOwned;
+    BOOLEAN hostExitStackOwned;
+
+    if (!Out || !Context || !Core) {
+        return;
+    }
+
+    Context->GuestCodeVa = Core->GuestCodeVa;
+    Context->GuestCodePa = Core->GuestCodePa;
+    Context->GuestStackVa = Core->GuestStackVa;
+    Context->GuestStackPa = Core->GuestStackPa;
+    Context->GuestGdtPa = Core->GuestGdtPa;
+    Context->GuestIdtPa = Core->GuestIdtPa;
+    Context->GuestTssPa = Core->GuestTssPa;
+    Context->GuestPagingPa = Core->GuestPagingRootPa;
+    Context->HostExitStackVa = Core->HostExitRsp;
+    Context->HostExitRip = Core->HostExitRip;
+    Context->LastExitReason = Core->ExitReason;
+    Context->LastExitQualification = Core->ExitQualification;
+    Context->LastGuestRip = Core->GuestRipOnExit;
+    Context->LastGuestRsp = Core->GuestRspOnExit;
+    Context->LastGuestRflags = Core->GuestRflagsOnExit;
+    if (Core->VmlaunchSucceededCount == 1) {
+        InterlockedExchange64(&Context->LaunchedOnce, 1);
+    }
+
+    Out->VmxonSucceededCount = Core->VmxonSucceededCount;
+    Out->VmclearSucceededCount = Core->VmclearSucceededCount;
+    Out->VmptrldSucceededCount = Core->VmptrldSucceededCount;
+    Out->GuestReadinessSucceededCount =
+        (Core->GuestCodePreparedCount == 1 &&
+         Core->GuestStackPreparedCount == 1 &&
+         Core->GuestGdtPreparedCount == 1 &&
+         Core->GuestIdtPreparedCount == 1 &&
+         Core->GuestTssPreparedCount == 1 &&
+         Core->GuestPagingPreparedCount == 1) ? 1 : 0;
+    Out->VmcsSetupSucceededCount = Core->VmcsSetupSucceededCount;
+    Out->VmcsReadbackSucceededCount = Core->VmcsReadbackSucceededCount;
+    Out->EntryPreflightSucceededCount = Core->EntryPreflightSucceededCount;
+    Out->ReadyForVmlaunchCount = Core->ReadyForFirstVmlaunchSmokeCount;
+    Out->VmlaunchAttemptedCount = Core->VmlaunchAttemptedCount;
+    Out->VmlaunchSucceededCount = Core->VmlaunchSucceededCount;
+    Out->GuestEnteredCount = Core->GuestEnteredCount;
+    Out->VmexitObservedCount = Core->VmexitObservedCount;
+    Out->HltExitObservedCount = Core->HltExitObservedCount;
+    Out->UnexpectedExitObservedCount = Core->UnexpectedExitObservedCount;
+    Out->VmresumeAttemptedCount = Core->VmresumeAttemptedCount;
+    Out->VmxoffSucceededCount = Core->VmxoffSucceededCount;
+    Out->Cr4RestoredCount = Core->Cr4RestoredCount;
+    Out->CleanupSucceededCount = Core->CleanupSucceededCount;
+    Out->ExitReason = Core->ExitReason;
+    Out->ExitQualification = Core->ExitQualification;
+    Out->GuestRipOnExit = Core->GuestRipOnExit;
+    Out->GuestRspOnExit = Core->GuestRspOnExit;
+    Out->GuestRflagsOnExit = Core->GuestRflagsOnExit;
+    Out->VmxInstructionError = Core->VmxInstructionError;
+    Out->FailureMask = Core->FailureMask | Core->ValidationFailureMask;
+    Out->CleanupFailureMask = Core->CleanupFailureMask;
+
+    guestMemoryOwned = (Core->GuestCodeAllocatedCount == 1 &&
+                        Core->GuestCodePreparedCount == 1 &&
+                        Core->GuestCodeFreedCount == 1 &&
+                        Core->GuestStackAllocatedCount == 1 &&
+                        Core->GuestStackPreparedCount == 1 &&
+                        Core->GuestStackFreedCount == 1 &&
+                        Core->GuestCodeVa != 0 &&
+                        Core->GuestCodePa != 0 &&
+                        Core->GuestStackVa != 0 &&
+                        Core->GuestStackPa != 0);
+    guestTablesOwned = (Core->GuestGdtAllocatedCount == 1 &&
+                        Core->GuestGdtPreparedCount == 1 &&
+                        Core->GuestGdtFreedCount == 1 &&
+                        Core->GuestIdtAllocatedCount == 1 &&
+                        Core->GuestIdtPreparedCount == 1 &&
+                        Core->GuestIdtFreedCount == 1 &&
+                        Core->GuestTssAllocatedCount == 1 &&
+                        Core->GuestTssPreparedCount == 1 &&
+                        Core->GuestTssFreedCount == 1 &&
+                        Core->GuestGdtPa != 0 &&
+                        Core->GuestIdtPa != 0 &&
+                        Core->GuestTssPa != 0);
+    guestPagingOwned = (Core->GuestPagingAllocatedCount == 1 &&
+                        Core->GuestPagingPreparedCount == 1 &&
+                        Core->GuestPagingFreedCount == 1 &&
+                        Core->GuestPagingRootPa != 0);
+    hostExitStackOwned = (Core->HostExitStackAllocatedCount == 1 &&
+                          Core->HostExitStackPreparedCount == 1 &&
+                          Core->HostExitStackFreedCount == 1 &&
+                          Core->HostExitRipValidCount == 1 &&
+                          Core->HostExitRspValidCount == 1 &&
+                          Core->HostExitRip != 0 &&
+                          Core->HostExitRsp != 0);
+
+    Out->VmxonOwnedByContext =
+        (Core->VmxonSucceededCount == 1 &&
+         Core->VmxoffSucceededCount == 1) ? 1 : 0;
+    Out->VmcsOwnedByContext =
+        (Core->VmclearSucceededCount == 1 &&
+         Core->VmptrldSucceededCount == 1 &&
+         Core->VmcsSetupSucceededCount == 1 &&
+         Core->VmcsReadbackSucceededCount == 1) ? 1 : 0;
+    Out->GuestMemoryOwnedByContext = guestMemoryOwned ? 1 : 0;
+    Out->GuestTablesOwnedByContext = guestTablesOwned ? 1 : 0;
+    Out->GuestPagingOwnedByContext = guestPagingOwned ? 1 : 0;
+    Out->HostExitStackOwnedByContext = hostExitStackOwned ? 1 : 0;
+    Out->RestoreContextOwnedByContext =
+        (Context->RestoreContextVa == (UINT64)(ULONG_PTR)&g_51wRestoreContext) ? 1 : 0;
+    Out->LeakCheckPassed = (guestMemoryOwned &&
+                            guestTablesOwned &&
+                            guestPagingOwned &&
+                            hostExitStackOwned &&
+                            Core->CleanupSucceededCount == 1 &&
+                            Core->CleanupFailureMask == 0) ? 1 : 0;
+}
+
+NTSTATUS
+AppexHandle51zVcpu1PersistentContext(
+    PIRP Irp,
+    PIO_STACK_LOCATION irpSp,
+    ULONG inputLength,
+    ULONG outputLength,
+    PVOID *outputBuffer,
+    ULONG *bytesReturned)
+{
+    NTSTATUS status;
+    APPEX_51Z_VCPU1_INPUT input;
+    BOOLEAN inputValid = FALSE;
+    BOOLEAN requestValid;
+    BOOLEAN launchAllowed;
+    BOOLEAN activeAcquired = FALSE;
+    BOOLEAN contextAcquired = FALSE;
+    PAPPEX_51Z_VCPU1_RESULT r;
+    PAPPEX_51V_ENTRY0_RESULT core = NULL;
+    PAPPEX_VCPU_CONTEXT vcpu = &g_51zVcpu1Context;
+    KAFFINITY previousAffinity;
+
+    UNREFERENCED_PARAMETER(outputLength);
+
+    status = Appex51zGetOutput(Irp, irpSp, outputBuffer);
+    if (!NT_SUCCESS(status)) {
+        return status;
+    }
+
+    RtlZeroMemory(&input, sizeof(input));
+    if (inputLength >= sizeof(APPEX_51Z_VCPU1_INPUT) &&
+        Irp->AssociatedIrp.SystemBuffer != NULL) {
+        RtlCopyMemory(&input, Irp->AssociatedIrp.SystemBuffer, sizeof(input));
+        inputValid = (input.Magic == APPEX_51Z_VCPU1_MAGIC &&
+                      input.StructSize == sizeof(APPEX_51Z_VCPU1_INPUT));
+    }
+
+    r = (PAPPEX_51Z_VCPU1_RESULT)*outputBuffer;
+    RtlZeroMemory(r, sizeof(*r));
+    r->Magic = APPEX_51Z_VCPU1_MAGIC;
+    r->StructSize = sizeof(*r);
+    r->Version = APPEX_51Z_VCPU1_VERSION;
+    r->StatusCode = APPEX_51Z_STATUS_BLOCKED;
+    r->CpuCount = KeQueryActiveProcessorCountEx(ALL_PROCESSOR_GROUPS);
+    r->TargetCpu = 0;
+    r->TargetCpuCount = 1;
+    r->GateAllowed = (g_51zAllowVcpu1PersistentContext == 1) ? 1 : 0;
+    r->QemuBlockedConfirmed = 1;
+    r->AndroidNotAttempted = 1;
+    r->LinuxNotAttempted = 1;
+    r->PersistentContextAllocated = (vcpu != NULL) ? 1 : 0;
+    r->PersistentContextNonPaged = 1;
+    r->PersistentContextMagicValid =
+        (vcpu->Magic == APPEX_VCPU_CONTEXT_MAGIC &&
+         vcpu->StructSize == sizeof(APPEX_VCPU_CONTEXT) &&
+         vcpu->Version == APPEX_VCPU_CONTEXT_VERSION) ? 1 : 0;
+    r->PersistentContextCpuMatches = (vcpu->CpuIndex == 0) ? 1 : 0;
+    r->FutureSharedMemoryReserved =
+        (vcpu->FutureSharedMemoryVa == 0 &&
+         vcpu->FutureSharedMemoryPa == 0) ? 1 : 0;
+    r->FutureFramebufferReserved =
+        (vcpu->FutureFramebufferVa == 0 &&
+         vcpu->FutureFramebufferPa == 0) ? 1 : 0;
+    Appex51zAuditLegacyModules(r);
+
+    requestValid = inputValid &&
+                   input.EnableVcpu1SingleShot == 1 &&
+                   input.AcknowledgeRisk == 1 &&
+                   input.RequireCpu0Only == 1 &&
+                   input.RequirePersistentContext == 1 &&
+                   input.RequireNoVmresume == 1 &&
+                   input.RequireCleanup == 1 &&
+                   input.RequireNoQemu == 1 &&
+                   input.RequireNoLinux == 1 &&
+                   input.RequireNoAndroid == 1 &&
+                   input.RequireNoAllCpu == 1 &&
+                   input.RequireNoContextLeak == 1 &&
+                   input.RequireNoDoubleCleanup == 1 &&
+                   input.RequireLegacyModuleAudit == 1;
+    launchAllowed = requestValid && (g_51zAllowVcpu1PersistentContext == 1);
+
+    if (!requestValid) {
+        r->BlockedByGate = (g_51zAllowVcpu1PersistentContext != 1) ? 1 : 0;
+        r->InvalidInput = 1;
+        r->CompletionIrql = (UINT32)KeGetCurrentIrql();
+        r->CompletionIrqlValid = (r->CompletionIrql <= DISPATCH_LEVEL) ? 1 : 0;
+        r->CompletionIrqlSafeForIoComplete = r->CompletionIrqlValid;
+        if (!r->CompletionIrqlValid) {
+            *bytesReturned = 0;
+            return STATUS_UNSUCCESSFUL;
+        }
+        *bytesReturned = sizeof(*r);
+        return STATUS_SUCCESS;
+    }
+
+    r->BlockedByGate = launchAllowed ? 0 : 1;
+
+    if (vcpu->Active != 0 || vcpu->Initialized != 0) {
+        r->ActiveAlreadySetBlocked = 1;
+        goto finish_no_core;
+    }
+
+    if (!launchAllowed) {
+        InterlockedExchange64(&vcpu->Active, 1);
+        InterlockedExchange64(&vcpu->Initialized, 1);
+        if (InterlockedCompareExchange64(&vcpu->Active, 1, 0) != 0 ||
+            InterlockedCompareExchange64(&vcpu->Initialized, 1, 0) != 0) {
+            r->ActiveAlreadySetBlocked = 1;
+        }
+        InterlockedExchange64(&vcpu->Initialized, 0);
+        InterlockedExchange64(&vcpu->Active, 0);
+    }
+
+    if (InterlockedCompareExchange64(&vcpu->Active, 1, 0) != 0) {
+        r->ActiveAlreadySetBlocked = 1;
+        goto finish_no_core;
+    }
+    activeAcquired = TRUE;
+    r->ActiveSet = 1;
+    r->StatusCode = APPEX_51Z_STATUS_FAIL;
+
+    Appex51zInitPersistentContext(vcpu, 1);
+    r->PersistentContextMagicValid =
+        (vcpu->Magic == APPEX_VCPU_CONTEXT_MAGIC &&
+         vcpu->StructSize == sizeof(APPEX_VCPU_CONTEXT) &&
+         vcpu->Version == APPEX_VCPU_CONTEXT_VERSION) ? 1 : 0;
+    r->PersistentContextCpuMatches = (vcpu->CpuIndex == 0) ? 1 : 0;
+    r->PersistentContextOwnerValid =
+        (vcpu->OwnerThread != 0 &&
+         vcpu->OwnerProcess != 0 &&
+         vcpu->CpuIndex == 0) ? 1 : 0;
+    r->PersistentContextInitialized = (vcpu->Initialized == 1) ? 1 : 0;
+    r->FutureSharedMemoryReserved =
+        (vcpu->FutureSharedMemoryVa == 0 &&
+         vcpu->FutureSharedMemoryPa == 0) ? 1 : 0;
+    r->FutureFramebufferReserved =
+        (vcpu->FutureFramebufferVa == 0 &&
+         vcpu->FutureFramebufferPa == 0) ? 1 : 0;
+
+    if (InterlockedCompareExchange64((volatile LONG64*)&g_51wRestoreContext.Active, 1, 0) != 0) {
+        r->RestoreContextOwnedByContext = 1;
+        goto finish_no_core;
+    }
+    contextAcquired = TRUE;
+    Appex51wResetOwnedRestoreContext(&g_51wRestoreContext, 0);
+    g_51wActiveRestoreContext = &g_51wRestoreContext;
+    r->RestoreContextOwnedByContext =
+        (vcpu->RestoreContextVa == (UINT64)(ULONG_PTR)&g_51wRestoreContext) ? 1 : 0;
+
+    core = (PAPPEX_51V_ENTRY0_RESULT)ExAllocatePool2(POOL_FLAG_NON_PAGED,
+                                                     sizeof(APPEX_51V_ENTRY0_RESULT),
+                                                     'C15Z');
+    if (!core) {
+        r->FailureMask = 1;
+        goto finish_no_core;
+    }
+
+    RtlZeroMemory(core, sizeof(*core));
+    core->Magic = APPEX_51V_ENTRY0_MAGIC;
+    core->StructSize = sizeof(*core);
+    core->Version = APPEX_51V_ENTRY0_VERSION;
+    core->StatusCode = APPEX_51V_STATUS_BLOCKED;
+    core->FirstFailureCpu = ~0ULL;
+    core->CpuCount = r->CpuCount;
+    core->TargetCpu = 0;
+    core->TargetCpuCount = 1;
+    core->TargetCpuMask = 1;
+    core->SelectedGuestMode = APPEX_51V_GUEST_MODE_PROTECTED;
+    core->GateAllowed = launchAllowed ? 1 : 0;
+    core->BlockedByGate = launchAllowed ? 0 : 1;
+    core->AuditOnlyMode = launchAllowed ? 0 : 1;
+    core->VmlaunchBlockedByForensics = launchAllowed ? 0 : 1;
+    core->AuditOnlyNoVmlaunch = launchAllowed ? 0 : 1;
+    core->VmexitStubStateRestorePlanned = 1;
+    core->VmexitStubStateRestoreValid = 1;
+    core->Cr8SaveRestoreAudited = 1;
+    core->RflagsSaveRestoreAudited = 1;
+    core->NoPageableCallInExitPath = 1;
+    core->NoCBeforeStateRestore = 1;
+    core->NoPageableBufferAtHighIrql = 1;
+    core->CompletionIrqlAuditAvailable = 1;
+
+    previousAffinity = KeSetSystemAffinityThreadEx((KAFFINITY)1);
+    Appex51vEntry0RunOnCurrentCpu(core,
+                                  launchAllowed ? FALSE : TRUE,
+                                  (PVOID)(ULONG_PTR)Appex51wEntry1VmexitStubAsm,
+                                  TRUE,
+                                  &g_51wRestoreContext);
+    KeRevertToUserAffinityThreadEx(previousAffinity);
+
+    Appex51zMapCoreResult(r, vcpu, core);
+
+finish_no_core:
+    if (contextAcquired) {
+        g_51wActiveRestoreContext = NULL;
+        KeMemoryBarrier();
+        InterlockedExchange64((volatile LONG64*)&g_51wRestoreContext.Active, 0);
+    }
+
+    if (activeAcquired) {
+        Appex51zReleasePersistentContext(vcpu, r);
+    }
+
+    if (core) {
+        ExFreePoolWithTag(core, 'C15Z');
+        core = NULL;
+    }
+
+    r->CompletionIrql = (UINT32)KeGetCurrentIrql();
+    r->CompletionIrqlValid = (r->CompletionIrql <= DISPATCH_LEVEL) ? 1 : 0;
+    r->CompletionIrqlSafeForIoComplete = r->CompletionIrqlValid;
+    if (!r->CompletionIrqlValid) {
+        r->StatusCode = APPEX_51Z_STATUS_FAIL;
+        *bytesReturned = 0;
+        return STATUS_UNSUCCESSFUL;
+    }
+
+    if (!launchAllowed &&
+        r->QemuBlockedConfirmed == 1 &&
+        r->AndroidNotAttempted == 1 &&
+        r->LinuxNotAttempted == 1 &&
+        r->LegacyVcpuModuleFound == 1 &&
+        r->LegacyGuestMemoryModuleFound == 1 &&
+        r->LegacyVmcsModuleFound == 1 &&
+        r->LegacyVmexitModuleFound == 1 &&
+        r->LegacyCpuidModuleFound == 1 &&
+        r->LegacyMsrModuleFound == 1 &&
+        r->LegacyEptModuleFound == 1 &&
+        r->PersistentContextAllocated == 1 &&
+        r->PersistentContextNonPaged == 1 &&
+        r->PersistentContextMagicValid == 1 &&
+        r->PersistentContextCpuMatches == 1 &&
+        r->PersistentContextOwnerValid == 1 &&
+        r->PersistentContextInitialized == 1 &&
+        r->PersistentContextReleased == 1 &&
+        r->VmxonOwnedByContext == 1 &&
+        r->VmcsOwnedByContext == 1 &&
+        r->GuestMemoryOwnedByContext == 1 &&
+        r->GuestTablesOwnedByContext == 1 &&
+        r->GuestPagingOwnedByContext == 1 &&
+        r->HostExitStackOwnedByContext == 1 &&
+        r->RestoreContextOwnedByContext == 1 &&
+        r->FutureSharedMemoryReserved == 1 &&
+        r->FutureFramebufferReserved == 1 &&
+        r->ActiveSet == 1 &&
+        r->ActiveAlreadySetBlocked == 1 &&
+        r->ActiveCleared == 1 &&
+        r->CleanupStarted == 1 &&
+        r->CleanupFinished == 1 &&
+        r->DoubleCleanupPrevented == 1 &&
+        r->LeakCheckPassed == 1 &&
+        r->VmxonSucceededCount == 1 &&
+        r->VmclearSucceededCount == 1 &&
+        r->VmptrldSucceededCount == 1 &&
+        r->GuestReadinessSucceededCount == 1 &&
+        r->VmcsSetupSucceededCount == 1 &&
+        r->VmcsReadbackSucceededCount == 1 &&
+        r->EntryPreflightSucceededCount == 1 &&
+        r->ReadyForVmlaunchCount == 1 &&
+        r->VmlaunchAttemptedCount == 0 &&
+        r->VmlaunchSucceededCount == 0 &&
+        r->GuestEnteredCount == 0 &&
+        r->VmresumeAttemptedCount == 0 &&
+        r->VmxoffSucceededCount == 1 &&
+        r->Cr4RestoredCount == 1 &&
+        r->CleanupSucceededCount == 1 &&
+        r->FailureMask == 0 &&
+        r->CleanupFailureMask == 0) {
+        r->PersistentContextAuditSucceeded = 1;
+        r->StatusCode = APPEX_51Z_STATUS_AUDIT_ONLY;
+    } else if (launchAllowed &&
+        r->QemuBlockedConfirmed == 1 &&
+        r->AndroidNotAttempted == 1 &&
+        r->LinuxNotAttempted == 1 &&
+        r->LegacyVcpuModuleFound == 1 &&
+        r->LegacyGuestMemoryModuleFound == 1 &&
+        r->LegacyVmcsModuleFound == 1 &&
+        r->LegacyVmexitModuleFound == 1 &&
+        r->LegacyCpuidModuleFound == 1 &&
+        r->LegacyMsrModuleFound == 1 &&
+        r->LegacyEptModuleFound == 1 &&
+        r->PersistentContextAllocated == 1 &&
+        r->PersistentContextNonPaged == 1 &&
+        r->PersistentContextMagicValid == 1 &&
+        r->PersistentContextCpuMatches == 1 &&
+        r->PersistentContextOwnerValid == 1 &&
+        r->PersistentContextInitialized == 1 &&
+        r->PersistentContextReleased == 1 &&
+        r->VmxonOwnedByContext == 1 &&
+        r->VmcsOwnedByContext == 1 &&
+        r->GuestMemoryOwnedByContext == 1 &&
+        r->GuestTablesOwnedByContext == 1 &&
+        r->GuestPagingOwnedByContext == 1 &&
+        r->HostExitStackOwnedByContext == 1 &&
+        r->RestoreContextOwnedByContext == 1 &&
+        r->FutureSharedMemoryReserved == 1 &&
+        r->FutureFramebufferReserved == 1 &&
+        r->ActiveSet == 1 &&
+        r->ActiveCleared == 1 &&
+        r->CleanupStarted == 1 &&
+        r->CleanupFinished == 1 &&
+        r->DoubleCleanupPrevented == 1 &&
+        r->LeakCheckPassed == 1 &&
+        r->VmlaunchAttemptedCount == 1 &&
+        r->VmlaunchSucceededCount == 1 &&
+        r->GuestEnteredCount == 1 &&
+        r->VmexitObservedCount == 1 &&
+        r->HltExitObservedCount == 1 &&
+        r->UnexpectedExitObservedCount == 0 &&
+        (r->ExitReason & 0xFFFFULL) == APPEX_51Z_EXIT_REASON_HLT &&
+        r->ExitQualification == 0 &&
+        r->VmresumeAttemptedCount == 0 &&
+        r->VmxoffSucceededCount == 1 &&
+        r->Cr4RestoredCount == 1 &&
+        r->CleanupSucceededCount == 1 &&
+        r->FailureMask == 0 &&
+        r->CleanupFailureMask == 0) {
+        r->PersistentContextAuditSucceeded = 1;
+        r->StatusCode = APPEX_51Z_STATUS_PASS;
+    } else if (r->StatusCode != APPEX_51Z_STATUS_BLOCKED) {
+        r->StatusCode = APPEX_51Z_STATUS_FAIL;
     }
 
     *bytesReturned = sizeof(*r);

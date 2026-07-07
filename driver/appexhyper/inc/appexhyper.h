@@ -350,6 +350,8 @@ extern "C" {
 #define IOCTL_APPEX_51X_ENTRY2_CONCURRENCY_AUDIT CTL_CODE(FILE_DEVICE_UNKNOWN, 0x8D4, METHOD_BUFFERED, FILE_ANY_ACCESS)
 // Fase 5.1Y-VCPU0: explicit vCPU ownership audit for CPU0-only path
 #define IOCTL_APPEX_51Y_VCPU0_OWNERSHIP_AUDIT CTL_CODE(FILE_DEVICE_UNKNOWN, 0x8D5, METHOD_BUFFERED, FILE_ANY_ACCESS)
+// Fase 5.1Z-VCPU1: persistent CPU0 vCPU context integration
+#define IOCTL_APPEX_51Z_VCPU1_PERSISTENT_CONTEXT CTL_CODE(FILE_DEVICE_UNKNOWN, 0x8D6, METHOD_BUFFERED, FILE_ANY_ACCESS)
 
 // Driver version
 #define APPEX_DRIVER_VERSION_MAJOR 0
@@ -9756,6 +9758,204 @@ typedef APPEX_51Y_VCPU0_RESULT *PAPPEX_51Y_VCPU0_RESULT;
 
 NTSTATUS
 AppexHandle51yVcpu0OwnershipAudit(
+    PIRP Irp, PIO_STACK_LOCATION irpSp, ULONG inputLength, ULONG outputLength,
+    PVOID *outputBuffer, ULONG *bytesReturned
+);
+
+// ============================================================================
+// Fase 5.1Z-VCPU1: Persistent vCPU Context Integration, No VMRESUME
+// ============================================================================
+#define APPEX_51Z_VCPU1_MAGIC                   0x5A315651
+#define APPEX_51Z_VCPU1_VERSION                 1
+
+#define APPEX_51Z_STATUS_BLOCKED                0
+#define APPEX_51Z_STATUS_PASS                   1
+#define APPEX_51Z_STATUS_FAIL                   2
+#define APPEX_51Z_STATUS_AUDIT_ONLY             3
+
+#define APPEX_51Z_EXIT_REASON_HLT               12
+#define APPEX_VCPU_CONTEXT_MAGIC                0x31554356
+#define APPEX_VCPU_CONTEXT_VERSION              1
+
+typedef struct _APPEX_VCPU_CONTEXT {
+    UINT32 Magic;
+    UINT32 StructSize;
+    UINT32 Version;
+    UINT32 CpuIndex;
+
+    volatile LONG64 Active;
+    volatile LONG64 Initialized;
+    volatile LONG64 LaunchedOnce;
+    volatile LONG64 CleanupStarted;
+    volatile LONG64 CleanupFinished;
+
+    UINT64 OwnerThread;
+    UINT64 OwnerProcess;
+
+    UINT64 VmxonVa;
+    UINT64 VmxonPa;
+    UINT64 VmcsVa;
+    UINT64 VmcsPa;
+
+    UINT64 GuestCodeVa;
+    UINT64 GuestCodePa;
+    UINT64 GuestStackVa;
+    UINT64 GuestStackPa;
+    UINT64 GuestGdtVa;
+    UINT64 GuestGdtPa;
+    UINT64 GuestIdtVa;
+    UINT64 GuestIdtPa;
+    UINT64 GuestTssVa;
+    UINT64 GuestTssPa;
+    UINT64 GuestPagingVa;
+    UINT64 GuestPagingPa;
+
+    UINT64 HostExitStackVa;
+    UINT64 HostExitStackPa;
+    UINT64 HostExitRip;
+
+    UINT64 RestoreContextVa;
+
+    UINT64 LastExitReason;
+    UINT64 LastExitQualification;
+    UINT64 LastGuestRip;
+    UINT64 LastGuestRsp;
+    UINT64 LastGuestRflags;
+
+    UINT64 FutureSharedMemoryVa;
+    UINT64 FutureSharedMemoryPa;
+    UINT64 FutureFramebufferVa;
+    UINT64 FutureFramebufferPa;
+
+    UINT64 Flags;
+} APPEX_VCPU_CONTEXT;
+
+typedef APPEX_VCPU_CONTEXT *PAPPEX_VCPU_CONTEXT;
+
+typedef struct _APPEX_51Z_VCPU1_INPUT {
+    UINT32 Magic;
+    UINT32 StructSize;
+
+    UINT32 EnableVcpu1SingleShot;
+    UINT32 AcknowledgeRisk;
+
+    UINT32 RequireCpu0Only;
+    UINT32 RequirePersistentContext;
+    UINT32 RequireNoVmresume;
+    UINT32 RequireCleanup;
+
+    UINT32 RequireNoQemu;
+    UINT32 RequireNoLinux;
+    UINT32 RequireNoAndroid;
+    UINT32 RequireNoAllCpu;
+
+    UINT32 RequireNoContextLeak;
+    UINT32 RequireNoDoubleCleanup;
+    UINT32 RequireLegacyModuleAudit;
+    UINT32 Reserved;
+} APPEX_51Z_VCPU1_INPUT;
+
+typedef APPEX_51Z_VCPU1_INPUT *PAPPEX_51Z_VCPU1_INPUT;
+
+typedef struct _APPEX_51Z_VCPU1_RESULT {
+    UINT32 Magic;
+    UINT32 StructSize;
+    UINT32 StatusCode;
+    UINT32 Version;
+
+    UINT32 CpuCount;
+    UINT32 TargetCpu;
+    UINT32 TargetCpuCount;
+    UINT32 GateAllowed;
+
+    UINT32 BlockedByGate;
+    UINT32 InvalidInput;
+
+    UINT32 QemuBlockedConfirmed;
+    UINT32 AndroidNotAttempted;
+    UINT32 LinuxNotAttempted;
+
+    UINT32 LegacyVcpuModuleFound;
+    UINT32 LegacyGuestMemoryModuleFound;
+    UINT32 LegacyVmcsModuleFound;
+    UINT32 LegacyVmexitModuleFound;
+    UINT32 LegacyCpuidModuleFound;
+    UINT32 LegacyMsrModuleFound;
+    UINT32 LegacyEptModuleFound;
+
+    UINT32 PersistentContextAllocated;
+    UINT32 PersistentContextNonPaged;
+    UINT32 PersistentContextMagicValid;
+    UINT32 PersistentContextCpuMatches;
+    UINT32 PersistentContextOwnerValid;
+    UINT32 PersistentContextInitialized;
+    UINT32 PersistentContextReleased;
+
+    UINT32 VmxonOwnedByContext;
+    UINT32 VmcsOwnedByContext;
+    UINT32 GuestMemoryOwnedByContext;
+    UINT32 GuestTablesOwnedByContext;
+    UINT32 GuestPagingOwnedByContext;
+    UINT32 HostExitStackOwnedByContext;
+    UINT32 RestoreContextOwnedByContext;
+
+    UINT32 FutureSharedMemoryReserved;
+    UINT32 FutureFramebufferReserved;
+
+    UINT32 ActiveSet;
+    UINT32 ActiveAlreadySetBlocked;
+    UINT32 ActiveCleared;
+
+    UINT32 CleanupStarted;
+    UINT32 CleanupFinished;
+    UINT32 DoubleCleanupPrevented;
+    UINT32 LeakCheckPassed;
+
+    UINT32 PersistentContextAuditSucceeded;
+
+    UINT32 VmxonSucceededCount;
+    UINT32 VmclearSucceededCount;
+    UINT32 VmptrldSucceededCount;
+
+    UINT32 GuestReadinessSucceededCount;
+    UINT32 VmcsSetupSucceededCount;
+    UINT32 VmcsReadbackSucceededCount;
+    UINT32 EntryPreflightSucceededCount;
+    UINT32 ReadyForVmlaunchCount;
+
+    UINT32 VmlaunchAttemptedCount;
+    UINT32 VmlaunchSucceededCount;
+    UINT32 GuestEnteredCount;
+
+    UINT32 VmexitObservedCount;
+    UINT32 HltExitObservedCount;
+    UINT32 UnexpectedExitObservedCount;
+
+    UINT32 VmresumeAttemptedCount;
+
+    UINT32 CompletionIrql;
+    UINT32 CompletionIrqlValid;
+    UINT32 CompletionIrqlSafeForIoComplete;
+
+    UINT32 VmxoffSucceededCount;
+    UINT32 Cr4RestoredCount;
+    UINT32 CleanupSucceededCount;
+
+    UINT64 ExitReason;
+    UINT64 ExitQualification;
+    UINT64 GuestRipOnExit;
+    UINT64 GuestRspOnExit;
+    UINT64 GuestRflagsOnExit;
+    UINT64 VmxInstructionError;
+
+    UINT64 FailureMask;
+    UINT64 CleanupFailureMask;
+} APPEX_51Z_VCPU1_RESULT;
+
+typedef APPEX_51Z_VCPU1_RESULT *PAPPEX_51Z_VCPU1_RESULT;
+
+NTSTATUS
+AppexHandle51zVcpu1PersistentContext(
     PIRP Irp, PIO_STACK_LOCATION irpSp, ULONG inputLength, ULONG outputLength,
     PVOID *outputBuffer, ULONG *bytesReturned
 );
