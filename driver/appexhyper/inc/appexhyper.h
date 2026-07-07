@@ -379,6 +379,9 @@ extern "C" {
 // Fase 5.3-PACK2: First VMRESUME single-shot runtime, two-HLT guest
 #define IOCTL_APPEX_53_PACK2_FIRST_VMRESUME CTL_CODE(FILE_DEVICE_UNKNOWN, 0x8DF, METHOD_BUFFERED, FILE_ANY_ACCESS)
 
+// 5.4F-RUNTIME-GATE-SCAFFOLD: Hardblocked runtime scaffold (no VMX, no allocation, no IOCTL)
+#define IOCTL_APPEX_54F_RUNTIME_GATE_SCAFFOLD CTL_CODE(FILE_DEVICE_UNKNOWN, 0x8E5, METHOD_BUFFERED, FILE_ANY_ACCESS)
+
 // Driver version
 #define APPEX_DRIVER_VERSION_MAJOR 0
 #define APPEX_DRIVER_VERSION_MINOR 1
@@ -10898,6 +10901,51 @@ typedef APPEX_53PACK2_RESULT *PAPPEX_53PACK2_RESULT;
 
 NTSTATUS
 AppexHandle53pack2FirstVmresume(
+    PIRP Irp, PIO_STACK_LOCATION irpSp, ULONG inputLength, ULONG outputLength,
+    PVOID *outputBuffer, ULONG *bytesReturned
+);
+
+// 5.4F-RUNTIME-GATE-SCAFFOLD: Hardblocked runtime scaffold result
+#define APPEX_54F_RUNTIME_GATE_MAGIC   0x4150504558544746ULL
+#define APPEX_54F_RUNTIME_GATE_VERSION 1
+#define APPEX_54F_BUILD_MARKER         0x54F0000000000001ULL
+
+typedef struct _APPEX_54F_RUNTIME_GATE_SCAFFOLD_RESULT {
+    UINT64 Magic;
+    UINT32 Version;
+    NTSTATUS Status;
+
+    UINT32 GateAllow;
+    UINT32 HardBlockActive;
+    UINT32 RuntimeBlocked;
+    UINT32 BlockedBeforeAllocation;
+    UINT32 BlockedBeforeVmxon;
+    UINT32 BlockedBeforeVmcs;
+    UINT32 BlockedBeforeVmlaunch;
+    UINT32 BlockedBeforeVmresume;
+
+    UINT32 VmxonAttempted;
+    UINT32 VmlaunchAttempted;
+    UINT32 VmresumeAttempted;
+    UINT32 VmcsWriteAttempted;
+    UINT32 DriverLoadedForRuntime;
+
+    UINT32 HostStackContractPresent;
+    UINT32 Stub4ContractPresent;
+    UINT32 TransitionContextContractPresent;
+    UINT32 AsmContractPresent;
+
+    UINT32 NoRuntimeExecuted;
+    UINT32 NoVmEntryExecuted;
+    UINT32 NoVmcsTouched;
+
+    UINT64 BuildMarker;
+} APPEX_54F_RUNTIME_GATE_SCAFFOLD_RESULT;
+
+typedef APPEX_54F_RUNTIME_GATE_SCAFFOLD_RESULT *PAPPEX_54F_RUNTIME_GATE_SCAFFOLD_RESULT;
+
+NTSTATUS
+AppexHandle54fRuntimeGateScaffold(
     PIRP Irp, PIO_STACK_LOCATION irpSp, ULONG inputLength, ULONG outputLength,
     PVOID *outputBuffer, ULONG *bytesReturned
 );

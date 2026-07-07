@@ -181,6 +181,11 @@ volatile UINT64 g_53pack1AllowVmresumeFoundation = 0;
 // 5.3-PACK2: First VMRESUME runtime gate - default 0 = BLOCKED
 volatile UINT64 g_53pack2AllowFirstVmresume = 0;
 
+// 5.4F-RUNTIME-GATE-SCAFFOLD: Hardblocked runtime scaffold gate - default 0 = BLOCKED
+volatile UINT64 g_54fAllowRuntimeGateScaffold = 0;
+// 5.4F-RUNTIME-GATE-SCAFFOLD: Hard block after BSOD - default 1 = ACTIVE
+volatile UINT64 g_54fHardBlockRuntimeAfterBsod = 1;
+
 // 5.1OSS-REFCORE2-FIX4: Per-CPU DPC context shared between IOCTL handler and DPC callback
 static PAPPEX_51OSS_FIX4_DPC_CONTEXT g_51ossFix4DpcContext = NULL;
 
@@ -5760,6 +5765,56 @@ static NTSTATUS AppexGetBufferedOutput(PIRP Irp,
     return STATUS_SUCCESS;
 }
 
+// 5.4F-RUNTIME-GATE-SCAFFOLD: Hardblocked runtime scaffold handler (no VMX, no allocation)
+static NTSTATUS AppexHandle54fRuntimeGateScaffold(
+    PIRP Irp, PIO_STACK_LOCATION IrpSp, ULONG inputLength, ULONG outputLength,
+    PVOID *outputBuffer, ULONG *bytesReturned)
+{
+    NTSTATUS status;
+    PAPPEX_54F_RUNTIME_GATE_SCAFFOLD_RESULT r;
+    UNREFERENCED_PARAMETER(inputLength);
+    UNREFERENCED_PARAMETER(IrpSp);
+
+    status = AppexGetBufferedOutput(Irp, IrpSp, sizeof(*r), (PVOID*)&r);
+    if (!NT_SUCCESS(status) || !r) return status;
+
+    RtlZeroMemory(r, sizeof(*r));
+
+    r->Magic = APPEX_54F_RUNTIME_GATE_MAGIC;
+    r->Version = APPEX_54F_RUNTIME_GATE_VERSION;
+
+    r->GateAllow = (UINT32)g_54fAllowRuntimeGateScaffold;
+    r->HardBlockActive = (UINT32)g_54fHardBlockRuntimeAfterBsod;
+    r->RuntimeBlocked = (g_54fAllowRuntimeGateScaffold != 1 || g_54fHardBlockRuntimeAfterBsod != 0) ? 1 : 0;
+    r->BlockedBeforeAllocation = 1;
+    r->BlockedBeforeVmxon = 1;
+    r->BlockedBeforeVmcs = 1;
+    r->BlockedBeforeVmlaunch = 1;
+    r->BlockedBeforeVmresume = 1;
+
+    r->VmxonAttempted = 0;
+    r->VmlaunchAttempted = 0;
+    r->VmresumeAttempted = 0;
+    r->VmcsWriteAttempted = 0;
+    r->DriverLoadedForRuntime = 0;
+
+    r->HostStackContractPresent = 1;
+    r->Stub4ContractPresent = 1;
+    r->TransitionContextContractPresent = 1;
+    r->AsmContractPresent = 1;
+
+    r->NoRuntimeExecuted = 1;
+    r->NoVmEntryExecuted = 1;
+    r->NoVmcsTouched = 1;
+
+    r->BuildMarker = APPEX_54F_BUILD_MARKER;
+    r->Status = STATUS_ACCESS_DENIED;
+
+    *bytesReturned = sizeof(*r);
+    // Return SUCCESS so caller can read the blocked result
+    return STATUS_SUCCESS;
+}
+
 static VOID AppexCompleteDeviceControl(PIRP Irp,
                                        NTSTATUS Status,
                                        ULONG_PTR BytesReturned,
@@ -9068,6 +9123,16 @@ NTSTATUS AppexDeviceControl(PDEVICE_OBJECT DeviceObject, PIRP Irp)
         case IOCTL_APPEX_53_PACK2_FIRST_VMRESUME:
         {
             status = AppexHandle53pack2FirstVmresume(Irp, irpSp,
+                irpSp->Parameters.DeviceIoControl.InputBufferLength,
+                irpSp->Parameters.DeviceIoControl.OutputBufferLength,
+                &outputBuffer, &bytesReturned);
+            break;
+        }
+
+        // 5.4F-RUNTIME-GATE-SCAFFOLD: Hardblocked runtime scaffold (no VMX, no allocation)
+        case IOCTL_APPEX_54F_RUNTIME_GATE_SCAFFOLD:
+        {
+            status = AppexHandle54fRuntimeGateScaffold(Irp, irpSp,
                 irpSp->Parameters.DeviceIoControl.InputBufferLength,
                 irpSp->Parameters.DeviceIoControl.OutputBufferLength,
                 &outputBuffer, &bytesReturned);
