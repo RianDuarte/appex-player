@@ -348,6 +348,8 @@ extern "C" {
 #define IOCTL_APPEX_51W_ENTRY1_HARDENED_CONTEXT CTL_CODE(FILE_DEVICE_UNKNOWN, 0x8D3, METHOD_BUFFERED, FILE_ANY_ACCESS)
 // Fase 5.1X-ENTRY2: concurrency guard audit for CPU0-only VMLAUNCH path
 #define IOCTL_APPEX_51X_ENTRY2_CONCURRENCY_AUDIT CTL_CODE(FILE_DEVICE_UNKNOWN, 0x8D4, METHOD_BUFFERED, FILE_ANY_ACCESS)
+// Fase 5.1Y-VCPU0: explicit vCPU ownership audit for CPU0-only path
+#define IOCTL_APPEX_51Y_VCPU0_OWNERSHIP_AUDIT CTL_CODE(FILE_DEVICE_UNKNOWN, 0x8D5, METHOD_BUFFERED, FILE_ANY_ACCESS)
 
 // Driver version
 #define APPEX_DRIVER_VERSION_MAJOR 0
@@ -9586,6 +9588,174 @@ typedef APPEX_51X_ENTRY2_RESULT *PAPPEX_51X_ENTRY2_RESULT;
 
 NTSTATUS
 AppexHandle51xEntry2ConcurrencyAudit(
+    PIRP Irp, PIO_STACK_LOCATION irpSp, ULONG inputLength, ULONG outputLength,
+    PVOID *outputBuffer, ULONG *bytesReturned
+);
+
+// ============================================================================
+// Fase 5.1Y-VCPU0: Per-vCPU Ownership Model Audit, No VMRESUME
+// ============================================================================
+#define APPEX_51Y_VCPU0_MAGIC                   0x59304551
+#define APPEX_51Y_VCPU0_VERSION                 1
+
+#define APPEX_51Y_STATUS_BLOCKED                0
+#define APPEX_51Y_STATUS_PASS                   1
+#define APPEX_51Y_STATUS_FAIL                   2
+#define APPEX_51Y_STATUS_AUDIT_ONLY             3
+
+#define APPEX_51Y_EXIT_REASON_HLT               12
+#define APPEX_VCPU0_CONTEXT_MAGIC               0x30554356
+
+typedef struct _APPEX_VCPU0_CONTEXT {
+    UINT32 Magic;
+    UINT32 StructSize;
+    UINT32 CpuIndex;
+    UINT32 State;
+
+    UINT64 OwnerThread;
+    UINT64 OwnerProcess;
+
+    UINT64 VmxonVa;
+    UINT64 VmxonPa;
+    UINT64 VmcsVa;
+    UINT64 VmcsPa;
+
+    UINT64 GuestCodeVa;
+    UINT64 GuestCodePa;
+    UINT64 GuestStackVa;
+    UINT64 GuestStackPa;
+    UINT64 GuestGdtVa;
+    UINT64 GuestGdtPa;
+    UINT64 GuestIdtVa;
+    UINT64 GuestIdtPa;
+    UINT64 GuestTssVa;
+    UINT64 GuestTssPa;
+    UINT64 GuestPagingVa;
+    UINT64 GuestPagingPa;
+
+    UINT64 HostExitStackVa;
+    UINT64 HostExitStackPa;
+    UINT64 HostExitRip;
+
+    UINT64 RestoreContextVa;
+
+    volatile LONG64 Active;
+    volatile LONG64 CleanupStarted;
+    volatile LONG64 CleanupFinished;
+
+    UINT64 Flags;
+} APPEX_VCPU0_CONTEXT;
+
+typedef APPEX_VCPU0_CONTEXT *PAPPEX_VCPU0_CONTEXT;
+
+typedef struct _APPEX_51Y_VCPU0_INPUT {
+    UINT32 Magic;
+    UINT32 StructSize;
+
+    UINT32 EnableVcpu0OwnershipSingleShot;
+    UINT32 AcknowledgeRisk;
+
+    UINT32 RequireCpu0Only;
+    UINT32 RequireOwnershipModel;
+    UINT32 RequireNoVmresume;
+    UINT32 RequireCleanup;
+
+    UINT32 RequireNoLinux;
+    UINT32 RequireNoAndroid;
+    UINT32 RequireNoAllCpu;
+    UINT32 RequireHltExit;
+
+    UINT32 RequireNoContextLeak;
+    UINT32 RequireNoDoubleCleanup;
+    UINT32 Reserved0;
+    UINT32 Reserved1;
+} APPEX_51Y_VCPU0_INPUT;
+
+typedef APPEX_51Y_VCPU0_INPUT *PAPPEX_51Y_VCPU0_INPUT;
+
+typedef struct _APPEX_51Y_VCPU0_RESULT {
+    UINT32 Magic;
+    UINT32 StructSize;
+    UINT32 StatusCode;
+    UINT32 Version;
+
+    UINT32 CpuCount;
+    UINT32 TargetCpu;
+    UINT32 TargetCpuCount;
+    UINT32 GateAllowed;
+
+    UINT32 BlockedByGate;
+    UINT32 InvalidInput;
+
+    UINT32 VcpuContextAllocated;
+    UINT32 VcpuContextNonPaged;
+    UINT32 VcpuContextMagicValid;
+    UINT32 VcpuContextCpuMatches;
+    UINT32 VcpuContextOwnerValid;
+
+    UINT32 VmxonOwnedByVcpu;
+    UINT32 VmcsOwnedByVcpu;
+    UINT32 GuestCodeOwnedByVcpu;
+    UINT32 GuestStackOwnedByVcpu;
+    UINT32 GuestTablesOwnedByVcpu;
+    UINT32 GuestPagingOwnedByVcpu;
+    UINT32 HostExitStackOwnedByVcpu;
+    UINT32 RestoreContextOwnedByVcpu;
+
+    UINT32 ActiveSet;
+    UINT32 ActiveAlreadySetBlocked;
+    UINT32 ActiveCleared;
+
+    UINT32 CleanupStarted;
+    UINT32 CleanupFinished;
+    UINT32 DoubleCleanupPrevented;
+    UINT32 LeakCheckPassed;
+
+    UINT32 OwnershipAuditSucceeded;
+
+    UINT32 VmxonSucceededCount;
+    UINT32 VmclearSucceededCount;
+    UINT32 VmptrldSucceededCount;
+
+    UINT32 GuestReadinessSucceededCount;
+    UINT32 VmcsSetupSucceededCount;
+    UINT32 VmcsReadbackSucceededCount;
+    UINT32 EntryPreflightSucceededCount;
+    UINT32 ReadyForVmlaunchCount;
+
+    UINT32 VmlaunchAttemptedCount;
+    UINT32 VmlaunchSucceededCount;
+    UINT32 GuestEnteredCount;
+
+    UINT32 VmexitObservedCount;
+    UINT32 HltExitObservedCount;
+    UINT32 UnexpectedExitObservedCount;
+
+    UINT32 VmresumeAttemptedCount;
+
+    UINT32 CompletionIrql;
+    UINT32 CompletionIrqlValid;
+    UINT32 CompletionIrqlSafeForIoComplete;
+
+    UINT32 VmxoffSucceededCount;
+    UINT32 Cr4RestoredCount;
+    UINT32 CleanupSucceededCount;
+
+    UINT64 ExitReason;
+    UINT64 ExitQualification;
+    UINT64 GuestRipOnExit;
+    UINT64 GuestRspOnExit;
+    UINT64 GuestRflagsOnExit;
+    UINT64 VmxInstructionError;
+
+    UINT64 FailureMask;
+    UINT64 CleanupFailureMask;
+} APPEX_51Y_VCPU0_RESULT;
+
+typedef APPEX_51Y_VCPU0_RESULT *PAPPEX_51Y_VCPU0_RESULT;
+
+NTSTATUS
+AppexHandle51yVcpu0OwnershipAudit(
     PIRP Irp, PIO_STACK_LOCATION irpSp, ULONG inputLength, ULONG outputLength,
     PVOID *outputBuffer, ULONG *bytesReturned
 );

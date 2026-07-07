@@ -139,6 +139,9 @@ volatile UINT64 g_51wAllowEntry1HardenedContext = 0;
 // 5.1X-ENTRY2: concurrency guard audit gate - default 0 = BLOCKED
 volatile UINT64 g_51xAllowEntry2ConcurrencyAudit = 0;
 
+// 5.1Y-VCPU0: vCPU ownership model audit gate - default 0 = BLOCKED
+volatile UINT64 g_51yAllowVcpu0OwnershipAudit = 0;
+
 // 5.1OSS-REFCORE2-FIX4: Per-CPU DPC context shared between IOCTL handler and DPC callback
 static PAPPEX_51OSS_FIX4_DPC_CONTEXT g_51ossFix4DpcContext = NULL;
 
@@ -344,6 +347,13 @@ AppexHandle51wEntry1HardenedContext(
 // 5.1X-ENTRY2: concurrency guard audit (defined in appex_51v_entry0.c)
 NTSTATUS
 AppexHandle51xEntry2ConcurrencyAudit(
+    PIRP Irp, PIO_STACK_LOCATION irpSp, ULONG inputLength, ULONG outputLength,
+    PVOID *outputBuffer, ULONG *bytesReturned
+);
+
+// 5.1Y-VCPU0: explicit vCPU ownership model audit (defined in appex_51v_entry0.c)
+NTSTATUS
+AppexHandle51yVcpu0OwnershipAudit(
     PIRP Irp, PIO_STACK_LOCATION irpSp, ULONG inputLength, ULONG outputLength,
     PVOID *outputBuffer, ULONG *bytesReturned
 );
@@ -8843,6 +8853,16 @@ NTSTATUS AppexDeviceControl(PDEVICE_OBJECT DeviceObject, PIRP Irp)
         case IOCTL_APPEX_51X_ENTRY2_CONCURRENCY_AUDIT:
         {
             status = AppexHandle51xEntry2ConcurrencyAudit(Irp, irpSp,
+                irpSp->Parameters.DeviceIoControl.InputBufferLength,
+                irpSp->Parameters.DeviceIoControl.OutputBufferLength,
+                &outputBuffer, &bytesReturned);
+            break;
+        }
+
+        // 5.1Y-VCPU0: explicit vCPU ownership audit, CPU0-only
+        case IOCTL_APPEX_51Y_VCPU0_OWNERSHIP_AUDIT:
+        {
+            status = AppexHandle51yVcpu0OwnershipAudit(Irp, irpSp,
                 irpSp->Parameters.DeviceIoControl.InputBufferLength,
                 irpSp->Parameters.DeviceIoControl.OutputBufferLength,
                 &outputBuffer, &bytesReturned);
