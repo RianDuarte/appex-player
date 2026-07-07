@@ -294,79 +294,9 @@ typedef struct _APPEX_BOOTFAST_3B2_INPUT {
 
 typedef APPEX_BOOTFAST_3B2_INPUT *PAPPEX_BOOTFAST_3B2_INPUT;
 
-typedef struct _APPEX_BOOTFAST_3B2_RUNTIME_RESULT {
-    UINT32 Version;
-    UINT32 Size;
-    UINT32 GateInitial;
-    UINT32 HardBlockInitial;
-    UINT32 CpuIndex;
-    UINT32 PassiveLevelObserved;
-    UINT32 AffinityPinned;
-    UINT32 GuestContractValid;
-    UINT32 VmcsPreflightValid;
-    UINT32 HostVaRipRspBlocked;
-    UINT32 HostStateReuseBlocked;
-    UINT32 VmxonAttempted;
-    UINT32 VmxonSucceeded;
-    UINT32 VmcsAllocated;
-    UINT32 VmclearAttempted;
-    UINT32 VmclearSucceeded;
-    UINT32 VmptrldAttempted;
-    UINT32 VmptrldSucceeded;
-    UINT32 GuestMemoryAllocated;
-    UINT32 GuestGdtInstalled;
-    UINT32 GuestTssInstalled;
-    UINT32 Guest1HltInstalled;
-    UINT32 VmwriteAttempted;
-    UINT32 VmwriteSucceeded;
-    UINT32 VmwriteFailedCount;
-    UINT32 VmlaunchAttempted;
-    UINT32 VmlaunchSucceeded;
-    UINT32 VmexitObserved;
-    UINT32 VmexitReason;
-    UINT32 HltExitObserved;
-    UINT32 VmresumeAttempted;
-    UINT32 LoopEntered;
-    UINT32 FourHltUsed;
-    UINT32 VmxoffAttempted;
-    UINT32 VmxoffSucceeded;
-    UINT32 CleanupStarted;
-    UINT32 CleanupCompleted;
-    UINT32 ResourcesFreed;
-    UINT32 GateFinal;
-    UINT32 HardBlockFinal;
-    NTSTATUS Status;
-    UINT32 AbortReason;
-    UINT64 VmInstructionError;
-    UINT64 ExitQualification;
-    UINT64 GuestRip;
-    UINT64 GuestRsp;
-    UINT64 GuestCr0;
-    UINT64 GuestCr3;
-    UINT64 GuestCr4;
-    UINT64 GuestEfer;
-    UINT64 Cr0Fixed0;
-    UINT64 Cr0Fixed1;
-    UINT64 Cr4Fixed0;
-    UINT64 Cr4Fixed1;
-    UINT64 GuestCr0Raw;
-    UINT64 GuestCr0Fixed;
-    UINT64 GuestCr4Raw;
-    UINT64 GuestCr4Fixed;
-    UINT32 GuestCsAccessRights;
-    UINT32 GuestDsAccessRights;
-    UINT32 GuestEsAccessRights;
-    UINT32 GuestSsAccessRights;
-    UINT32 GuestTrAccessRights;
-    UINT32 GuestLdtrAccessRights;
-    UINT64 GuestGdtrBase;
-    UINT16 GuestGdtrLimit;
-    UINT64 GuestIdtrBase;
-    UINT16 GuestIdtrLimit;
-    UINT32 GuestStateDiagValid;
-    UINT32 GuestStateDiagBlockedReason;
-} APPEX_BOOTFAST_3B2_RUNTIME_RESULT;
-
+// ABI-safe shared struct for kernel<->user-mode communication.
+// Uses pack(4) to ensure identical layout across compile boundaries.
+#include "appex_bootfast_3b2_runtime_result.h"
 typedef APPEX_BOOTFAST_3B2_RUNTIME_RESULT *PAPPEX_BOOTFAST_3B2_RUNTIME_RESULT;
 
 #if defined(_KERNEL_MODE) || defined(_NTDDK_)

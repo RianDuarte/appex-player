@@ -19,6 +19,7 @@
 #ifndef _In_reads_
 #define _In_reads_(n)
 #endif
+#if !defined(_INC_WINDOWS) && !defined(_WINDOWS_)
 typedef void *PVOID;
 typedef uint8_t BOOLEAN;
 typedef uint8_t UINT8;
@@ -30,6 +31,7 @@ typedef uint32_t UINT32;
 typedef uint64_t UINT64;
 typedef uintptr_t ULONG_PTR;
 typedef void VOID;
+#endif
 typedef struct _PHYSICAL_ADDRESS {
     int64_t QuadPart;
 } PHYSICAL_ADDRESS;

@@ -13,6 +13,7 @@
 #ifndef _Inout_
 #define _Inout_
 #endif
+#if !defined(_INC_WINDOWS) && !defined(_WINDOWS_)
 typedef void *PVOID;
 typedef uint8_t BOOLEAN;
 typedef int32_t NTSTATUS;
@@ -22,6 +23,7 @@ typedef uint32_t UINT32;
 typedef uint64_t UINT64;
 typedef uintptr_t ULONG_PTR;
 typedef void VOID;
+#endif
 #ifndef TRUE
 #define TRUE 1
 #define FALSE 0

@@ -3,6 +3,7 @@
 #include "inc/appex_bootfast_guest_contract.h"
 #include "inc/appex_bootfast_3b2_vmcs_plan.h"
 #include "inc/appex_bootfast_3b2_vmentry_diag.h"
+#include "inc/appex_bootfast_3b2_identity_paging.h"
 #include "inc/appex_ref_vmx.h"
 #include "inc/appex_ref_controls.h"
 #include "inc/appex_ref_vmcs.h"
@@ -277,14 +278,42 @@ AppexBootfast3b2RunVmlaunch1HltOnce(
         RtlZeroMemory((UINT8*)guestMemory + APPEX_BOOTFAST_3B2_TSS_GPA_OFFSET, APPEX_BOOTFAST_3B2_TSS_SIZE);
         Result->GuestTssInstalled = 1;
 
+        {
+            APPEX_BOOTFAST_3B2_IDENTITY_PAGING_LAYOUT pagingLayout;
+            UINT64 pml4Gpa = guestGpa + APPEX_BOOTFAST_3B2_PML4_OFFSET;
+            UINT64 pdptGpa = guestGpa + APPEX_BOOTFAST_3B2_PDPT_OFFSET;
+            UINT64 pdGpa = guestGpa + APPEX_BOOTFAST_3B2_PD_OFFSET;
+
+            contractStatus = AppexBootfast3b2BuildIdentityPagingLayoutOffline(
+                &pagingLayout, pml4Gpa, pdptGpa, pdGpa, guestGpa, APPEX_BOOTFAST_3B2_PAGE_2MB);
+            if (NT_SUCCESS(contractStatus) && pagingLayout.Valid) {
+                contractStatus = AppexBootfast3b2InstallIdentityPagingTables(
+                    &pagingLayout, guestMemory, APPEX_BOOTFAST_3B2_GUEST_SIZE, guestGpa);
+            }
+            Result->Pml4Gpa = pml4Gpa;
+            Result->PdptGpa = pdptGpa;
+            Result->PdGpa = pdGpa;
+            Result->IdentitySize = APPEX_BOOTFAST_3B2_PAGE_2MB;
+            Result->IdentityPagingInstalled = (pagingLayout.Valid && pagingLayout.Cr3Ready) ? 1 : 0;
+            Result->IdentityPagingValid = AppexBootfast3b2ValidateIdentityPagingLayout(&pagingLayout) ? 1 : 0;
+
+            if (Result->IdentityPagingValid) {
+                guestContract.GuestCr3 = pagingLayout.GuestCr3;
+            } else {
+                Result->AbortReason = APPEX_BOOTFAST_ABORT_BAD_STATE;
+                status = STATUS_UNSUCCESSFUL;
+                goto cleanup;
+            }
+        }
+
         guestContract.GdtrBase = gdtGpa;
         guestContract.GdtrLimit = (UINT16)(APPEX_BOOTFAST_3B2_GDT_SIZE - 1);
         guestContract.IdtrBase = 0;
         guestContract.IdtrLimit = 0xFFFF;
         guestContract.TrSelector = gdtPlan.TssSelector;
-        guestContract.GuestCr0 = AppexRefAdjustCr0(0x21ULL);
+        guestContract.GuestCr0 = AppexRefAdjustCr0(0x80000021ULL);
         guestContract.GuestCr3 = 0;
-        guestContract.GuestCr4 = AppexRefAdjustCr4(0);
+        guestContract.GuestCr4 = AppexRefAdjustCr4(0x20);
         guestContract.UsesHostCr3 = 0;
         guestContract.UsesHostGdtr = 0;
         guestContract.UsesHostIdtr = 0;
@@ -357,6 +386,43 @@ AppexBootfast3b2RunVmlaunch1HltOnce(
             Result->GuestGdtrLimit = guestContract.GdtrLimit;
             Result->GuestIdtrBase = guestContract.IdtrBase;
             Result->GuestIdtrLimit = guestContract.IdtrLimit;
+
+            {
+                APPEX_BOOTFAST_3B2_FIXED_BITS fixedBits;
+                APPEX_BOOTFAST_3B2_GUEST_STATE_DIAG stateDiag;
+                UINT64 cr0Fixed0, cr0Fixed1, cr4Fixed0, cr4Fixed1;
+
+                cr0Fixed0 = __readmsr(0x486);
+                cr0Fixed1 = __readmsr(0x487);
+                cr4Fixed0 = __readmsr(0x488);
+                cr4Fixed1 = __readmsr(0x489);
+
+                fixedBits.Cr0Fixed0 = cr0Fixed0;
+                fixedBits.Cr0Fixed1 = cr0Fixed1;
+                fixedBits.Cr4Fixed0 = cr4Fixed0;
+                fixedBits.Cr4Fixed1 = cr4Fixed1;
+                fixedBits.Valid = 1;
+
+                Result->Cr0Fixed0 = cr0Fixed0;
+                Result->Cr0Fixed1 = cr0Fixed1;
+                Result->Cr4Fixed0 = cr4Fixed0;
+                Result->Cr4Fixed1 = cr4Fixed1;
+
+                contractStatus = AppexBootfast3b2BuildGuestStateDiagOffline(
+                    &stateDiag, &fixedBits,
+                    guestContract.GuestCr0, guestContract.GuestCr4,
+                    guestContract.GuestCr3, guestContract.GuestRip,
+                    guestContract.GuestRsp, 0, 0);
+
+                Result->GuestStateDiagValid = stateDiag.OverallValid;
+                Result->GuestStateDiagBlockedReason = stateDiag.BlockedReason;
+
+                if (!AppexBootfast3b2IsGuestStateValidForVmEntryOffline(&stateDiag)) {
+                    Result->AbortReason = APPEX_BOOTFAST_ABORT_BAD_STATE;
+                    status = STATUS_UNSUCCESSFUL;
+                    goto cleanup;
+                }
+            }
         }
     }
 
