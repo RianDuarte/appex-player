@@ -1,0 +1,155 @@
+#pragma once
+
+#include <ntddk.h>
+#include "appexhyper.h"
+
+// Forward declarations from appex_51v_entry0.c lifecycle functions
+VOID
+AppexVcpuContextInitCpu0(
+    PAPPEX_VCPU_CONTEXT Context
+);
+
+VOID
+AppexVcpuContextInitResource(
+    PAPPEX_VCPU_CONTEXT Context,
+    PAPPEX_VCPU_RESOURCE Resource,
+    PVOID RawVa,
+    PVOID Va,
+    UINT64 Pa,
+    UINT64 Size,
+    UINT64 Alignment
+);
+
+BOOLEAN
+AppexVcpuContextAllocateLowPage(
+    PAPPEX_VCPU_CONTEXT Context,
+    PAPPEX_VCPU_RESOURCE Resource,
+    PVOID *Va
+);
+
+BOOLEAN
+AppexVcpuContextAllocateAlignedRegion(
+    PAPPEX_VCPU_CONTEXT Context,
+    PAPPEX_VCPU_RESOURCE Resource,
+    ULONG Tag,
+    UINT64 Size,
+    UINT64 Alignment,
+    PVOID *RawVa,
+    PVOID *AlignedVa
+);
+
+BOOLEAN
+AppexVcpuContextAllocatePoolResource(
+    PAPPEX_VCPU_CONTEXT Context,
+    PAPPEX_VCPU_RESOURCE Resource,
+    ULONG Tag,
+    UINT64 Size,
+    UINT64 Alignment,
+    PVOID *Va
+);
+
+BOOLEAN
+AppexVcpuContextAllocateResources(
+    PAPPEX_VCPU_CONTEXT Context,
+    PAPPEX_51V_ENTRY0_RESULT Result,
+    UINT32 Cpu,
+    PVOID *VmxonRaw,
+    PVOID *VmcsRaw,
+    PVOID *GuestCode,
+    PVOID *GuestStack,
+    PVOID *GuestGdt,
+    PVOID *GuestIdt,
+    PVOID *GuestTss,
+    PVOID *GuestPaging,
+    PVOID *HostExitStack,
+    PAPPEX_VMLAUNCH_RESTORE_CONTEXT *RestoreContext
+);
+
+BOOLEAN
+AppexVcpuContextPrepareGuest(
+    PAPPEX_VCPU_CONTEXT Context,
+    PAPPEX_51V_ENTRY0_RESULT Result,
+    UINT32 Cpu,
+    PVOID GuestCode,
+    PVOID GuestStack,
+    PVOID GuestGdt,
+    PVOID GuestIdt,
+    PVOID GuestTss,
+    PVOID GuestPaging,
+    PVOID HostExitStack,
+    PVOID HostExitRip
+);
+
+BOOLEAN
+AppexVcpuContextPrepareVmcs(
+    PAPPEX_VCPU_CONTEXT Context
+);
+
+VOID
+AppexVcpuContextReleaseOne(
+    PAPPEX_VCPU_RESOURCE Resource,
+    BOOLEAN Contiguous,
+    ULONG PoolTag
+);
+
+VOID
+AppexVcpuContextReleaseResources(
+    PAPPEX_VCPU_CONTEXT Context,
+    PAPPEX_51V_ENTRY0_RESULT Result
+);
+
+VOID
+AppexVcpuContextCleanup(
+    PAPPEX_VCPU_CONTEXT Context,
+    PAPPEX_51V_ENTRY0_RESULT Result
+);
+
+BOOLEAN
+AppexVcpuContextLeakCheck(
+    PAPPEX_VCPU_CONTEXT Context
+);
+
+PVOID
+Appex51vAllocLowPage(
+    VOID
+);
+
+BOOLEAN
+Appex51vIsLowAlignedPa(
+    UINT64 Pa
+);
+
+// 5.2B-5.2F shared memory lifecycle functions
+BOOLEAN
+Appex52b52fAllocateSharedMemory(
+    PAPPEX_VCPU_CONTEXT Context
+);
+
+VOID
+Appex52b52fFreeSharedMemory(
+    PAPPEX_VCPU_CONTEXT Context
+);
+
+BOOLEAN
+Appex52b52fPatchGuestStubForMagicWrite(
+    PVOID GuestCode,
+    PAPPEX_GUEST_SHARED_PAGE SharedPage,
+    UINT32 *PatchSize
+);
+
+BOOLEAN
+Appex52b52fAuditGuestStubEncoding(
+    UINT32 *PatchSize,
+    BOOLEAN *KeepsCliBeforeHlt,
+    BOOLEAN *UsesPhysicalAddress,
+    BOOLEAN *UsesValid32BitEncoding
+);
+
+BOOLEAN
+Appex52b52fValidateSharedMemory(
+    PAPPEX_GUEST_SHARED_PAGE SharedPage,
+    UINT64 *ObservedMagic,
+    UINT64 *ObservedVersion,
+    UINT64 *ObservedSequence,
+    UINT64 *ObservedGuestState
+);

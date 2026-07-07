@@ -148,6 +148,9 @@ volatile UINT64 g_51zAllowVcpu1PersistentContext = 0;
 // 5.2A-VCPU2: persistent vCPU resource allocator gate - default 0 = BLOCKED
 volatile UINT64 g_52aAllowVcpu2ResourceAllocators = 0;
 
+// 5.2B-5.2F: Shared memory magic write path gate - default 0 = BLOCKED
+volatile UINT64 g_52b52fAllowShmMagic = 0;
+
 // 5.1OSS-REFCORE2-FIX4: Per-CPU DPC context shared between IOCTL handler and DPC callback
 static PAPPEX_51OSS_FIX4_DPC_CONTEXT g_51ossFix4DpcContext = NULL;
 
@@ -8903,6 +8906,16 @@ NTSTATUS AppexDeviceControl(PDEVICE_OBJECT DeviceObject, PIRP Irp)
         case IOCTL_APPEX_52A_VCPU2_RESOURCE_ALLOCATORS:
         {
             status = AppexHandle52aVcpu2ResourceAllocators(Irp, irpSp,
+                irpSp->Parameters.DeviceIoControl.InputBufferLength,
+                irpSp->Parameters.DeviceIoControl.OutputBufferLength,
+                &outputBuffer, &bytesReturned);
+            break;
+        }
+
+        // 5.2B-5.2F: Shared memory magic write path, CPU0-only, no VMRESUME
+        case IOCTL_APPEX_52B_52F_SHM_MAGIC:
+        {
+            status = AppexHandle52b52fShmMagic(Irp, irpSp,
                 irpSp->Parameters.DeviceIoControl.InputBufferLength,
                 irpSp->Parameters.DeviceIoControl.OutputBufferLength,
                 &outputBuffer, &bytesReturned);

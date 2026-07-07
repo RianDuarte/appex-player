@@ -355,6 +355,9 @@ extern "C" {
 // Fase 5.2A-VCPU2: persistent CPU0 vCPU resource allocators
 #define IOCTL_APPEX_52A_VCPU2_RESOURCE_ALLOCATORS CTL_CODE(FILE_DEVICE_UNKNOWN, 0x8D7, METHOD_BUFFERED, FILE_ANY_ACCESS)
 
+// Fase 5.2B-5.2F: Shared memory magic write path, no VMRESUME
+#define IOCTL_APPEX_52B_52F_SHM_MAGIC CTL_CODE(FILE_DEVICE_UNKNOWN, 0x8D8, METHOD_BUFFERED, FILE_ANY_ACCESS)
+
 // Driver version
 #define APPEX_DRIVER_VERSION_MAJOR 0
 #define APPEX_DRIVER_VERSION_MINOR 1
@@ -9844,6 +9847,10 @@ typedef struct _APPEX_VCPU_CONTEXT {
     UINT64 FutureFramebufferVa;
     UINT64 FutureFramebufferPa;
 
+    UINT64 SharedMemoryVa;
+    UINT64 SharedMemoryPa;
+    UINT64 SharedMemorySize;
+
     UINT64 Flags;
 
     APPEX_VCPU_RESOURCE VmxonResource;
@@ -9856,6 +9863,7 @@ typedef struct _APPEX_VCPU_CONTEXT {
     APPEX_VCPU_RESOURCE GuestPagingResource;
     APPEX_VCPU_RESOURCE HostExitStackResource;
     APPEX_VCPU_RESOURCE RestoreContextResource;
+    APPEX_VCPU_RESOURCE SharedMemoryResource;
 } APPEX_VCPU_CONTEXT;
 
 typedef APPEX_VCPU_CONTEXT *PAPPEX_VCPU_CONTEXT;
@@ -10126,6 +10134,176 @@ typedef APPEX_52A_VCPU2_RESULT *PAPPEX_52A_VCPU2_RESULT;
 
 NTSTATUS
 AppexHandle52aVcpu2ResourceAllocators(
+    PIRP Irp, PIO_STACK_LOCATION irpSp, ULONG inputLength, ULONG outputLength,
+    PVOID *outputBuffer, ULONG *bytesReturned
+);
+
+// ============================================================================
+// Fase 5.2B-5.2F: Shared Memory Magic Write Path, No VMRESUME
+// ============================================================================
+#define APPEX_52B52F_MAGIC                      0x524D4853
+#define APPEX_52B52F_VERSION                    1
+
+#define APPEX_52B52F_STATUS_BLOCKED             0
+#define APPEX_52B52F_STATUS_PASS                1
+#define APPEX_52B52F_STATUS_FAIL                2
+#define APPEX_52B52F_STATUS_AUDIT_ONLY          3
+
+#define APPEX_SHM_MAGIC_EXPECTED                0x415050455853484DULL
+
+typedef struct _APPEX_GUEST_SHARED_PAGE {
+    volatile UINT64 Magic;
+    volatile UINT64 Version;
+    volatile UINT64 Sequence;
+    volatile UINT64 GuestState;
+    volatile UINT64 ExitReasonSeenByGuest;
+    volatile UINT64 LastGuestRip;
+    volatile UINT64 LastGuestRsp;
+    volatile UINT64 Reserved[57];
+} APPEX_GUEST_SHARED_PAGE;
+
+typedef APPEX_GUEST_SHARED_PAGE *PAPPEX_GUEST_SHARED_PAGE;
+
+extern volatile UINT64 g_52b52fAllowShmMagic;
+
+typedef struct _APPEX_52B52F_INPUT {
+    UINT32 Magic;
+    UINT32 StructSize;
+
+    UINT32 EnableShmMagicSingleShot;
+    UINT32 AcknowledgeRisk;
+
+    UINT32 RequireCpu0Only;
+    UINT32 RequirePersistentLifecycleModule;
+    UINT32 RequireSharedMemory;
+    UINT32 RequireGuestMagicWrite;
+
+    UINT32 RequireHostReadback;
+    UINT32 RequireNoVmresume;
+    UINT32 RequireNoQemu;
+    UINT32 RequireNoLinux;
+
+    UINT32 RequireNoAndroid;
+    UINT32 RequireNoAllCpu;
+    UINT32 RequireLeakCheck;
+    UINT32 RequireNoDoubleCleanup;
+} APPEX_52B52F_INPUT;
+
+typedef APPEX_52B52F_INPUT *PAPPEX_52B52F_INPUT;
+
+typedef struct _APPEX_52B52F_RESULT {
+    UINT32 Magic;
+    UINT32 StructSize;
+    UINT32 StatusCode;
+
+    UINT32 CpuCount;
+    UINT32 TargetCpu;
+    UINT32 TargetCpuCount;
+
+    UINT32 BlockedByGate;
+    UINT32 InvalidInput;
+
+    UINT32 QemuBlockedConfirmed;
+    UINT32 AndroidNotAttempted;
+    UINT32 LinuxNotAttempted;
+    UINT32 AllCpuNotAttempted;
+
+    UINT32 PersistentLifecycleModulePresent;
+    UINT32 PersistentContextAllocated;
+    UINT32 PersistentContextNonPaged;
+    UINT32 PersistentAllocatorsReady;
+
+    UINT32 SharedMemoryAllocated;
+    UINT32 SharedMemoryNonPaged;
+    UINT32 SharedMemoryPhysicalValid;
+    UINT32 SharedMemoryMappedForGuest;
+    UINT32 SharedMemoryZeroedBeforeLaunch;
+    UINT32 SharedMemoryOwnedByContext;
+    UINT32 SharedMemoryFreedByContext;
+    UINT32 SharedMemoryPaBelow4G;
+    UINT32 SharedMemoryIdentityMapped;
+    UINT32 SharedMemoryNotReadAfterFree;
+
+    UINT32 GuestStubPatchedForShm;
+    UINT32 GuestMagicWritePlanned;
+    UINT32 GuestMagicWriteValidated;
+    UINT32 GuestSequenceValidated;
+    UINT32 HostReadbackValidated;
+    UINT32 GuestStubKeepsCliBeforeHlt;
+    UINT32 GuestStubUsesPhysicalAddress;
+    UINT32 GuestStubUsesValid32BitEncoding;
+
+    UINT32 FutureFramebufferStillReservedOnly;
+
+    UINT32 ActiveSet;
+    UINT32 ActiveAlreadySetBlocked;
+    UINT32 ActiveCleared;
+    UINT32 GlobalLaunchGuardUsed;
+    UINT32 GlobalLaunchGuardCleared;
+
+    UINT32 CleanupStarted;
+    UINT32 CleanupFinished;
+    UINT32 DoubleCleanupPrevented;
+    UINT32 LeakCheckPassed;
+    UINT32 CleanupAllFailurePathsCovered;
+    UINT32 NoPageableMemoryUsed;
+    UINT32 RuntimeBlockedDueToFixMode;
+
+    UINT32 Legacy52aCompatibilityPassed;
+    UINT32 Regression51zPassed;
+
+    UINT32 VmxonSucceededCount;
+    UINT32 VmclearSucceededCount;
+    UINT32 VmptrldSucceededCount;
+
+    UINT32 GuestReadinessSucceededCount;
+    UINT32 VmcsSetupSucceededCount;
+    UINT32 EntryPreflightSucceededCount;
+    UINT32 ReadyForVmlaunchCount;
+
+    UINT32 VmlaunchAttemptedCount;
+    UINT32 VmlaunchSucceededCount;
+    UINT32 GuestEnteredCount;
+
+    UINT32 VmexitObservedCount;
+    UINT32 HltExitObservedCount;
+    UINT32 UnexpectedExitObservedCount;
+
+    UINT32 VmresumeAttemptedCount;
+
+    UINT32 CompletionIrql;
+    UINT32 CompletionIrqlValid;
+    UINT32 CompletionIrqlSafeForIoComplete;
+
+    UINT32 VmxoffSucceededCount;
+    UINT32 Cr4RestoredCount;
+    UINT32 CleanupSucceededCount;
+
+    UINT64 SharedMemoryVa;
+    UINT64 SharedMemoryPa;
+    UINT64 SharedMemorySize;
+
+    UINT64 ExpectedMagic;
+    UINT64 ObservedMagic;
+    UINT64 ObservedVersion;
+    UINT64 ObservedSequence;
+    UINT64 ObservedGuestState;
+
+    UINT64 ExitReason;
+    UINT64 ExitQualification;
+    UINT64 GuestRipOnExit;
+    UINT64 GuestRspOnExit;
+    UINT64 GuestRflagsOnExit;
+    UINT64 VmxInstructionError;
+
+    UINT64 FailureMask;
+    UINT64 CleanupFailureMask;
+} APPEX_52B52F_RESULT;
+
+typedef APPEX_52B52F_RESULT *PAPPEX_52B52F_RESULT;
+
+NTSTATUS
+AppexHandle52b52fShmMagic(
     PIRP Irp, PIO_STACK_LOCATION irpSp, ULONG inputLength, ULONG outputLength,
     PVOID *outputBuffer, ULONG *bytesReturned
 );
