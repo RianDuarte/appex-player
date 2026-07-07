@@ -123,7 +123,8 @@ typedef struct _APPEX_BOOTFAST_3B2_VMCS_FIELD_PLAN {
 NTSTATUS
 AppexBootfast3b2BuildGdtPlanOffline(
     _Out_ APPEX_BOOTFAST_3B2_GDT_PLAN* Gdt,
-    _In_ UINT64 GuestGdtGpa
+    _In_ UINT64 GuestGdtGpa,
+    _In_ UINT64 GuestTssGpa
 );
 
 NTSTATUS

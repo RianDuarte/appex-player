@@ -29,7 +29,7 @@ static void TestGdtPlan()
     APPEX_BOOTFAST_3B2_GDT_PLAN gdt;
     NTSTATUS status;
 
-    status = AppexBootfast3b2BuildGdtPlanOffline(&gdt, 0x101000);
+    status = AppexBootfast3b2BuildGdtPlanOffline(&gdt, 0x101000, 0x101100);
     Check(status >= 0, "GDT plan build success");
     Check(gdt.Valid == 1, "GDT valid");
     Check(gdt.GuestGdtGpa == 0x101000, "GDT GPA set");
@@ -45,10 +45,10 @@ static void TestGdtPlan()
     Check(gdt.CodeDescriptor != 0, "code desc non-zero");
     Check(gdt.DataDescriptor != 0, "data desc non-zero");
 
-    status = AppexBootfast3b2BuildGdtPlanOffline(nullptr, 0x101000);
+    status = AppexBootfast3b2BuildGdtPlanOffline(nullptr, 0x101000, 0x101100);
     Check(status < 0, "null GDT blocked");
 
-    status = AppexBootfast3b2BuildGdtPlanOffline(&gdt, 0);
+    status = AppexBootfast3b2BuildGdtPlanOffline(&gdt, 0, 0x101100);
     Check(status < 0, "zero GPA blocked");
 }
 
@@ -134,7 +134,7 @@ static void TestProtectedModeFlat()
     status = AppexBootfastGuestBuildFlatProtectedModeContractOffline(&guest, &mem);
     Check(status >= 0, "PM: guest state built");
 
-    status = AppexBootfast3b2BuildGdtPlanOffline(&gdt, 0x101000);
+    status = AppexBootfast3b2BuildGdtPlanOffline(&gdt, 0x101000, 0x101100);
     Check(status >= 0, "PM: GDT plan built");
 
     status = AppexBootfast3b2BuildTssPlanOffline(&tss, 0x101100);
@@ -203,7 +203,7 @@ static void TestRejectHostVa()
     status = AppexBootfastGuestBuildFlatProtectedModeContractOffline(&guest, &mem);
     Check(status >= 0, "HV: guest built");
 
-    status = AppexBootfast3b2BuildGdtPlanOffline(&gdt, 0x101000);
+    status = AppexBootfast3b2BuildGdtPlanOffline(&gdt, 0x101000, 0x101100);
     status = AppexBootfast3b2BuildTssPlanOffline(&tss, 0x101100);
     status = AppexBootfast3b2BuildControlPlanOffline(&ctrl, 0, 0xFFFFFFFF,
         0, 0x00000080, 0, 0xFFFFFFFF, 0, 0xFFFFFFFF);
@@ -245,7 +245,7 @@ static void TestRejectHostStateReuse()
 
     status = AppexBootfastGuestBuild1HltMemoryContractOffline(&mem, buffer, fakePa, sizeof(buffer));
     status = AppexBootfastGuestBuildFlatProtectedModeContractOffline(&guest, &mem);
-    status = AppexBootfast3b2BuildGdtPlanOffline(&gdt, 0x101000);
+    status = AppexBootfast3b2BuildGdtPlanOffline(&gdt, 0x101000, 0x101100);
     status = AppexBootfast3b2BuildTssPlanOffline(&tss, 0x101100);
     status = AppexBootfast3b2BuildControlPlanOffline(&ctrl, 0, 0xFFFFFFFF,
         0, 0x00000080, 0, 0xFFFFFFFF, 0, 0xFFFFFFFF);
@@ -293,7 +293,7 @@ static void TestVmcsFieldPlan()
 
     status = AppexBootfastGuestBuild1HltMemoryContractOffline(&mem, buffer, fakePa, sizeof(buffer));
     status = AppexBootfastGuestBuildFlatProtectedModeContractOffline(&guest, &mem);
-    status = AppexBootfast3b2BuildGdtPlanOffline(&gdt, 0x101000);
+    status = AppexBootfast3b2BuildGdtPlanOffline(&gdt, 0x101000, 0x101100);
     status = AppexBootfast3b2BuildTssPlanOffline(&tss, 0x101100);
     status = AppexBootfast3b2BuildControlPlanOffline(&ctrl, 0, 0xFFFFFFFF,
         0, 0x00000080, 0, 0xFFFFFFFF, 0, 0xFFFFFFFF);
@@ -357,7 +357,7 @@ static void TestSafeForVmlaunch()
 
     status = AppexBootfastGuestBuild1HltMemoryContractOffline(&mem, buffer, fakePa, sizeof(buffer));
     status = AppexBootfastGuestBuildFlatProtectedModeContractOffline(&guest, &mem);
-    status = AppexBootfast3b2BuildGdtPlanOffline(&gdt, 0x101000);
+    status = AppexBootfast3b2BuildGdtPlanOffline(&gdt, 0x101000, 0x101100);
     status = AppexBootfast3b2BuildTssPlanOffline(&tss, 0x101100);
     status = AppexBootfast3b2BuildControlPlanOffline(&ctrl, 0, 0xFFFFFFFF,
         0, 0x00000080, 0, 0xFFFFFFFF, 0, 0xFFFFFFFF);

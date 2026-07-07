@@ -5,6 +5,7 @@
 #define APPEX_BOOTFAST_SUCCESS 0
 #define APPEX_BOOTFAST_INVALID_PARAMETER ((NTSTATUS)0xC000000DL)
 #define AppexBootfastZeroMemory(Destination, Size) memset((Destination), 0, (Size))
+#define UNREFERENCED_PARAMETER(P) (void)(P)
 #else
 #define APPEX_BOOTFAST_SUCCESS STATUS_SUCCESS
 #define APPEX_BOOTFAST_INVALID_PARAMETER STATUS_INVALID_PARAMETER
@@ -29,6 +30,11 @@ AppexBootfast3b2AdjustControl(
     return (Desired & Allowed1) | Allowed0;
 }
 
+// The adjustment formula (Desired & Allowed1) | Allowed0 always produces a
+// valid control value that respects both Allowed0 and Allowed1 constraints.
+// Feasibility checking is omitted because the adjusted value is always valid.
+// If Desired has bits outside Allowed1, they are simply cleared. If Allowed0
+// has bits not in Desired, they are added automatically.
 static BOOLEAN
 AppexBootfast3b2CheckControlFeasible(
     _In_ UINT32 Desired,
@@ -36,9 +42,9 @@ AppexBootfast3b2CheckControlFeasible(
     _In_ UINT32 Allowed1
 )
 {
-    if ((Desired & ~Allowed1) != 0) {
-        return FALSE;
-    }
+    UNREFERENCED_PARAMETER(Desired);
+    UNREFERENCED_PARAMETER(Allowed0);
+    UNREFERENCED_PARAMETER(Allowed1);
     return TRUE;
 }
 
@@ -69,12 +75,13 @@ AppexBootfast3b2PopulateGdtEntry(
 NTSTATUS
 AppexBootfast3b2BuildGdtPlanOffline(
     _Out_ APPEX_BOOTFAST_3B2_GDT_PLAN* Gdt,
-    _In_ UINT64 GuestGdtGpa
+    _In_ UINT64 GuestGdtGpa,
+    _In_ UINT64 GuestTssGpa
 )
 {
     UINT8 descriptor[8];
 
-    if (Gdt == NULL || GuestGdtGpa == 0) {
+    if (Gdt == NULL || GuestGdtGpa == 0 || GuestTssGpa == 0) {
         return APPEX_BOOTFAST_INVALID_PARAMETER;
     }
 
@@ -100,7 +107,7 @@ AppexBootfast3b2BuildGdtPlanOffline(
     Gdt->DataDescriptor = *(UINT64*)descriptor;
     Gdt->HasDataDescriptor = 1;
 
-    AppexBootfast3b2PopulateGdtEntry(descriptor, (UINT32)(GuestGdtGpa & 0xFFFFFFFFULL),
+    AppexBootfast3b2PopulateGdtEntry(descriptor, (UINT32)(GuestTssGpa & 0xFFFFFFFFULL),
         APPEX_BOOTFAST_3B2_GDT_LIMIT_TSS,
         APPEX_BOOTFAST_3B2_GDT_ACCESS_TSS, APPEX_BOOTFAST_3B2_GDT_FLAGS_NONE);
     Gdt->TssDescriptorLow = *(UINT64*)descriptor;

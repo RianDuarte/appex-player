@@ -49,6 +49,9 @@ extern "C" {
 #define APPEX_BOOTFAST_ABORT_NOT_PASSIVE       6
 #define APPEX_BOOTFAST_ABORT_NOT_CPU0          7
 #define APPEX_BOOTFAST_ABORT_VMXON_FAILED      8
+#define APPEX_BOOTFAST_ABORT_VMCS_FAILED       9
+#define APPEX_BOOTFAST_ABORT_VMLAUNCH_FAILED   10
+#define APPEX_BOOTFAST_ABORT_UNEXPECTED_EXIT   11
 
 #define APPEX_BOOTFAST_3A_VERSION       1
 #define APPEX_BOOTFAST_3A_INPUT_MAGIC   0x4150505842463341ULL
@@ -267,6 +270,116 @@ AppexBootfast3aHandleIoctl(
 NTSTATUS
 AppexBootfast3aRunVmxonVmxoffOnce(
     _Out_ APPEX_BOOTFAST_3A_RESULT* Result
+);
+#endif
+
+#define APPEX_BOOTFAST_3B2_VERSION       1
+#define APPEX_BOOTFAST_3B2_INPUT_MAGIC   0x4150505842463342ULL
+#define APPEX_BOOTFAST_3B2_ACK_MAGIC     0x3342324C41484C54ULL
+
+typedef struct _APPEX_BOOTFAST_3B2_INPUT {
+    UINT32 Version;
+    UINT32 Size;
+    UINT64 Magic;
+    UINT64 AckMagic;
+    UINT32 EnableOnce;
+    UINT32 AcknowledgeRisk;
+    UINT32 RequireCpu0Only;
+    UINT32 RequireOneVmlaunch;
+    UINT32 RequireOneHltExit;
+    UINT32 RequireNoVmresume;
+    UINT32 RequireNoLoop;
+    UINT32 RequireNo4Hlt;
+} APPEX_BOOTFAST_3B2_INPUT;
+
+typedef APPEX_BOOTFAST_3B2_INPUT *PAPPEX_BOOTFAST_3B2_INPUT;
+
+typedef struct _APPEX_BOOTFAST_3B2_RUNTIME_RESULT {
+    UINT32 Version;
+    UINT32 Size;
+    UINT32 GateInitial;
+    UINT32 HardBlockInitial;
+    UINT32 CpuIndex;
+    UINT32 PassiveLevelObserved;
+    UINT32 AffinityPinned;
+    UINT32 GuestContractValid;
+    UINT32 VmcsPreflightValid;
+    UINT32 HostVaRipRspBlocked;
+    UINT32 HostStateReuseBlocked;
+    UINT32 VmxonAttempted;
+    UINT32 VmxonSucceeded;
+    UINT32 VmcsAllocated;
+    UINT32 VmclearAttempted;
+    UINT32 VmclearSucceeded;
+    UINT32 VmptrldAttempted;
+    UINT32 VmptrldSucceeded;
+    UINT32 GuestMemoryAllocated;
+    UINT32 GuestGdtInstalled;
+    UINT32 GuestTssInstalled;
+    UINT32 Guest1HltInstalled;
+    UINT32 VmwriteAttempted;
+    UINT32 VmwriteSucceeded;
+    UINT32 VmwriteFailedCount;
+    UINT32 VmlaunchAttempted;
+    UINT32 VmlaunchSucceeded;
+    UINT32 VmexitObserved;
+    UINT32 VmexitReason;
+    UINT32 HltExitObserved;
+    UINT32 VmresumeAttempted;
+    UINT32 LoopEntered;
+    UINT32 FourHltUsed;
+    UINT32 VmxoffAttempted;
+    UINT32 VmxoffSucceeded;
+    UINT32 CleanupStarted;
+    UINT32 CleanupCompleted;
+    UINT32 ResourcesFreed;
+    UINT32 GateFinal;
+    UINT32 HardBlockFinal;
+    NTSTATUS Status;
+    UINT32 AbortReason;
+    UINT64 VmInstructionError;
+    UINT64 ExitQualification;
+    UINT64 GuestRip;
+    UINT64 GuestRsp;
+    UINT64 GuestCr0;
+    UINT64 GuestCr3;
+    UINT64 GuestCr4;
+    UINT64 GuestEfer;
+    UINT64 Cr0Fixed0;
+    UINT64 Cr0Fixed1;
+    UINT64 Cr4Fixed0;
+    UINT64 Cr4Fixed1;
+    UINT64 GuestCr0Raw;
+    UINT64 GuestCr0Fixed;
+    UINT64 GuestCr4Raw;
+    UINT64 GuestCr4Fixed;
+    UINT32 GuestCsAccessRights;
+    UINT32 GuestDsAccessRights;
+    UINT32 GuestEsAccessRights;
+    UINT32 GuestSsAccessRights;
+    UINT32 GuestTrAccessRights;
+    UINT32 GuestLdtrAccessRights;
+    UINT64 GuestGdtrBase;
+    UINT16 GuestGdtrLimit;
+    UINT64 GuestIdtrBase;
+    UINT16 GuestIdtrLimit;
+    UINT32 GuestStateDiagValid;
+    UINT32 GuestStateDiagBlockedReason;
+} APPEX_BOOTFAST_3B2_RUNTIME_RESULT;
+
+typedef APPEX_BOOTFAST_3B2_RUNTIME_RESULT *PAPPEX_BOOTFAST_3B2_RUNTIME_RESULT;
+
+#if defined(_KERNEL_MODE) || defined(_NTDDK_)
+NTSTATUS
+AppexBootfast3b2HandleIoctl(
+    _In_opt_ const APPEX_BOOTFAST_3B2_INPUT* Input,
+    _In_ UINT32 InputLength,
+    _Out_ APPEX_BOOTFAST_3B2_RUNTIME_RESULT* Result
+);
+
+NTSTATUS
+AppexBootfast3b2RunVmlaunch1HltOnce(
+    _Out_ APPEX_BOOTFAST_3B2_RUNTIME_RESULT* Result
 );
 #endif
 
