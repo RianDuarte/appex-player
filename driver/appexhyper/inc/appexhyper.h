@@ -373,6 +373,9 @@ extern "C" {
 // Fase 5.3B-TWOHLT1: Two-HLT guest stub prep for future VMRESUME (audit-only)
 #define IOCTL_APPEX_53B_TWOHLT_STUB_PREP CTL_CODE(FILE_DEVICE_UNKNOWN, 0x8DD, METHOD_BUFFERED, FILE_ANY_ACCESS)
 
+// Fase 5.3-PACK1: VMRESUME foundation bundle — deferred cleanup, resume guard, resource persistence
+#define IOCTL_APPEX_53_PACK1_VMRESUME_FOUNDATION CTL_CODE(FILE_DEVICE_UNKNOWN, 0x8DE, METHOD_BUFFERED, FILE_ANY_ACCESS)
+
 // Driver version
 #define APPEX_DRIVER_VERSION_MAJOR 0
 #define APPEX_DRIVER_VERSION_MINOR 1
@@ -10223,6 +10226,7 @@ extern volatile UINT64 g_52eAllowShm3SequenceValidation;
 extern volatile UINT64 g_52fAllowShm4NegativeFuzz;
 extern volatile UINT64 g_53aAllowVmresumeReadiness;
 extern volatile UINT64 g_53bAllowTwoHltStubPrep;
+extern volatile UINT64 g_53pack1AllowVmresumeFoundation;
 
 typedef struct _APPEX_52B52F_INPUT {
     UINT32 Magic;
@@ -10748,6 +10752,66 @@ typedef APPEX_53B_RESULT *PAPPEX_53B_RESULT;
 
 NTSTATUS
 AppexHandle53bTwoHltStubPrep(
+    PIRP Irp, PIO_STACK_LOCATION irpSp, ULONG inputLength, ULONG outputLength,
+    PVOID *outputBuffer, ULONG *bytesReturned
+);
+
+// 5.3-PACK1 constants
+#define APPEX_53PACK1_MAGIC             0x31485053
+#define APPEX_53PACK1_STATUS_AUDIT_ONLY 3
+
+typedef struct _APPEX_53PACK1_INPUT {
+    UINT32 Magic; UINT32 StructSize; UINT32 Mode; UINT32 Reserved[5];
+} APPEX_53PACK1_INPUT;
+
+typedef struct _APPEX_53PACK1_RESULT {
+    UINT32 Magic; UINT32 StructSize; UINT32 StatusCode;
+    UINT32 GateClosed; UINT32 NoVmresumeAttempted; UINT32 NoVmlaunchAttempted;
+    UINT32 NoGuestEntered;
+    // Deferred cleanup contract
+    UINT32 DeferredCleanupContractDefined; UINT32 CleanupStillImmediateForOldPaths;
+    UINT32 CleanupCanBeDeferredForResumePath; UINT32 CleanupNotStartedBeforeFutureResume;
+    UINT32 CleanupStartedGuardExists; UINT32 CleanupAfterSecondExitPlanned;
+    UINT32 NoFreeBeforeFutureResume; UINT32 ResourceLifetimeExtendedPlanDefined;
+    UINT32 DeferredCleanupSafeAbortPlanDefined; UINT32 DeferredCleanupContractPassed;
+    // Resume guard
+    UINT32 ResumeGuardDefined; UINT32 ResumeGuardDefaultBlocked;
+    UINT32 ResumeSingleShotOnly; UINT32 ResumeCpu0Only;
+    UINT32 ResumeRequiresPriorLaunch; UINT32 ResumeRequiresCurrentVmcs;
+    UINT32 ResumeRequiresActiveVmxon; UINT32 ResumeBlockedIfCleanupStarted;
+    UINT32 ResumeBlockedIfResourcesFreed; UINT32 ResumeNeverRunsWithGate0;
+    UINT32 ResumeGuardClearsOnFailure; UINT32 ResumeConcurrencyBlocked;
+    UINT32 ResumeGuardContractPassed;
+    // Resource persistence
+    UINT32 VmxonMustRemainActiveForResume; UINT32 VmcsMustRemainCurrentForResume;
+    UINT32 VmcsMustNotBeClearedBeforeResume; UINT32 GuestMemoryMustRemainAlive;
+    UINT32 GuestStackMustRemainAlive; UINT32 GuestPagingMustRemainAlive;
+    UINT32 SharedMemoryMustRemainAliveIfUsed; UINT32 HostExitStackMustRemainAlive;
+    UINT32 RestoreContextMustRemainAlive; UINT32 VcpuContextMustRemainAlive;
+    UINT32 ResourceFreeDeferredUntilFinalExit; UINT32 ResourcePersistenceContractPassed;
+    // RIP/instruction length
+    UINT32 GuestRipBeforeExitPlanDefined; UINT32 VmExitInstructionLengthPlanDefined;
+    UINT32 HltInstructionLengthOne; UINT32 ResumeRipCalculationDefined;
+    UINT32 ResumeRipAdvancesPastFirstHlt; UINT32 ResumeRipWithinStubBounds;
+    UINT32 ResumeRipPointsAfterFirstHlt; UINT32 SecondHltExitExpected;
+    UINT32 RipStateContractPassed;
+    // Two-HLT integration
+    UINT32 TwoHltStubIntegrated; UINT32 FirstHltExitPlanIntegrated;
+    UINT32 SecondHltExitPlanIntegrated; UINT32 ResumeMarkerIntegrated;
+    UINT32 TwoHltIntegrationPassed;
+    // Output buffer / IRQL
+    UINT32 InputBufferValidated; UINT32 OutputBufferValidated;
+    UINT32 SmallOutputRejectedSafely; UINT32 NullOutputHandled;
+    UINT32 IoStatusInformationCorrect; UINT32 NoOutputOverflow;
+    UINT32 OutputBufferAuditPassed; UINT32 IrqlAuditPassed;
+    UINT32 CompletionIrql; UINT32 CompletionIrqlValid;
+    UINT32 CompletionIrqlSafeForIoComplete;
+} APPEX_53PACK1_RESULT;
+
+typedef APPEX_53PACK1_RESULT *PAPPEX_53PACK1_RESULT;
+
+NTSTATUS
+AppexHandle53pack1VmresumeFoundation(
     PIRP Irp, PIO_STACK_LOCATION irpSp, ULONG inputLength, ULONG outputLength,
     PVOID *outputBuffer, ULONG *bytesReturned
 );

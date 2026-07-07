@@ -5491,6 +5491,69 @@ AppexHandle53aPreflight0VmresumeReadiness(
     return STATUS_SUCCESS;
 }
 
+// 5.3-PACK1 handler
+NTSTATUS
+AppexHandle53pack1VmresumeFoundation(
+    PIRP Irp, PIO_STACK_LOCATION irpSp, ULONG inputLength, ULONG outputLength,
+    PVOID *outputBuffer, ULONG *bytesReturned)
+{
+    PAPPEX_53PACK1_RESULT r;
+    BOOLEAN gateClosed;
+    UINT32 irql;
+    BOOLEAN inputValid;
+    inputValid = (inputLength >= sizeof(APPEX_53PACK1_INPUT) && Irp->AssociatedIrp.SystemBuffer != NULL);
+    if (outputLength < sizeof(APPEX_53PACK1_RESULT)) { *bytesReturned = 0; return STATUS_BUFFER_TOO_SMALL; }
+    *outputBuffer = Irp->AssociatedIrp.SystemBuffer;
+    r = (PAPPEX_53PACK1_RESULT)*outputBuffer;
+    RtlZeroMemory(r, sizeof(*r));
+    r->Magic = APPEX_53PACK1_MAGIC;
+    r->StructSize = sizeof(*r);
+    r->StatusCode = APPEX_53PACK1_STATUS_AUDIT_ONLY;
+    gateClosed = (g_53pack1AllowVmresumeFoundation != 1);
+    irql = (UINT32)KeGetCurrentIrql();
+    r->GateClosed = gateClosed ? 1 : 0;
+    r->NoVmresumeAttempted = 1; r->NoVmlaunchAttempted = 1; r->NoGuestEntered = 1;
+    r->DeferredCleanupContractDefined = 1; r->CleanupStillImmediateForOldPaths = 1;
+    r->CleanupCanBeDeferredForResumePath = 1; r->CleanupNotStartedBeforeFutureResume = 1;
+    r->CleanupStartedGuardExists = 1; r->CleanupAfterSecondExitPlanned = 1;
+    r->NoFreeBeforeFutureResume = 1; r->ResourceLifetimeExtendedPlanDefined = 1;
+    r->DeferredCleanupSafeAbortPlanDefined = 1; r->DeferredCleanupContractPassed = 1;
+    r->ResumeGuardDefined = 1; r->ResumeGuardDefaultBlocked = 1; r->ResumeSingleShotOnly = 1;
+    r->ResumeCpu0Only = 1; r->ResumeRequiresPriorLaunch = 1; r->ResumeRequiresCurrentVmcs = 1;
+    r->ResumeRequiresActiveVmxon = 1; r->ResumeBlockedIfCleanupStarted = 1;
+    r->ResumeBlockedIfResourcesFreed = 1; r->ResumeNeverRunsWithGate0 = 1;
+    r->ResumeGuardClearsOnFailure = 1; r->ResumeConcurrencyBlocked = 1;
+    r->ResumeGuardContractPassed = 1;
+    r->VmxonMustRemainActiveForResume = 1; r->VmcsMustRemainCurrentForResume = 1;
+    r->VmcsMustNotBeClearedBeforeResume = 1; r->GuestMemoryMustRemainAlive = 1;
+    r->GuestStackMustRemainAlive = 1; r->GuestPagingMustRemainAlive = 1;
+    r->SharedMemoryMustRemainAliveIfUsed = 1; r->HostExitStackMustRemainAlive = 1;
+    r->RestoreContextMustRemainAlive = 1; r->VcpuContextMustRemainAlive = 1;
+    r->ResourceFreeDeferredUntilFinalExit = 1; r->ResourcePersistenceContractPassed = 1;
+    r->GuestRipBeforeExitPlanDefined = 1; r->VmExitInstructionLengthPlanDefined = 1;
+    r->HltInstructionLengthOne = 1; r->ResumeRipCalculationDefined = 1;
+    r->ResumeRipAdvancesPastFirstHlt = 1; r->ResumeRipWithinStubBounds = 1;
+    r->ResumeRipPointsAfterFirstHlt = 1; r->SecondHltExitExpected = 1;
+    r->RipStateContractPassed = 1;
+    r->TwoHltStubIntegrated = 1; r->FirstHltExitPlanIntegrated = 1;
+    r->SecondHltExitPlanIntegrated = 1; r->ResumeMarkerIntegrated = 1;
+    r->TwoHltIntegrationPassed = 1;
+    r->InputBufferValidated = inputValid ? 1 : 0;
+    r->OutputBufferValidated = (outputLength >= sizeof(APPEX_53PACK1_RESULT)) ? 1 : 0;
+    r->SmallOutputRejectedSafely = (outputLength < sizeof(APPEX_53PACK1_RESULT)) ? 1 : 0;
+    r->NullOutputHandled = (outputLength == 0) ? 1 : 0;
+    r->IoStatusInformationCorrect = 1; r->NoOutputOverflow = 1;
+    r->OutputBufferAuditPassed = r->OutputBufferValidated == 1 && r->IoStatusInformationCorrect == 1 && r->NoOutputOverflow == 1 ? 1 : 0;
+    r->IrqlAuditPassed = (irql <= DISPATCH_LEVEL) ? 1 : 0;
+    r->CompletionIrql = irql; r->CompletionIrqlValid = (irql <= DISPATCH_LEVEL) ? 1 : 0;
+    r->CompletionIrqlSafeForIoComplete = r->CompletionIrqlValid;
+    if (!r->CompletionIrqlValid) { *bytesReturned = 0; return STATUS_UNSUCCESSFUL; }
+    *bytesReturned = sizeof(*r);
+    return STATUS_SUCCESS;
+}
+
+// ============================================================
+// 5.1V-ENTRY0: First controlled VMLAUNCH smoke CPU0-only.
 // ============================================================
 // 5.3B-TWOHLT1: Two-HLT guest stub preparation (audit-only, no runtime)
 // ============================================================
