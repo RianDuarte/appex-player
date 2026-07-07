@@ -582,3 +582,83 @@ AppexPrepareVmcsHostRspMetadataOnly(
     status = STATUS_SUCCESS;
     return status;
 }
+
+__declspec(code_seg("PAGE"))
+NTSTATUS
+AppexWriteVmcsHostRspPreparedValueIsolated(
+    PAPPEX_VMX_TRANSITION_CONTEXT Context
+)
+{
+    UINT64 hostRspValue;
+    unsigned char vmwriteStatus;
+
+    PAGED_CODE();
+
+    if (Context == NULL) {
+        return STATUS_INVALID_PARAMETER;
+    }
+
+    if (Context->PreparedHostRspValid != 1) {
+        Context->Flags.VmcsHostRspWriteAttempted = 1;
+        Context->Flags.VmcsHostRspWriteFailed = 1;
+        Context->LastVmcsHostRspWriteStatus = (UINT32)STATUS_INVALID_PARAMETER;
+        return STATUS_INVALID_PARAMETER;
+    }
+
+    if (Context->PreparedHostRsp == 0) {
+        Context->Flags.VmcsHostRspWriteAttempted = 1;
+        Context->Flags.VmcsHostRspWriteFailed = 1;
+        Context->LastVmcsHostRspWriteStatus = (UINT32)STATUS_INVALID_PARAMETER;
+        return STATUS_INVALID_PARAMETER;
+    }
+
+    if (Context->PreparedHostRspSource != APPEX_HOST_RSP_SOURCE_DEDICATED_STACK) {
+        Context->Flags.VmcsHostRspWriteAttempted = 1;
+        Context->Flags.VmcsHostRspWriteFailed = 1;
+        Context->LastVmcsHostRspWriteStatus = (UINT32)STATUS_INVALID_PARAMETER;
+        return STATUS_INVALID_PARAMETER;
+    }
+
+    if (Context->Flags.CallerRspRejected != 1) {
+        Context->Flags.VmcsHostRspWriteAttempted = 1;
+        Context->Flags.VmcsHostRspWriteFailed = 1;
+        Context->LastVmcsHostRspWriteStatus = (UINT32)STATUS_INVALID_PARAMETER;
+        return STATUS_INVALID_PARAMETER;
+    }
+
+    if (Context->Flags.VmcsHostRspPrepared != 1) {
+        Context->Flags.VmcsHostRspWriteAttempted = 1;
+        Context->Flags.VmcsHostRspWriteFailed = 1;
+        Context->LastVmcsHostRspWriteStatus = (UINT32)STATUS_INVALID_PARAMETER;
+        return STATUS_INVALID_PARAMETER;
+    }
+
+    if (Context->Flags.RuntimeForbidden != 0) {
+        Context->Flags.VmcsHostRspWriteAttempted = 1;
+        Context->Flags.VmcsHostRspWriteFailed = 1;
+        Context->LastVmcsHostRspWriteStatus = (UINT32)STATUS_ACCESS_DENIED;
+        return STATUS_ACCESS_DENIED;
+    }
+
+    hostRspValue = Context->PreparedHostRsp;
+
+    Context->Flags.VmcsHostRspWriteAttempted = 1;
+    Context->Flags.VmcsHostRspWriteHelperIsolated = 1;
+    Context->LastVmcsHostRspField = APPEX_VMCS_HOST_RSP_FIELD;
+    Context->LastVmcsHostRspWriteValue = hostRspValue;
+
+    vmwriteStatus = __vmx_vmwrite(APPEX_VMCS_HOST_RSP_FIELD, hostRspValue);
+
+    if (vmwriteStatus != 0) {
+        Context->Flags.VmcsHostRspWriteFailed = 1;
+        Context->Flags.VmcsHostRspWriteSucceeded = 0;
+        Context->LastVmcsHostRspWriteStatus = (UINT32)STATUS_UNSUCCESSFUL;
+        return STATUS_UNSUCCESSFUL;
+    }
+
+    Context->Flags.VmcsHostRspWriteSucceeded = 1;
+    Context->Flags.VmcsHostRspWriteFailed = 0;
+    Context->Flags.VmcsHostRspWriteForbidden = 0;
+    Context->LastVmcsHostRspWriteStatus = (UINT32)STATUS_SUCCESS;
+    return STATUS_SUCCESS;
+}

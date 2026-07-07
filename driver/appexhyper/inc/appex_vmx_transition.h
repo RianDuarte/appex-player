@@ -29,6 +29,8 @@
 #define APPEX_HOST_RSP_SOURCE_DEDICATED_STACK    1
 #define APPEX_HOST_RSP_SOURCE_CALLER_STACK       2
 
+#define APPEX_VMCS_HOST_RSP_FIELD                0x00006C14
+
 typedef struct _APPEX_HOST_STACK {
     UINT64 Magic;
     UINT64 Version;
@@ -65,12 +67,17 @@ typedef struct _APPEX_VMX_TRANSITION_FLAGS {
     UINT32 HostStackCanaryValid : 1;
     UINT32 VmcsHostRspPrepared : 1;
     UINT32 VmcsHostRspWriteForbidden : 1;
+    UINT32 VmcsHostRspWriteAttempted : 1;
+    UINT32 VmcsHostRspWriteSucceeded : 1;
+    UINT32 VmcsHostRspWriteFailed : 1;
+    UINT32 VmcsHostRspWriteHelperIsolated : 1;
+    UINT32 RuntimeCallerForbidden : 1;
     UINT32 CallerRspRejected : 1;
     UINT32 VmEntryInProgress : 1;
     UINT32 VmExitObserved : 1;
     UINT32 CleanupAllowed : 1;
     UINT32 RuntimeForbidden : 1;
-    UINT32 Reserved : 22;
+    UINT32 Reserved : 17;
 } APPEX_VMX_TRANSITION_FLAGS;
 
 typedef struct _APPEX_VMX_TRANSITION_CONTEXT {
@@ -95,6 +102,10 @@ typedef struct _APPEX_VMX_TRANSITION_CONTEXT {
     UINT32 LastPrepareStatus;
     UINT32 ReservedFlags;
     UINT64 LastCallerRspAuditOnly;
+    UINT32 LastVmcsHostRspWriteStatus;
+    UINT64 LastVmcsHostRspWriteValue;
+    UINT32 LastVmcsHostRspField;
+    UINT32 Reserved2;
     UINT64 Reserved[4];
 } APPEX_VMX_TRANSITION_CONTEXT;
 

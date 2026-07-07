@@ -96,3 +96,9 @@ AppexPrepareVmcsHostRspMetadataOnly(
     PAPPEX_VMX_TRANSITION_CONTEXT Context,
     PAPPEX_HOST_STACK Stack
 );
+
+__declspec(code_seg("PAGE"))
+NTSTATUS
+AppexWriteVmcsHostRspPreparedValueIsolated(
+    PAPPEX_VMX_TRANSITION_CONTEXT Context
+);
