@@ -5917,6 +5917,181 @@ static NTSTATUS AppexHandle54Frankenport5HostStackPrepareAudit(
     return STATUS_SUCCESS;
 }
 
+// 5.4-FRANKENPORT6: VMXON + VMCS HOST_RSP write audit (no VMLAUNCH, no VMRESUME)
+#define IA32_VMX_BASIC_MSR     0x00000480
+#define VMX_FIELD_HOST_RSP     0x00006C14
+#define POOL_TAG_VMX6          '6XMV'
+#define POOL_TAG_VMCS6         '6CSV'
+
+static NTSTATUS AppexHandle54Frankenport6VmcsHostRspWriteAudit(
+    PIRP Irp,
+    PIO_STACK_LOCATION IrpSp,
+    ULONG inputLength,
+    ULONG outputLength,
+    PVOID *outputBuffer,
+    ULONG *bytesReturned)
+{
+    PAPPEX_FRANKENPORT6_HOST_RSP_WRITE_AUDIT_RESULT r;
+    APPEX_HOST_STACK hs;
+    APPEX_VMX_TRANSITION_CONTEXT ctx;
+    UINT64 vmxBasic, revisionId;
+    PVOID vmxonAlloc = NULL, vmxonRegion = NULL, vmcsAlloc = NULL, vmcsRegion = NULL;
+    PHYSICAL_ADDRESS paVmxon, paVmcs;
+    NTSTATUS status;
+    UINT64 readbackRsp = 0;
+    UINT8 vmwriteSt, vmreadSt;
+
+    UNREFERENCED_PARAMETER(inputLength);
+
+    status = AppexGetBufferedOutput(Irp, IrpSp, sizeof(*r), (PVOID*)&r);
+    if (!NT_SUCCESS(status) || r == NULL) return status;
+
+    RtlZeroMemory(r, sizeof(*r));
+    RtlZeroMemory(&hs, sizeof(hs));
+    RtlZeroMemory(&ctx, sizeof(ctx));
+
+    r->Magic = APPEX_FRANKENPORT6_HOST_RSP_WRITE_AUDIT_MAGIC;
+    r->Version = APPEX_VMX_CONTEXT_VERSION;
+    r->IoctlAuditOnly = 1;
+    r->CpuIndex = KeGetCurrentProcessorNumber();
+    r->SingleCpuOnly = 1;
+    r->Old54LoopAbsent = 1;
+
+    // ---- Step 1: Allocate dedicated host stack ----
+    r->HostStackAllocateAttempted = 1;
+    status = AppexHostStackAllocateDedicated(&hs, r->CpuIndex, 0, APPEX_HOST_STACK_SIZE);
+    if (!NT_SUCCESS(status)) { r->Status = (UINT32)status; *bytesReturned = sizeof(*r); return status; }
+    r->HostStackAllocated = 1;
+    r->StackAlignmentValid = ((hs.StackTop & 0xF) == 0) ? 1 : 0;
+
+    // ---- Step 2: Validate host stack & canaries ----
+    r->HostStackValidated = AppexHostStackValidateDedicated(&hs) ? 1 : 0;
+    r->CanariesValidBeforeFree =
+        (*(volatile UINT64*)hs.CanaryOffsetLow == APPEX_HOST_STACK_CANARY_LOW &&
+         *(volatile UINT64*)hs.CanaryOffsetHigh == APPEX_HOST_STACK_CANARY_HIGH) ? 1 : 0;
+
+    // ---- Step 3: Initialize transition context & prepare HOST_RSP ----
+    AppexVmxTransitionContextInitMetadataOnly(&ctx, &hs, r->CpuIndex, 0);
+    status = AppexPrepareVmcsHostRspMetadataOnly(&ctx, &hs);
+    r->PreparedHostRsp = ctx.PreparedHostRsp;
+    r->PreparedHostRspValid = ctx.PreparedHostRspValid;
+    r->PreparedHostRspSource = ctx.PreparedHostRspSource;
+    r->CallerStackRejected = ctx.Flags.CallerRspRejected;
+    r->CallerRspUsedAsHostRsp = 0;
+
+    if (!NT_SUCCESS(status) || !ctx.PreparedHostRspValid) {
+        r->Status = (UINT32)STATUS_UNSUCCESSFUL;
+        goto cleanup;
+    }
+
+    // ---- Step 4: Allocate VMXON region ----
+    vmxBasic = __readmsr(IA32_VMX_BASIC_MSR);
+    revisionId = vmxBasic & 0x7FFFFFFFULL;
+    vmxonAlloc = ExAllocatePool2(POOL_FLAG_NON_PAGED, PAGE_SIZE * 2, POOL_TAG_VMX6);
+    if (!vmxonAlloc) { r->Status = (UINT32)STATUS_INSUFFICIENT_RESOURCES; goto cleanup; }
+    vmxonRegion = (PVOID)(((ULONG_PTR)vmxonAlloc + PAGE_SIZE - 1) & ~(ULONG_PTR)(PAGE_SIZE - 1));
+    RtlZeroMemory(vmxonRegion, PAGE_SIZE);
+    *(volatile UINT32*)vmxonRegion = (UINT32)revisionId;
+    paVmxon = MmGetPhysicalAddress(vmxonRegion);
+
+    // ---- Step 5: Allocate VMCS region ----
+    vmcsAlloc = ExAllocatePool2(POOL_FLAG_NON_PAGED, PAGE_SIZE * 2, POOL_TAG_VMCS6);
+    if (!vmcsAlloc) { r->Status = (UINT32)STATUS_INSUFFICIENT_RESOURCES; goto cleanup; }
+    vmcsRegion = (PVOID)(((ULONG_PTR)vmcsAlloc + PAGE_SIZE - 1) & ~(ULONG_PTR)(PAGE_SIZE - 1));
+    RtlZeroMemory(vmcsRegion, PAGE_SIZE);
+    *(volatile UINT32*)vmcsRegion = (UINT32)revisionId;
+    paVmcs = MmGetPhysicalAddress(vmcsRegion);
+    r->VmcsAllocated = 1;
+
+    // ---- Step 6: VMXON ----
+    {
+        UINT64 vmxonPa = paVmxon.QuadPart;
+        UINT64 cr4 = __readcr4();
+        __writecr4(cr4 | (1ULL << 13));
+        r->VmxonAttempted = 1;
+        if (__vmx_on(&vmxonPa) == 0) {
+            r->VmxonSucceeded = 1;
+        }
+    }
+
+    if (!r->VmxonSucceeded) { goto cleanup; }
+
+    // ---- Step 7: VMCLEAR + VMPTRLD ----
+    {
+        UINT64 vmcsPa = paVmcs.QuadPart;
+        r->VmptrldAttempted = 1;
+        __vmx_vmclear(&vmcsPa);
+        r->VmclearAttempted = 1;
+        if (__vmx_vmptrld(&vmcsPa) == 0) {
+            r->VmptrldSucceeded = 1;
+        }
+    }
+
+    if (!r->VmptrldSucceeded) { goto cleanup; }
+
+    // ---- Step 8: VMCS HOST_RSP write using dedicated stack prepared value ----
+    r->VmcsHostRspWriteAttempted = 1;
+    vmwriteSt = __vmx_vmwrite(VMX_FIELD_HOST_RSP, ctx.PreparedHostRsp);
+    r->VmcsHostRspField = VMX_FIELD_HOST_RSP;
+    r->VmcsHostRspWriteValue = ctx.PreparedHostRsp;
+    if (vmwriteSt == 0) {
+        r->VmcsHostRspWriteSucceeded = 1;
+    } else {
+        r->VmcsHostRspWriteFailed = 1;
+        r->VmInstructionError = (UINT32)vmwriteSt;
+        goto cleanup;
+    }
+
+    // ---- Step 9: Read back and verify ----
+    vmreadSt = __vmx_vmread(VMX_FIELD_HOST_RSP, &readbackRsp);
+    if (vmreadSt == 0) {
+        r->VmcsHostRspMatchesPrepared = (readbackRsp == ctx.PreparedHostRsp) ? 1 : 0;
+    }
+
+    // ---- Step 10: VMCLEAR + VMXOFF ----
+    {
+        UINT64 vmcsPa = paVmcs.QuadPart;
+        if (__vmx_vmclear(&vmcsPa) == 0) { r->VmclearSucceeded = 1; }
+        r->VmxoffAttempted = 1;
+        __vmx_off();
+        r->VmxoffSucceeded = 1;
+    }
+
+    // ---- Step 11: Restore CR4.VMXE ----
+    __writecr4(__readcr4() & ~(1ULL << 13));
+
+    // ---- Forbidden execution flags ----
+    r->VmlaunchAttempted = 0;
+    r->VmlaunchSucceeded = 0;
+    r->VmresumeAttempted = 0;
+    r->VmresumeSucceeded = 0;
+    r->GuestEntered = 0;
+    r->GuestExitObserved = 0;
+    r->AsmStubExecuted = 0;
+    r->NoVmlaunch = 1;
+    r->NoVmresume = 1;
+    r->NoGuestEntry = 1;
+    r->NoAsmExecution = 1;
+    r->RuntimeEnabled = 0;
+
+    r->CleanupSucceeded = 1;
+    r->Status = STATUS_SUCCESS;
+
+cleanup:
+    // Free VMCS/VMXON regions
+    if (vmcsAlloc) ExFreePoolWithTag(vmcsAlloc, POOL_TAG_VMCS6);
+    if (vmxonAlloc) ExFreePoolWithTag(vmxonAlloc, POOL_TAG_VMX6);
+
+    // Free host stack
+    AppexHostStackFreeDedicated(&hs);
+    r->HostStackFreed = 1;
+    r->HostStackPoisoned = (hs.Poisoned == 1) ? 1 : 0;
+
+    if (r->Status == 0) r->Status = STATUS_SUCCESS;
+    *bytesReturned = sizeof(*r);
+    return (NTSTATUS)r->Status;
+}
+
 static VOID AppexCompleteDeviceControl(PIRP Irp,
                                        NTSTATUS Status,
                                        ULONG_PTR BytesReturned,
@@ -9245,6 +9420,16 @@ NTSTATUS AppexDeviceControl(PDEVICE_OBJECT DeviceObject, PIRP Irp)
         case IOCTL_APPEX_54_FRANKENPORT5_HOST_STACK_PREPARE_AUDIT:
         {
             status = AppexHandle54Frankenport5HostStackPrepareAudit(Irp, irpSp,
+                irpSp->Parameters.DeviceIoControl.InputBufferLength,
+                irpSp->Parameters.DeviceIoControl.OutputBufferLength,
+                &outputBuffer, &bytesReturned);
+            break;
+        }
+
+        // 5.4-FRANKENPORT6: VMXON + VMCS HOST_RSP write audit (no VMLAUNCH, no VMRESUME)
+        case IOCTL_APPEX_54_FRANKENPORT6_VMCS_HOST_RSP_WRITE_AUDIT:
+        {
+            status = AppexHandle54Frankenport6VmcsHostRspWriteAudit(Irp, irpSp,
                 irpSp->Parameters.DeviceIoControl.InputBufferLength,
                 irpSp->Parameters.DeviceIoControl.OutputBufferLength,
                 &outputBuffer, &bytesReturned);

@@ -385,6 +385,9 @@ extern "C" {
 // 5.4-FRANKENPORT5: Host stack allocation + PrepareHostRsp audit (audit-only, no VMX)
 #define IOCTL_APPEX_54_FRANKENPORT5_HOST_STACK_PREPARE_AUDIT CTL_CODE(FILE_DEVICE_UNKNOWN, 0x8E2, METHOD_BUFFERED, FILE_ANY_ACCESS)
 
+// 5.4-FRANKENPORT6: VMXON + VMCS HOST_RSP write audit (no VMLAUNCH, no VMRESUME)
+#define IOCTL_APPEX_54_FRANKENPORT6_VMCS_HOST_RSP_WRITE_AUDIT CTL_CODE(FILE_DEVICE_UNKNOWN, 0x8E3, METHOD_BUFFERED, FILE_ANY_ACCESS)
+
 // Driver version
 #define APPEX_DRIVER_VERSION_MAJOR 0
 #define APPEX_DRIVER_VERSION_MINOR 1
@@ -10990,6 +10993,76 @@ typedef APPEX_FRANKENPORT5_HOST_STACK_PREPARE_AUDIT_RESULT *PAPPEX_FRANKENPORT5_
 
 NTSTATUS
 AppexHandle54Frankenport5HostStackPrepareAudit(
+    PIRP Irp, PIO_STACK_LOCATION irpSp, ULONG inputLength, ULONG outputLength,
+    PVOID *outputBuffer, ULONG *bytesReturned
+);
+
+// 5.4-FRANKENPORT6: VMXON + VMCS HOST_RSP write audit result (no VMLAUNCH, no VMRESUME)
+#define APPEX_FRANKENPORT6_HOST_RSP_WRITE_AUDIT_MAGIC 0x365246415F505850ULL
+
+typedef struct _APPEX_FRANKENPORT6_HOST_RSP_WRITE_AUDIT_RESULT {
+    UINT64 Magic;
+    UINT64 Version;
+    UINT32 Status;
+    UINT32 IoctlAuditOnly;
+    UINT32 CpuIndex;
+    UINT32 SingleCpuOnly;
+    UINT32 Old54LoopAbsent;
+    UINT32 HostStackAllocateAttempted;
+    UINT32 HostStackAllocated;
+    UINT32 HostStackValidated;
+    UINT32 HostStackFreed;
+    UINT32 HostStackPoisoned;
+    UINT32 CanariesValidBeforeFree;
+    UINT32 StackAlignmentValid;
+    UINT64 PreparedHostRsp;
+    UINT32 PreparedHostRspValid;
+    UINT32 PreparedHostRspSource;
+    UINT32 CallerStackRejected;
+    UINT32 CallerRspUsedAsHostRsp;
+    UINT32 VmxonAttempted;
+    UINT32 VmxonSucceeded;
+    UINT32 VmcsAllocated;
+    UINT32 VmcsLoaded;
+    UINT32 VmptrldAttempted;
+    UINT32 VmptrldSucceeded;
+    UINT32 VmcsHostRspWriteAttempted;
+    UINT32 VmcsHostRspWriteSucceeded;
+    UINT32 VmcsHostRspWriteFailed;
+    UINT32 VmcsHostRspField;
+    UINT64 VmcsHostRspWriteValue;
+    UINT32 VmcsHostRspMatchesPrepared;
+    UINT32 VmInstructionError;
+    UINT32 VmclearAttempted;
+    UINT32 VmclearSucceeded;
+    UINT32 VmxoffAttempted;
+    UINT32 VmxoffSucceeded;
+    UINT32 CleanupSucceeded;
+    UINT32 VmlaunchAttempted;
+    UINT32 VmlaunchSucceeded;
+    UINT32 VmresumeAttempted;
+    UINT32 VmresumeSucceeded;
+    UINT32 GuestEntered;
+    UINT32 GuestExitObserved;
+    UINT32 AsmStubExecuted;
+    UINT32 NoVmlaunch;
+    UINT32 NoVmresume;
+    UINT32 NoGuestEntry;
+    UINT32 NoAsmExecution;
+    UINT32 RuntimeEnabled;
+    UINT32 Reserved[8];
+} APPEX_FRANKENPORT6_HOST_RSP_WRITE_AUDIT_RESULT;
+
+typedef APPEX_FRANKENPORT6_HOST_RSP_WRITE_AUDIT_RESULT *PAPPEX_FRANKENPORT6_HOST_RSP_WRITE_AUDIT_RESULT;
+
+NTSTATUS
+AppexHandle54Frankenport5HostStackPrepareAudit(
+    PIRP Irp, PIO_STACK_LOCATION irpSp, ULONG inputLength, ULONG outputLength,
+    PVOID *outputBuffer, ULONG *bytesReturned
+);
+
+NTSTATUS
+AppexHandle54Frankenport6VmcsHostRspWriteAudit(
     PIRP Irp, PIO_STACK_LOCATION irpSp, ULONG inputLength, ULONG outputLength,
     PVOID *outputBuffer, ULONG *bytesReturned
 );
