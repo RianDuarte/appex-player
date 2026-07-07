@@ -339,6 +339,9 @@ extern "C" {
 // Fase 5.1T-GUEST0: Minimal real guest stub readiness, no VMLAUNCH
 #define IOCTL_APPEX_51T_GUEST0_READINESS CTL_CODE(FILE_DEVICE_UNKNOWN, 0x8D0, METHOD_BUFFERED, FILE_ANY_ACCESS)
 
+// Fase 5.1U-GUEST1: Guest paging / mode readiness, no VMLAUNCH
+#define IOCTL_APPEX_51U_GUEST1_PAGING_READINESS CTL_CODE(FILE_DEVICE_UNKNOWN, 0x8D1, METHOD_BUFFERED, FILE_ANY_ACCESS)
+
 // Driver version
 #define APPEX_DRIVER_VERSION_MAJOR 0
 #define APPEX_DRIVER_VERSION_MINOR 1
@@ -8913,6 +8916,174 @@ typedef APPEX_51T_GUEST0_RESULT *PAPPEX_51T_GUEST0_RESULT;
 
 NTSTATUS
 AppexHandle51tGuest0Readiness(
+    PIRP Irp, PIO_STACK_LOCATION irpSp, ULONG inputLength, ULONG outputLength,
+    PVOID *outputBuffer, ULONG *bytesReturned
+);
+
+// ============================================================================
+// Fase 5.1U-GUEST1: Guest Paging / Mode Readiness, No VMLAUNCH
+// ============================================================================
+#define APPEX_51U_GUEST1_MAGIC                  0x55314751
+#define APPEX_51U_GUEST1_VERSION                1
+
+#define APPEX_51U_STATUS_BLOCKED                0
+#define APPEX_51U_STATUS_PASS                   1
+#define APPEX_51U_STATUS_FAIL                   2
+
+#define APPEX_51U_GUEST_MODE_PROTECTED          1
+#define APPEX_51U_GUEST_MODE_LONG               2
+
+typedef struct _APPEX_51U_GUEST1_INPUT {
+    UINT32 Magic;
+    UINT32 StructSize;
+
+    UINT32 EnableGuest1PagingReadinessOnce;
+    UINT32 AcknowledgeRisk;
+
+    UINT32 RequireNoVmlaunch;
+    UINT32 RequireNoVmresume;
+    UINT32 RequireNoGuestEntry;
+    UINT32 RequireCleanup;
+
+    UINT32 TargetCpuMode;
+    UINT32 RequestedGuestMode;
+    UINT32 RequireReadback;
+    UINT32 RequireEntryPreflight;
+
+    UINT32 RequirePagingReady;
+    UINT32 RequireReadyForFirstVmlaunchSmoke;
+    UINT32 Reserved0;
+    UINT32 Reserved1;
+} APPEX_51U_GUEST1_INPUT;
+
+typedef APPEX_51U_GUEST1_INPUT *PAPPEX_51U_GUEST1_INPUT;
+
+typedef struct _APPEX_51U_GUEST1_RESULT {
+    UINT32 Magic;
+    UINT32 StructSize;
+    UINT32 StatusCode;
+    UINT32 Version;
+
+    UINT32 CpuCount;
+    UINT32 TargetCpuCount;
+    UINT32 EnteredCount;
+    UINT32 CompletedCount;
+
+    UINT64 EnteredMask;
+    UINT64 CompletedMask;
+    UINT64 TargetCpuMask;
+
+    UINT32 BlockedByGate;
+    UINT32 InvalidInput;
+    UINT32 GateAllowed;
+    UINT32 TargetCpuModeReceived;
+
+    UINT32 RequestedGuestModeReceived;
+    UINT32 SelectedGuestMode;
+    UINT32 GuestModeDecisionValid;
+    UINT32 Reserved0;
+
+    UINT32 VmxonAttemptedCount;
+    UINT32 VmxonSucceededCount;
+    UINT32 VmclearSucceededCount;
+    UINT32 VmptrldSucceededCount;
+    UINT32 VmxoffSucceededCount;
+
+    UINT32 GuestCodeAllocatedCount;
+    UINT32 GuestCodePreparedCount;
+    UINT32 GuestCodeFreedCount;
+
+    UINT32 GuestStackAllocatedCount;
+    UINT32 GuestStackPreparedCount;
+    UINT32 GuestStackFreedCount;
+
+    UINT32 GuestGdtAllocatedCount;
+    UINT32 GuestGdtPreparedCount;
+    UINT32 GuestGdtFreedCount;
+
+    UINT32 GuestIdtAllocatedCount;
+    UINT32 GuestIdtPreparedCount;
+    UINT32 GuestIdtFreedCount;
+
+    UINT32 GuestTssAllocatedCount;
+    UINT32 GuestTssPreparedCount;
+    UINT32 GuestTssFreedCount;
+
+    UINT32 GuestPagingAllocatedCount;
+    UINT32 GuestPagingPreparedCount;
+    UINT32 GuestPagingFreedCount;
+
+    UINT32 HostExitStackAllocatedCount;
+    UINT32 HostExitStackPreparedCount;
+    UINT32 HostExitStackFreedCount;
+
+    UINT32 HostExitRipValidCount;
+    UINT32 HostExitRspValidCount;
+
+    UINT32 GuestCr0ValidCount;
+    UINT32 GuestCr3ValidCount;
+    UINT32 GuestCr4ValidCount;
+    UINT32 GuestEferValidCount;
+
+    UINT32 GuestPagingIdentityMapValidCount;
+    UINT32 GuestRipMappedCount;
+    UINT32 GuestRspMappedCount;
+    UINT32 GuestTablesMappedCount;
+
+    UINT32 GuestRipValidCount;
+    UINT32 GuestRspValidCount;
+    UINT32 GuestGdtrValidCount;
+    UINT32 GuestIdtrValidCount;
+    UINT32 GuestTrValidCount;
+
+    UINT32 VmcsSetupSucceededCount;
+    UINT32 VmcsReadbackSucceededCount;
+    UINT32 EntryPreflightSucceededCount;
+    UINT32 ReadyForFirstVmlaunchSmokeCount;
+
+    UINT32 Cr4SetSucceededCount;
+    UINT32 Cr4RestoredCount;
+
+    UINT32 VmlaunchAttemptedCount;
+    UINT32 VmresumeAttemptedCount;
+    UINT32 GuestEnteredCount;
+    UINT32 CleanupSucceededCount;
+
+    UINT64 GuestCr0;
+    UINT64 GuestCr3;
+    UINT64 GuestCr4;
+    UINT64 GuestEfer;
+
+    UINT64 GuestRipPa;
+    UINT64 GuestRspPa;
+    UINT64 GuestPagingRootPa;
+
+    UINT64 GuestCodeVa;
+    UINT64 GuestCodePa;
+    UINT64 GuestStackVa;
+    UINT64 GuestStackPa;
+    UINT64 GuestRip;
+    UINT64 GuestRsp;
+    UINT64 GuestGdtPa;
+    UINT64 GuestIdtPa;
+    UINT64 GuestTssPa;
+    UINT64 HostExitRip;
+    UINT64 HostExitRsp;
+
+    UINT64 FailureMask;
+    UINT64 ValidationFailureMask;
+    UINT64 CleanupFailureMask;
+
+    UINT64 FirstFailureCpu;
+    UINT64 FirstFailureStep;
+    UINT64 FirstFailureStatus;
+    UINT64 FirstVmInstructionError;
+} APPEX_51U_GUEST1_RESULT;
+
+typedef APPEX_51U_GUEST1_RESULT *PAPPEX_51U_GUEST1_RESULT;
+
+NTSTATUS
+AppexHandle51uGuest1PagingReadiness(
     PIRP Irp, PIO_STACK_LOCATION irpSp, ULONG inputLength, ULONG outputLength,
     PVOID *outputBuffer, ULONG *bytesReturned
 );

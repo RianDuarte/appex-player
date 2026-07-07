@@ -1,0 +1,940 @@
+/*
+ * 5.1U-GUEST1: Guest paging/mode readiness, no VMLAUNCH.
+ */
+#include <ntddk.h>
+#include "inc/appexhyper.h"
+#include "inc/appex_ref_vmx.h"
+#include "inc/appex_ref_controls.h"
+#include "inc/appex_ref_vmcs.h"
+
+#ifndef CR4_VMXE
+#define CR4_VMXE (1ULL << 13)
+#endif
+#ifndef CR0_PE
+#define CR0_PE (1ULL << 0)
+#endif
+#ifndef CR0_NE
+#define CR0_NE (1ULL << 5)
+#endif
+#ifndef CR0_PG
+#define CR0_PG (1ULL << 31)
+#endif
+#ifndef CR4_PSE
+#define CR4_PSE (1ULL << 4)
+#endif
+#ifndef MSR_FS_BASE
+#define MSR_FS_BASE 0xC0000100
+#endif
+#ifndef MSR_GS_BASE
+#define MSR_GS_BASE 0xC0000101
+#endif
+
+#define APPEX_51U_STEP_VMXON_ALLOC     10
+#define APPEX_51U_STEP_VMCS_ALLOC      20
+#define APPEX_51U_STEP_GUEST_CODE      30
+#define APPEX_51U_STEP_GUEST_STACK     40
+#define APPEX_51U_STEP_GUEST_GDT       50
+#define APPEX_51U_STEP_GUEST_IDT       60
+#define APPEX_51U_STEP_GUEST_TSS       70
+#define APPEX_51U_STEP_HOST_STACK      80
+#define APPEX_51U_STEP_GUEST_PAGING    90
+#define APPEX_51U_STEP_GUEST_MODE      100
+#define APPEX_51U_STEP_CR4_SET         110
+#define APPEX_51U_STEP_VMXON           120
+#define APPEX_51U_STEP_VMCLEAR         130
+#define APPEX_51U_STEP_VMPTRLD         140
+#define APPEX_51U_STEP_VMCS_WRITE      150
+#define APPEX_51U_STEP_VMCS_READBACK   160
+#define APPEX_51U_STEP_VMXOFF          170
+#define APPEX_51U_STEP_CR4_RESTORE     180
+
+#define APPEX_51U_PDE_PRESENT          0x001ULL
+#define APPEX_51U_PDE_RW               0x002ULL
+#define APPEX_51U_PDE_PS_4MB           0x080ULL
+#define APPEX_51U_LOW_4GB              0xFFFFFFFFULL
+
+typedef struct _APPEX_51U_VMCS_FIELD {
+    UINT64 Encoding;
+    UINT64 Value;
+} APPEX_51U_VMCS_FIELD;
+
+extern volatile UINT64 g_51uAllowGuest1PagingReadiness;
+
+static NTSTATUS
+Appex51uGetOutput(PIRP Irp, PIO_STACK_LOCATION IrpSp, PVOID* OutBuffer)
+{
+    if (!Irp || !IrpSp || !OutBuffer) {
+        return STATUS_INVALID_PARAMETER;
+    }
+
+    *OutBuffer = NULL;
+    if (IrpSp->Parameters.DeviceIoControl.OutputBufferLength < sizeof(APPEX_51U_GUEST1_RESULT)) {
+        return STATUS_BUFFER_TOO_SMALL;
+    }
+    if (!Irp->AssociatedIrp.SystemBuffer) {
+        return STATUS_INVALID_USER_BUFFER;
+    }
+
+    *OutBuffer = Irp->AssociatedIrp.SystemBuffer;
+    return STATUS_SUCCESS;
+}
+
+static VOID
+Appex51uOr64(UINT64* Target, UINT64 Mask)
+{
+    _InterlockedOr64((volatile LONG64*)Target, (LONG64)Mask);
+}
+
+static VOID
+Appex51uMarkFailure(
+    PAPPEX_51U_GUEST1_RESULT Result,
+    UINT32 Cpu,
+    UINT64 Step,
+    UINT64 Status,
+    UINT64 VmInstructionError)
+{
+    UINT64 bit = 1ULL << Cpu;
+
+    Appex51uOr64(&Result->FailureMask, bit);
+    if (InterlockedCompareExchange64((volatile LONG64*)&Result->FirstFailureCpu,
+                                     (LONG64)Cpu,
+                                     (LONG64)~0ULL) == (LONG64)~0ULL) {
+        Result->FirstFailureStep = Step;
+        Result->FirstFailureStatus = Status;
+        Result->FirstVmInstructionError = VmInstructionError;
+    }
+}
+
+static VOID
+Appex51uMarkValidationFailure(
+    PAPPEX_51U_GUEST1_RESULT Result,
+    UINT32 Cpu,
+    UINT64 Step,
+    UINT64 Status)
+{
+    Appex51uOr64(&Result->ValidationFailureMask, 1ULL << Cpu);
+    Appex51uMarkFailure(Result, Cpu, Step, Status, 0);
+}
+
+static UINT32
+Appex51uAdjustControls(UINT32 Desired, UINT32 TrueMsr, UINT32 LegacyMsr)
+{
+    UINT64 basic = __readmsr(IA32_VMX_BASIC);
+    UINT32 msr = (basic & (1ULL << 55)) ? TrueMsr : LegacyMsr;
+    return AppexRefAdjustVmxControls(Desired, msr);
+}
+
+static PVOID
+Appex51uAllocLowPage(VOID)
+{
+    PHYSICAL_ADDRESS lowest;
+    PHYSICAL_ADDRESS highest;
+    PHYSICAL_ADDRESS boundary;
+
+    lowest.QuadPart = 0;
+    highest.QuadPart = APPEX_51U_LOW_4GB;
+    boundary.QuadPart = 0;
+
+    return MmAllocateContiguousMemorySpecifyCache(PAGE_SIZE,
+                                                  lowest,
+                                                  highest,
+                                                  boundary,
+                                                  MmCached);
+}
+
+static BOOLEAN
+Appex51uIsLowAlignedPa(UINT64 Pa)
+{
+    return Pa != 0 &&
+           Pa <= APPEX_51U_LOW_4GB &&
+           (Pa & (PAGE_SIZE - 1)) == 0;
+}
+
+static UINT64
+Appex51uReadTrBase(UINT64 GdtrBase, UINT32 GdtrLimit, USHORT TrSelector)
+{
+    UINT64 descOffset;
+    UINT64 trBase = 0;
+
+    if (TrSelector == 0) {
+        return 0;
+    }
+
+    descOffset = TrSelector & ~0x7ULL;
+    if (descOffset + 15 > GdtrLimit) {
+        return 0;
+    }
+
+    __try {
+        PUCHAR entry = (PUCHAR)(GdtrBase + descOffset);
+        trBase = (UINT64)entry[2] |
+                 ((UINT64)entry[3] << 8) |
+                 ((UINT64)entry[4] << 16) |
+                 ((UINT64)entry[7] << 24);
+        trBase |= ((UINT64)*(UINT32*)(entry + 8) << 32);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        trBase = 0;
+    }
+
+    return trBase;
+}
+
+static BOOLEAN
+Appex51uWriteFields(
+    PAPPEX_51U_GUEST1_RESULT Result,
+    UINT32 Cpu,
+    APPEX_51U_VMCS_FIELD* Fields,
+    UINT32 Count,
+    UINT64* InstructionError)
+{
+    UINT32 i;
+
+    for (i = 0; i < Count; ++i) {
+        UINT8 status = AppexRefVmwrite(Fields[i].Encoding, Fields[i].Value, InstructionError);
+        if (status != 0) {
+            Appex51uMarkFailure(Result, Cpu, APPEX_51U_STEP_VMCS_WRITE + i,
+                                status, InstructionError ? *InstructionError : 0);
+            return FALSE;
+        }
+    }
+
+    return TRUE;
+}
+
+static BOOLEAN
+Appex51uReadbackFields(
+    PAPPEX_51U_GUEST1_RESULT Result,
+    UINT32 Cpu,
+    APPEX_51U_VMCS_FIELD* Fields,
+    UINT32 Count,
+    UINT64* InstructionError)
+{
+    UINT32 i;
+
+    for (i = 0; i < Count; ++i) {
+        UINT64 value = 0;
+        UINT8 status = AppexRefVmread(Fields[i].Encoding, &value, InstructionError);
+        if (status != 0 || value != Fields[i].Value) {
+            Appex51uMarkValidationFailure(Result, Cpu, APPEX_51U_STEP_VMCS_READBACK + i,
+                                          status ? status : value);
+            if (InstructionError && status != 0) {
+                Result->FirstVmInstructionError = *InstructionError;
+            }
+            return FALSE;
+        }
+    }
+
+    return TRUE;
+}
+
+static VOID
+Appex51uHostExitStub(VOID)
+{
+    /* Future VM-exit target only; never reached in 5.1U. */
+}
+
+static VOID
+Appex51uWriteDescriptor(PUCHAR Descriptor, UINT64 Base, UINT32 Limit, UINT8 Access, UINT8 Flags)
+{
+    Descriptor[0] = (UINT8)(Limit & 0xFF);
+    Descriptor[1] = (UINT8)((Limit >> 8) & 0xFF);
+    Descriptor[2] = (UINT8)(Base & 0xFF);
+    Descriptor[3] = (UINT8)((Base >> 8) & 0xFF);
+    Descriptor[4] = (UINT8)((Base >> 16) & 0xFF);
+    Descriptor[5] = Access;
+    Descriptor[6] = (UINT8)(((Limit >> 16) & 0x0F) | ((Flags & 0x0F) << 4));
+    Descriptor[7] = (UINT8)((Base >> 24) & 0xFF);
+}
+
+static VOID
+Appex51uWriteTssDescriptor(PUCHAR Descriptor, UINT64 Base, UINT32 Limit)
+{
+    Appex51uWriteDescriptor(Descriptor, Base, Limit, 0x89, 0x0);
+    *(UINT32*)(Descriptor + 8) = (UINT32)(Base >> 32);
+    *(UINT32*)(Descriptor + 12) = 0;
+}
+
+static BOOLEAN
+Appex51uPrepareGuestStub(
+    PAPPEX_51U_GUEST1_RESULT Result,
+    UINT32 Cpu,
+    PVOID GuestCode,
+    PVOID GuestStack,
+    PVOID GuestGdt,
+    PVOID GuestIdt,
+    PVOID GuestTss,
+    PVOID HostExitStack)
+{
+    static const UCHAR code[] = { 0xFA, 0xF4, 0xEB, 0xFE };
+    PHYSICAL_ADDRESS pa;
+    UINT64 guestCodePa;
+    UINT64 guestStackPa;
+    UINT64 guestGdtPa;
+    UINT64 guestIdtPa;
+    UINT64 guestTssPa;
+    UINT64 hostExitRsp;
+
+    RtlZeroMemory(GuestCode, PAGE_SIZE);
+    RtlCopyMemory(GuestCode, code, sizeof(code));
+    if (RtlCompareMemory(GuestCode, code, sizeof(code)) != sizeof(code)) {
+        Appex51uMarkValidationFailure(Result, Cpu, APPEX_51U_STEP_GUEST_CODE, 1);
+        return FALSE;
+    }
+    pa = MmGetPhysicalAddress(GuestCode);
+    guestCodePa = pa.QuadPart;
+    if (!Appex51uIsLowAlignedPa(guestCodePa)) {
+        Appex51uMarkValidationFailure(Result, Cpu, APPEX_51U_STEP_GUEST_CODE, 2);
+        return FALSE;
+    }
+    Result->GuestCodeVa = (UINT64)(ULONG_PTR)GuestCode;
+    Result->GuestCodePa = guestCodePa;
+    Result->GuestRip = guestCodePa;
+    InterlockedIncrement((volatile LONG*)&Result->GuestCodePreparedCount);
+    InterlockedIncrement((volatile LONG*)&Result->GuestRipValidCount);
+
+    RtlZeroMemory(GuestStack, PAGE_SIZE);
+    pa = MmGetPhysicalAddress(GuestStack);
+    guestStackPa = pa.QuadPart;
+    if (!Appex51uIsLowAlignedPa(guestStackPa)) {
+        Appex51uMarkValidationFailure(Result, Cpu, APPEX_51U_STEP_GUEST_STACK, 1);
+        return FALSE;
+    }
+    Result->GuestStackVa = (UINT64)(ULONG_PTR)GuestStack;
+    Result->GuestStackPa = guestStackPa;
+    Result->GuestRsp = (guestStackPa + PAGE_SIZE - 0x20) & ~0xFULL;
+    InterlockedIncrement((volatile LONG*)&Result->GuestStackPreparedCount);
+    InterlockedIncrement((volatile LONG*)&Result->GuestRspValidCount);
+
+    RtlZeroMemory(GuestTss, PAGE_SIZE);
+    pa = MmGetPhysicalAddress(GuestTss);
+    guestTssPa = pa.QuadPart;
+    if (!Appex51uIsLowAlignedPa(guestTssPa)) {
+        Appex51uMarkValidationFailure(Result, Cpu, APPEX_51U_STEP_GUEST_TSS, 1);
+        return FALSE;
+    }
+    Result->GuestTssPa = guestTssPa;
+    InterlockedIncrement((volatile LONG*)&Result->GuestTssPreparedCount);
+    InterlockedIncrement((volatile LONG*)&Result->GuestTrValidCount);
+
+    RtlZeroMemory(GuestGdt, PAGE_SIZE);
+    pa = MmGetPhysicalAddress(GuestGdt);
+    guestGdtPa = pa.QuadPart;
+    if (!Appex51uIsLowAlignedPa(guestGdtPa)) {
+        Appex51uMarkValidationFailure(Result, Cpu, APPEX_51U_STEP_GUEST_GDT, 1);
+        return FALSE;
+    }
+    Appex51uWriteDescriptor((PUCHAR)GuestGdt + 0x08, 0, 0xFFFFF, 0x9A, 0xC);
+    Appex51uWriteDescriptor((PUCHAR)GuestGdt + 0x10, 0, 0xFFFFF, 0x92, 0xC);
+    Appex51uWriteTssDescriptor((PUCHAR)GuestGdt + 0x18, guestTssPa, 0x67);
+    Result->GuestGdtPa = guestGdtPa;
+    InterlockedIncrement((volatile LONG*)&Result->GuestGdtPreparedCount);
+    InterlockedIncrement((volatile LONG*)&Result->GuestGdtrValidCount);
+
+    RtlZeroMemory(GuestIdt, PAGE_SIZE);
+    pa = MmGetPhysicalAddress(GuestIdt);
+    guestIdtPa = pa.QuadPart;
+    if (!Appex51uIsLowAlignedPa(guestIdtPa)) {
+        Appex51uMarkValidationFailure(Result, Cpu, APPEX_51U_STEP_GUEST_IDT, 1);
+        return FALSE;
+    }
+    Result->GuestIdtPa = guestIdtPa;
+    InterlockedIncrement((volatile LONG*)&Result->GuestIdtPreparedCount);
+    InterlockedIncrement((volatile LONG*)&Result->GuestIdtrValidCount);
+
+    RtlZeroMemory(HostExitStack, PAGE_SIZE);
+    hostExitRsp = ((UINT64)(ULONG_PTR)HostExitStack + PAGE_SIZE - 0x20) & ~0xFULL;
+    if (hostExitRsp == 0 || (UINT64)(ULONG_PTR)Appex51uHostExitStub == 0) {
+        Appex51uMarkValidationFailure(Result, Cpu, APPEX_51U_STEP_HOST_STACK, 1);
+        return FALSE;
+    }
+    Result->HostExitRip = (UINT64)(ULONG_PTR)Appex51uHostExitStub;
+    Result->HostExitRsp = hostExitRsp;
+    InterlockedIncrement((volatile LONG*)&Result->HostExitStackPreparedCount);
+    InterlockedIncrement((volatile LONG*)&Result->HostExitRipValidCount);
+    InterlockedIncrement((volatile LONG*)&Result->HostExitRspValidCount);
+
+    return TRUE;
+}
+
+static BOOLEAN
+Appex51uPrepareProtectedPaging(
+    PAPPEX_51U_GUEST1_RESULT Result,
+    UINT32 Cpu,
+    PVOID PageDirectory)
+{
+    PHYSICAL_ADDRESS pa;
+    UINT64 pageDirectoryPa;
+    UINT64 index;
+    UINT32* pde;
+
+    RtlZeroMemory(PageDirectory, PAGE_SIZE);
+    pa = MmGetPhysicalAddress(PageDirectory);
+    pageDirectoryPa = pa.QuadPart;
+    if (!Appex51uIsLowAlignedPa(pageDirectoryPa)) {
+        Appex51uMarkValidationFailure(Result, Cpu, APPEX_51U_STEP_GUEST_PAGING, 1);
+        return FALSE;
+    }
+
+    pde = (UINT32*)PageDirectory;
+    for (index = 0; index < 1024; ++index) {
+        pde[index] = (UINT32)((index << 22) |
+                              APPEX_51U_PDE_PRESENT |
+                              APPEX_51U_PDE_RW |
+                              APPEX_51U_PDE_PS_4MB);
+    }
+
+    Result->GuestPagingRootPa = pageDirectoryPa;
+    Result->GuestCr3 = pageDirectoryPa;
+    Result->GuestCr0 = AppexRefAdjustCr0(CR0_PE | CR0_NE | CR0_PG);
+    Result->GuestCr4 = AppexRefAdjustCr4(CR4_PSE);
+    Result->GuestEfer = 0;
+    Result->SelectedGuestMode = APPEX_51U_GUEST_MODE_PROTECTED;
+    Result->GuestModeDecisionValid = 1;
+
+    if ((Result->GuestCr0 & (CR0_PE | CR0_PG)) != (CR0_PE | CR0_PG) ||
+        (Result->GuestCr4 & CR4_PSE) == 0 ||
+        Result->GuestCr3 != pageDirectoryPa ||
+        Result->GuestEfer != 0) {
+        Appex51uMarkValidationFailure(Result, Cpu, APPEX_51U_STEP_GUEST_MODE, 1);
+        return FALSE;
+    }
+
+    InterlockedIncrement((volatile LONG*)&Result->GuestPagingPreparedCount);
+    InterlockedIncrement((volatile LONG*)&Result->GuestCr0ValidCount);
+    InterlockedIncrement((volatile LONG*)&Result->GuestCr3ValidCount);
+    InterlockedIncrement((volatile LONG*)&Result->GuestCr4ValidCount);
+    InterlockedIncrement((volatile LONG*)&Result->GuestEferValidCount);
+    InterlockedIncrement((volatile LONG*)&Result->GuestPagingIdentityMapValidCount);
+    InterlockedIncrement((volatile LONG*)&Result->GuestRipMappedCount);
+    InterlockedIncrement((volatile LONG*)&Result->GuestRspMappedCount);
+    InterlockedIncrement((volatile LONG*)&Result->GuestTablesMappedCount);
+
+    Result->GuestRipPa = Result->GuestCodePa;
+    Result->GuestRspPa = Result->GuestRsp;
+    return TRUE;
+}
+
+static VOID
+Appex51uGuest1DpcCallback(
+    struct _KDPC *Dpc,
+    PVOID DeferredContext,
+    PVOID SystemArgument1,
+    PVOID SystemArgument2)
+{
+    PAPPEX_51U_GUEST1_RESULT r = (PAPPEX_51U_GUEST1_RESULT)DeferredContext;
+    UINT32 cpu;
+    UINT64 bit;
+    UINT64 cr4Original;
+    BOOLEAN vmxonActive = FALSE;
+    PVOID vmxonRaw = NULL;
+    PVOID vmcsRaw = NULL;
+    PVOID guestCode = NULL;
+    PVOID guestStack = NULL;
+    PVOID guestGdt = NULL;
+    PVOID guestIdt = NULL;
+    PVOID guestTss = NULL;
+    PVOID guestPaging = NULL;
+    PVOID hostExitStack = NULL;
+
+    UNREFERENCED_PARAMETER(Dpc);
+
+    if (!r) {
+        KeSignalCallDpcSynchronize(SystemArgument2);
+        KeSignalCallDpcDone(SystemArgument1);
+        return;
+    }
+
+    cpu = KeGetCurrentProcessorNumber();
+    if (cpu != 0) {
+        KeSignalCallDpcSynchronize(SystemArgument2);
+        KeSignalCallDpcDone(SystemArgument1);
+        return;
+    }
+
+    bit = 1ULL;
+    cr4Original = __readcr4();
+    Appex51uOr64(&r->EnteredMask, bit);
+    InterlockedIncrement((volatile LONG*)&r->EnteredCount);
+
+    __try {
+        UINT64 revision;
+        PVOID vmxonAligned;
+        PVOID vmcsAligned;
+        UINT64 vmxonPa;
+        UINT64 vmcsPa;
+        UINT64 instructionError = 0;
+        UINT8 vmStatus;
+        APPEX_DTR hostGdtr;
+        APPEX_DTR hostIdtr;
+        USHORT hostTrSelector = 0;
+        UINT64 hostTrBase;
+        UINT64 hostCr0;
+        UINT64 hostCr3;
+        UINT64 hostCr4;
+        UINT32 pinControls;
+        UINT32 procControls;
+        UINT32 secondaryControls;
+        UINT32 exitControls;
+        UINT32 entryControls;
+
+        vmxonRaw = ExAllocatePool2(POOL_FLAG_NON_PAGED, PAGE_SIZE * 2, 'T15V');
+        if (!vmxonRaw) {
+            Appex51uMarkFailure(r, cpu, APPEX_51U_STEP_VMXON_ALLOC, STATUS_INSUFFICIENT_RESOURCES, 0);
+            goto cleanup;
+        }
+
+        vmcsRaw = ExAllocatePool2(POOL_FLAG_NON_PAGED, PAGE_SIZE * 2, 'T15C');
+        if (!vmcsRaw) {
+            Appex51uMarkFailure(r, cpu, APPEX_51U_STEP_VMCS_ALLOC, STATUS_INSUFFICIENT_RESOURCES, 0);
+            goto cleanup;
+        }
+
+        guestCode = Appex51uAllocLowPage();
+        if (!guestCode) {
+            Appex51uMarkFailure(r, cpu, APPEX_51U_STEP_GUEST_CODE, STATUS_INSUFFICIENT_RESOURCES, 0);
+            goto cleanup;
+        }
+        InterlockedIncrement((volatile LONG*)&r->GuestCodeAllocatedCount);
+
+        guestStack = Appex51uAllocLowPage();
+        if (!guestStack) {
+            Appex51uMarkFailure(r, cpu, APPEX_51U_STEP_GUEST_STACK, STATUS_INSUFFICIENT_RESOURCES, 0);
+            goto cleanup;
+        }
+        InterlockedIncrement((volatile LONG*)&r->GuestStackAllocatedCount);
+
+        guestGdt = Appex51uAllocLowPage();
+        if (!guestGdt) {
+            Appex51uMarkFailure(r, cpu, APPEX_51U_STEP_GUEST_GDT, STATUS_INSUFFICIENT_RESOURCES, 0);
+            goto cleanup;
+        }
+        InterlockedIncrement((volatile LONG*)&r->GuestGdtAllocatedCount);
+
+        guestIdt = Appex51uAllocLowPage();
+        if (!guestIdt) {
+            Appex51uMarkFailure(r, cpu, APPEX_51U_STEP_GUEST_IDT, STATUS_INSUFFICIENT_RESOURCES, 0);
+            goto cleanup;
+        }
+        InterlockedIncrement((volatile LONG*)&r->GuestIdtAllocatedCount);
+
+        guestTss = Appex51uAllocLowPage();
+        if (!guestTss) {
+            Appex51uMarkFailure(r, cpu, APPEX_51U_STEP_GUEST_TSS, STATUS_INSUFFICIENT_RESOURCES, 0);
+            goto cleanup;
+        }
+        InterlockedIncrement((volatile LONG*)&r->GuestTssAllocatedCount);
+
+        guestPaging = Appex51uAllocLowPage();
+        if (!guestPaging) {
+            Appex51uMarkFailure(r, cpu, APPEX_51U_STEP_GUEST_PAGING, STATUS_INSUFFICIENT_RESOURCES, 0);
+            goto cleanup;
+        }
+        InterlockedIncrement((volatile LONG*)&r->GuestPagingAllocatedCount);
+
+        hostExitStack = ExAllocatePool2(POOL_FLAG_NON_PAGED, PAGE_SIZE, 'T15H');
+        if (!hostExitStack) {
+            Appex51uMarkFailure(r, cpu, APPEX_51U_STEP_HOST_STACK, STATUS_INSUFFICIENT_RESOURCES, 0);
+            goto cleanup;
+        }
+        InterlockedIncrement((volatile LONG*)&r->HostExitStackAllocatedCount);
+
+        if (!Appex51uPrepareGuestStub(r, cpu, guestCode, guestStack, guestGdt,
+                                      guestIdt, guestTss, hostExitStack)) {
+            goto cleanup;
+        }
+
+        if (!Appex51uPrepareProtectedPaging(r, cpu, guestPaging)) {
+            goto cleanup;
+        }
+
+        RtlZeroMemory(vmxonRaw, PAGE_SIZE * 2);
+        RtlZeroMemory(vmcsRaw, PAGE_SIZE * 2);
+        revision = __readmsr(IA32_VMX_BASIC) & 0x7FFFFFFFULL;
+        vmxonAligned = (PVOID)(((ULONG_PTR)vmxonRaw + PAGE_SIZE - 1) & ~(ULONG_PTR)(PAGE_SIZE - 1));
+        vmcsAligned = (PVOID)(((ULONG_PTR)vmcsRaw + PAGE_SIZE - 1) & ~(ULONG_PTR)(PAGE_SIZE - 1));
+        *(volatile UINT32*)vmxonAligned = (UINT32)revision;
+        *(volatile UINT32*)vmcsAligned = (UINT32)revision;
+        vmxonPa = MmGetPhysicalAddress(vmxonAligned).QuadPart;
+        vmcsPa = MmGetPhysicalAddress(vmcsAligned).QuadPart;
+
+        __writecr4(AppexRefAdjustCr4(cr4Original | CR4_VMXE));
+        if ((__readcr4() & CR4_VMXE) == 0) {
+            Appex51uMarkFailure(r, cpu, APPEX_51U_STEP_CR4_SET, __readcr4(), 0);
+            goto cleanup;
+        }
+        InterlockedIncrement((volatile LONG*)&r->Cr4SetSucceededCount);
+
+        InterlockedIncrement((volatile LONG*)&r->VmxonAttemptedCount);
+        vmStatus = AppexRefVmxon(vmxonPa, &instructionError);
+        if (vmStatus != 0) {
+            Appex51uMarkFailure(r, cpu, APPEX_51U_STEP_VMXON, vmStatus, instructionError);
+            goto cleanup;
+        }
+        vmxonActive = TRUE;
+        InterlockedIncrement((volatile LONG*)&r->VmxonSucceededCount);
+
+        vmStatus = AppexRefVmclear(vmcsPa, &instructionError);
+        if (vmStatus != 0) {
+            Appex51uMarkFailure(r, cpu, APPEX_51U_STEP_VMCLEAR, vmStatus, instructionError);
+            goto cleanup;
+        }
+        InterlockedIncrement((volatile LONG*)&r->VmclearSucceededCount);
+
+        vmStatus = AppexRefVmptrld(vmcsPa, &instructionError);
+        if (vmStatus != 0) {
+            Appex51uMarkFailure(r, cpu, APPEX_51U_STEP_VMPTRLD, vmStatus, instructionError);
+            goto cleanup;
+        }
+        InterlockedIncrement((volatile LONG*)&r->VmptrldSucceededCount);
+
+        AppexAsmReadGdtr(&hostGdtr);
+        AppexAsmReadIdtr(&hostIdtr);
+        AppexAsmReadTr(&hostTrSelector);
+        hostTrBase = Appex51uReadTrBase(hostGdtr.Base, hostGdtr.Limit, hostTrSelector);
+        hostCr0 = AppexRefAdjustCr0(__readcr0());
+        hostCr3 = __readcr3();
+        hostCr4 = __readcr4();
+        pinControls = Appex51uAdjustControls(0, IA32_VMX_TRUE_PINBASED_CTLS, IA32_VMX_PINBASED_CTLS);
+        procControls = Appex51uAdjustControls(APPEX_REF_PROC_HLT_EXITING | APPEX_REF_PROC_CR3_LOAD_EXITING,
+                                              IA32_VMX_TRUE_PROCBASED_CTLS,
+                                              IA32_VMX_PROCBASED_CTLS);
+        secondaryControls = AppexRefAdjustVmxControls(0, IA32_VMX_PROCBASED_CTLS2);
+        exitControls = Appex51uAdjustControls(APPEX_REF_EXIT_HOST_ADDR_SPACE_SIZE,
+                                              IA32_VMX_TRUE_EXIT_CTLS,
+                                              IA32_VMX_EXIT_CTLS);
+        entryControls = Appex51uAdjustControls(0, IA32_VMX_TRUE_ENTRY_CTLS, IA32_VMX_ENTRY_CTLS);
+
+        {
+            APPEX_51U_VMCS_FIELD fields[] = {
+                { APPEX_REF_VMCS_PIN_BASED_CTLS, pinControls },
+                { APPEX_REF_VMCS_PROC_BASED_CTLS, procControls },
+                { APPEX_REF_VMCS_SECONDARY_PROC_CTLS, secondaryControls },
+                { APPEX_REF_VMCS_EXIT_CTLS, exitControls },
+                { APPEX_REF_VMCS_ENTRY_CTLS, entryControls },
+                { APPEX_REF_VMCS_EXCEPTION_BITMAP, 0 },
+                { APPEX_REF_VMCS_GUEST_VMCS_LINK_PTR, ~0ULL },
+                { APPEX_REF_VMCS_HOST_CR0, hostCr0 },
+                { APPEX_REF_VMCS_HOST_CR3, hostCr3 },
+                { APPEX_REF_VMCS_HOST_CR4, hostCr4 },
+                { APPEX_REF_VMCS_HOST_RSP, r->HostExitRsp },
+                { APPEX_REF_VMCS_HOST_RIP, r->HostExitRip },
+                { APPEX_REF_VMCS_HOST_CS_SEL, (UINT64)(AppexAsmReadCs() & ~7) },
+                { APPEX_REF_VMCS_HOST_SS_SEL, (UINT64)(AppexAsmReadSs() & ~7) },
+                { APPEX_REF_VMCS_HOST_DS_SEL, (UINT64)(AppexAsmReadDs() & ~7) },
+                { APPEX_REF_VMCS_HOST_ES_SEL, (UINT64)(AppexAsmReadEs() & ~7) },
+                { APPEX_REF_VMCS_HOST_FS_SEL, (UINT64)(AppexAsmReadFs() & ~7) },
+                { APPEX_REF_VMCS_HOST_GS_SEL, (UINT64)(AppexAsmReadGs() & ~7) },
+                { APPEX_REF_VMCS_HOST_TR_SEL, (UINT64)(hostTrSelector & ~7) },
+                { APPEX_REF_VMCS_HOST_GDTR_BASE, hostGdtr.Base },
+                { APPEX_REF_VMCS_HOST_IDTR_BASE, hostIdtr.Base },
+                { APPEX_REF_VMCS_HOST_FS_BASE, __readmsr(MSR_FS_BASE) },
+                { APPEX_REF_VMCS_HOST_GS_BASE, __readmsr(MSR_GS_BASE) },
+                { APPEX_REF_VMCS_HOST_TR_BASE, hostTrBase },
+                { APPEX_REF_VMCS_GUEST_CR0, r->GuestCr0 },
+                { APPEX_REF_VMCS_GUEST_CR3, r->GuestCr3 },
+                { APPEX_REF_VMCS_GUEST_CR4, r->GuestCr4 },
+                { APPEX_REF_VMCS_GUEST_RIP, r->GuestRip },
+                { APPEX_REF_VMCS_GUEST_RSP, r->GuestRsp },
+                { APPEX_REF_VMCS_GUEST_RFLAGS, 0x2ULL },
+                { APPEX_REF_VMCS_GUEST_ACTIVITY, 0 },
+                { APPEX_REF_VMCS_GUEST_INTERRUPTIBILITY, 0 },
+                { APPEX_REF_VMCS_GUEST_DR7, 0x400ULL },
+                { APPEX_REF_VMCS_GUEST_DEBUGCTL, 0 },
+                { APPEX_REF_VMCS_GUEST_CS_SEL, 0x8 },
+                { APPEX_REF_VMCS_GUEST_CS_BASE, 0 },
+                { APPEX_REF_VMCS_GUEST_CS_LIMIT, 0xFFFFFFFFULL },
+                { APPEX_REF_VMCS_GUEST_CS_ACCESS, 0xC09B },
+                { APPEX_REF_VMCS_GUEST_SS_SEL, 0x10 },
+                { APPEX_REF_VMCS_GUEST_SS_BASE, 0 },
+                { APPEX_REF_VMCS_GUEST_SS_LIMIT, 0xFFFFFFFFULL },
+                { APPEX_REF_VMCS_GUEST_SS_ACCESS, 0xC093 },
+                { APPEX_REF_VMCS_GUEST_DS_SEL, 0x10 },
+                { APPEX_REF_VMCS_GUEST_DS_BASE, 0 },
+                { APPEX_REF_VMCS_GUEST_DS_LIMIT, 0xFFFFFFFFULL },
+                { APPEX_REF_VMCS_GUEST_DS_ACCESS, 0xC093 },
+                { APPEX_REF_VMCS_GUEST_ES_SEL, 0x10 },
+                { APPEX_REF_VMCS_GUEST_ES_BASE, 0 },
+                { APPEX_REF_VMCS_GUEST_ES_LIMIT, 0xFFFFFFFFULL },
+                { APPEX_REF_VMCS_GUEST_ES_ACCESS, 0xC093 },
+                { APPEX_REF_VMCS_GUEST_FS_SEL, 0 },
+                { APPEX_REF_VMCS_GUEST_FS_BASE, 0 },
+                { APPEX_REF_VMCS_GUEST_FS_LIMIT, 0 },
+                { APPEX_REF_VMCS_GUEST_FS_ACCESS, 0x10000 },
+                { APPEX_REF_VMCS_GUEST_GS_SEL, 0 },
+                { APPEX_REF_VMCS_GUEST_GS_BASE, 0 },
+                { APPEX_REF_VMCS_GUEST_GS_LIMIT, 0 },
+                { APPEX_REF_VMCS_GUEST_GS_ACCESS, 0x10000 },
+                { APPEX_REF_VMCS_GUEST_TR_SEL, 0x18 },
+                { APPEX_REF_VMCS_GUEST_TR_BASE, r->GuestTssPa },
+                { APPEX_REF_VMCS_GUEST_TR_LIMIT, 0x67 },
+                { APPEX_REF_VMCS_GUEST_TR_ACCESS, 0x8B },
+                { APPEX_REF_VMCS_GUEST_LDTR_SEL, 0 },
+                { APPEX_REF_VMCS_GUEST_LDTR_BASE, 0 },
+                { APPEX_REF_VMCS_GUEST_LDTR_LIMIT, 0 },
+                { APPEX_REF_VMCS_GUEST_LDTR_ACCESS, 0x10000 },
+                { APPEX_REF_VMCS_GUEST_GDTR_BASE, r->GuestGdtPa },
+                { APPEX_REF_VMCS_GUEST_GDTR_LIMIT, 0x27 },
+                { APPEX_REF_VMCS_GUEST_IDTR_BASE, r->GuestIdtPa },
+                { APPEX_REF_VMCS_GUEST_IDTR_LIMIT, 0xFFF }
+            };
+
+            if (!Appex51uWriteFields(r, cpu, fields, RTL_NUMBER_OF(fields), &instructionError)) {
+                goto cleanup;
+            }
+            InterlockedIncrement((volatile LONG*)&r->VmcsSetupSucceededCount);
+
+            if (!Appex51uReadbackFields(r, cpu, fields, RTL_NUMBER_OF(fields), &instructionError)) {
+                goto cleanup;
+            }
+            InterlockedIncrement((volatile LONG*)&r->VmcsReadbackSucceededCount);
+        }
+
+        if (r->GuestCr0 == 0 || r->GuestCr3 == 0 || r->GuestCr4 == 0 ||
+            r->GuestPagingRootPa == 0 || r->SelectedGuestMode != APPEX_51U_GUEST_MODE_PROTECTED) {
+            Appex51uMarkValidationFailure(r, cpu, APPEX_51U_STEP_VMCS_WRITE, 1);
+            goto cleanup;
+        }
+
+        InterlockedIncrement((volatile LONG*)&r->EntryPreflightSucceededCount);
+        InterlockedIncrement((volatile LONG*)&r->ReadyForFirstVmlaunchSmokeCount);
+
+cleanup:
+        if (vmxonActive) {
+            vmStatus = AppexRefVmxoff(&instructionError);
+            if (vmStatus == 0) {
+                vmxonActive = FALSE;
+                InterlockedIncrement((volatile LONG*)&r->VmxoffSucceededCount);
+            } else {
+                Appex51uOr64(&r->CleanupFailureMask, bit);
+                Appex51uMarkFailure(r, cpu, APPEX_51U_STEP_VMXOFF, vmStatus, instructionError);
+            }
+        }
+
+        __writecr4(cr4Original);
+        if (__readcr4() == cr4Original) {
+            InterlockedIncrement((volatile LONG*)&r->Cr4RestoredCount);
+        } else {
+            Appex51uOr64(&r->CleanupFailureMask, bit);
+            Appex51uMarkFailure(r, cpu, APPEX_51U_STEP_CR4_RESTORE, __readcr4(), 0);
+        }
+
+        if (hostExitStack) {
+            ExFreePoolWithTag(hostExitStack, 'T15H');
+            InterlockedIncrement((volatile LONG*)&r->HostExitStackFreedCount);
+        }
+        if (guestTss) {
+            MmFreeContiguousMemory(guestTss);
+            InterlockedIncrement((volatile LONG*)&r->GuestTssFreedCount);
+        }
+        if (guestIdt) {
+            MmFreeContiguousMemory(guestIdt);
+            InterlockedIncrement((volatile LONG*)&r->GuestIdtFreedCount);
+        }
+        if (guestGdt) {
+            MmFreeContiguousMemory(guestGdt);
+            InterlockedIncrement((volatile LONG*)&r->GuestGdtFreedCount);
+        }
+        if (guestStack) {
+            MmFreeContiguousMemory(guestStack);
+            InterlockedIncrement((volatile LONG*)&r->GuestStackFreedCount);
+        }
+        if (guestCode) {
+            MmFreeContiguousMemory(guestCode);
+            InterlockedIncrement((volatile LONG*)&r->GuestCodeFreedCount);
+        }
+        if (guestPaging) {
+            MmFreeContiguousMemory(guestPaging);
+            InterlockedIncrement((volatile LONG*)&r->GuestPagingFreedCount);
+        }
+        if (vmcsRaw) {
+            ExFreePoolWithTag(vmcsRaw, 'T15C');
+        }
+        if (vmxonRaw) {
+            ExFreePoolWithTag(vmxonRaw, 'T15V');
+        }
+
+        if (r->GuestCodeFreedCount == 1 &&
+            r->GuestStackFreedCount == 1 &&
+            r->GuestGdtFreedCount == 1 &&
+            r->GuestIdtFreedCount == 1 &&
+            r->GuestTssFreedCount == 1 &&
+            r->GuestPagingFreedCount == 1 &&
+            r->HostExitStackFreedCount == 1 &&
+            r->Cr4RestoredCount == 1 &&
+            r->CleanupFailureMask == 0) {
+            InterlockedIncrement((volatile LONG*)&r->CleanupSucceededCount);
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        Appex51uOr64(&r->CleanupFailureMask, bit);
+        Appex51uMarkFailure(r, cpu, APPEX_51U_STEP_VMCS_READBACK, GetExceptionCode(), 0);
+        if (vmxonActive) {
+            UINT64 ignored = 0;
+            (VOID)AppexRefVmxoff(&ignored);
+        }
+        __writecr4(cr4Original);
+        if (hostExitStack) ExFreePoolWithTag(hostExitStack, 'T15H');
+        if (guestTss) MmFreeContiguousMemory(guestTss);
+        if (guestIdt) MmFreeContiguousMemory(guestIdt);
+        if (guestGdt) MmFreeContiguousMemory(guestGdt);
+        if (guestStack) MmFreeContiguousMemory(guestStack);
+        if (guestCode) MmFreeContiguousMemory(guestCode);
+        if (guestPaging) MmFreeContiguousMemory(guestPaging);
+        if (vmcsRaw) ExFreePoolWithTag(vmcsRaw, 'T15C');
+        if (vmxonRaw) ExFreePoolWithTag(vmxonRaw, 'T15V');
+    }
+
+    Appex51uOr64(&r->CompletedMask, bit);
+    InterlockedIncrement((volatile LONG*)&r->CompletedCount);
+    KeMemoryBarrier();
+    KeSignalCallDpcSynchronize(SystemArgument2);
+    KeSignalCallDpcDone(SystemArgument1);
+}
+
+NTSTATUS
+AppexHandle51uGuest1PagingReadiness(
+    PIRP Irp,
+    PIO_STACK_LOCATION irpSp,
+    ULONG inputLength,
+    ULONG outputLength,
+    PVOID *outputBuffer,
+    ULONG *bytesReturned)
+{
+    NTSTATUS status;
+    APPEX_51U_GUEST1_INPUT input;
+    BOOLEAN inputValid = FALSE;
+    BOOLEAN allowed;
+    PAPPEX_51U_GUEST1_RESULT r;
+
+    UNREFERENCED_PARAMETER(outputLength);
+
+    status = Appex51uGetOutput(Irp, irpSp, outputBuffer);
+    if (!NT_SUCCESS(status)) {
+        return status;
+    }
+
+    RtlZeroMemory(&input, sizeof(input));
+    if (inputLength >= sizeof(APPEX_51U_GUEST1_INPUT) &&
+        Irp->AssociatedIrp.SystemBuffer != NULL) {
+        RtlCopyMemory(&input, Irp->AssociatedIrp.SystemBuffer, sizeof(input));
+        inputValid = (input.Magic == APPEX_51U_GUEST1_MAGIC &&
+                      input.StructSize == sizeof(APPEX_51U_GUEST1_INPUT));
+    }
+
+    r = (PAPPEX_51U_GUEST1_RESULT)*outputBuffer;
+    RtlZeroMemory(r, sizeof(*r));
+    r->Magic = APPEX_51U_GUEST1_MAGIC;
+    r->StructSize = sizeof(*r);
+    r->Version = APPEX_51U_GUEST1_VERSION;
+    r->StatusCode = APPEX_51U_STATUS_BLOCKED;
+    r->FirstFailureCpu = ~0ULL;
+    r->CpuCount = KeQueryActiveProcessorCountEx(ALL_PROCESSOR_GROUPS);
+    r->TargetCpuCount = 1;
+    r->TargetCpuMask = 1;
+    r->GateAllowed = (g_51uAllowGuest1PagingReadiness == 1) ? 1 : 0;
+    r->SelectedGuestMode = APPEX_51U_GUEST_MODE_PROTECTED;
+
+    if (inputValid) {
+        r->TargetCpuModeReceived = input.TargetCpuMode;
+        r->RequestedGuestModeReceived = input.RequestedGuestMode;
+    }
+
+    allowed = (g_51uAllowGuest1PagingReadiness == 1) &&
+              inputValid &&
+              input.EnableGuest1PagingReadinessOnce == 1 &&
+              input.AcknowledgeRisk == 1 &&
+              input.RequireNoVmlaunch == 1 &&
+              input.RequireNoVmresume == 1 &&
+              input.RequireNoGuestEntry == 1 &&
+              input.RequireCleanup == 1 &&
+              input.TargetCpuMode == 0 &&
+              (input.RequestedGuestMode == 0 ||
+               input.RequestedGuestMode == APPEX_51U_GUEST_MODE_PROTECTED) &&
+              input.RequireReadback == 1 &&
+              input.RequireEntryPreflight == 1 &&
+              input.RequirePagingReady == 1 &&
+              input.RequireReadyForFirstVmlaunchSmoke == 1;
+
+    if (!allowed) {
+        r->BlockedByGate = (g_51uAllowGuest1PagingReadiness != 1) ? 1 : 0;
+        r->InvalidInput = (!inputValid ||
+                           input.EnableGuest1PagingReadinessOnce != 1 ||
+                           input.AcknowledgeRisk != 1 ||
+                           input.RequireNoVmlaunch != 1 ||
+                           input.RequireNoVmresume != 1 ||
+                           input.RequireNoGuestEntry != 1 ||
+                           input.RequireCleanup != 1 ||
+                           input.TargetCpuMode != 0 ||
+                           (input.RequestedGuestMode != 0 &&
+                            input.RequestedGuestMode != APPEX_51U_GUEST_MODE_PROTECTED) ||
+                           input.RequireReadback != 1 ||
+                           input.RequireEntryPreflight != 1 ||
+                           input.RequirePagingReady != 1 ||
+                           input.RequireReadyForFirstVmlaunchSmoke != 1) ? 1 : 0;
+        *bytesReturned = sizeof(*r);
+        return STATUS_SUCCESS;
+    }
+
+    KeGenericCallDpc(Appex51uGuest1DpcCallback, r);
+
+    if (r->EnteredCount == 1 &&
+        r->CompletedCount == 1 &&
+        r->EnteredMask == r->TargetCpuMask &&
+        r->CompletedMask == r->TargetCpuMask &&
+        r->VmxonSucceededCount == 1 &&
+        r->VmclearSucceededCount == 1 &&
+        r->VmptrldSucceededCount == 1 &&
+        r->VmxoffSucceededCount == 1 &&
+        r->GuestCodePreparedCount == 1 &&
+        r->GuestStackPreparedCount == 1 &&
+        r->GuestGdtPreparedCount == 1 &&
+        r->GuestIdtPreparedCount == 1 &&
+        r->GuestTssPreparedCount == 1 &&
+        r->GuestPagingAllocatedCount == 1 &&
+        r->GuestPagingPreparedCount == 1 &&
+        r->GuestPagingFreedCount == 1 &&
+        r->HostExitStackPreparedCount == 1 &&
+        r->HostExitRipValidCount == 1 &&
+        r->HostExitRspValidCount == 1 &&
+        r->SelectedGuestMode == APPEX_51U_GUEST_MODE_PROTECTED &&
+        r->GuestModeDecisionValid == 1 &&
+        r->GuestRipValidCount == 1 &&
+        r->GuestRspValidCount == 1 &&
+        r->GuestCr0ValidCount == 1 &&
+        r->GuestCr3ValidCount == 1 &&
+        r->GuestCr4ValidCount == 1 &&
+        r->GuestEferValidCount == 1 &&
+        r->GuestPagingIdentityMapValidCount == 1 &&
+        r->GuestRipMappedCount == 1 &&
+        r->GuestRspMappedCount == 1 &&
+        r->GuestTablesMappedCount == 1 &&
+        r->GuestGdtrValidCount == 1 &&
+        r->GuestIdtrValidCount == 1 &&
+        r->GuestTrValidCount == 1 &&
+        r->VmcsSetupSucceededCount == 1 &&
+        r->VmcsReadbackSucceededCount == 1 &&
+        r->EntryPreflightSucceededCount == 1 &&
+        r->ReadyForFirstVmlaunchSmokeCount == 1 &&
+        r->Cr4SetSucceededCount == 1 &&
+        r->Cr4RestoredCount == 1 &&
+        r->CleanupSucceededCount == 1 &&
+        r->GuestCr0 != 0 &&
+        r->GuestCr3 != 0 &&
+        r->GuestCr4 != 0 &&
+        r->GuestEfer == 0 &&
+        r->GuestRipPa != 0 &&
+        r->GuestRspPa != 0 &&
+        r->GuestPagingRootPa != 0 &&
+        r->VmlaunchAttemptedCount == 0 &&
+        r->VmresumeAttemptedCount == 0 &&
+        r->GuestEnteredCount == 0 &&
+        r->FailureMask == 0 &&
+        r->ValidationFailureMask == 0 &&
+        r->CleanupFailureMask == 0) {
+        r->StatusCode = APPEX_51U_STATUS_PASS;
+    } else {
+        r->StatusCode = APPEX_51U_STATUS_FAIL;
+    }
+
+    *bytesReturned = sizeof(*r);
+    return STATUS_SUCCESS;
+}
