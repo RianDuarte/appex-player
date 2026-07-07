@@ -29,6 +29,7 @@
 #include "inc/appex_ref_vmcs.h"
 #include "inc/appex_ref_ept.h"
 #include "inc/appex_ref_cpu.h"
+#include "inc/appex_bootfast_vmx.h"
 
 extern volatile UINT64 g_49dPendingSingleInject;
 extern volatile UINT64 g_49qIoTraceIndex;
@@ -9136,6 +9137,29 @@ NTSTATUS AppexDeviceControl(PDEVICE_OBJECT DeviceObject, PIRP Irp)
                 irpSp->Parameters.DeviceIoControl.InputBufferLength,
                 irpSp->Parameters.DeviceIoControl.OutputBufferLength,
                 &outputBuffer, &bytesReturned);
+            break;
+        }
+
+        // BOOTFAST-3A: CPU0-only VMXON/VMXOFF one-shot runtime.
+        case IOCTL_APPEX_BOOTFAST_3A_VMXON_VMXOFF:
+        {
+            APPEX_BOOTFAST_3A_INPUT inputCopy;
+            PAPPEX_BOOTFAST_3A_RESULT r;
+
+            RtlZeroMemory(&inputCopy, sizeof(inputCopy));
+            if (inputBuffer != NULL && inputLength >= sizeof(inputCopy)) {
+                RtlCopyMemory(&inputCopy, inputBuffer, sizeof(inputCopy));
+            }
+
+            status = AppexGetBufferedOutput(Irp, irpSp,
+                sizeof(APPEX_BOOTFAST_3A_RESULT), (PVOID*)&r);
+            if (NT_SUCCESS(status)) {
+                status = AppexBootfast3aHandleIoctl(
+                    (inputLength >= sizeof(inputCopy)) ? &inputCopy : NULL,
+                    inputLength,
+                    r);
+                bytesReturned = sizeof(APPEX_BOOTFAST_3A_RESULT);
+            }
             break;
         }
 

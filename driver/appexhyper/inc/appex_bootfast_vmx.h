@@ -44,6 +44,15 @@ extern "C" {
 #define APPEX_BOOTFAST_ABORT_INVALID_INPUT     1
 #define APPEX_BOOTFAST_ABORT_BAD_STATE         2
 #define APPEX_BOOTFAST_ABORT_ALLOCATION_FAILED 3
+#define APPEX_BOOTFAST_ABORT_GATE_CLOSED       4
+#define APPEX_BOOTFAST_ABORT_HARDBLOCK_ACTIVE  5
+#define APPEX_BOOTFAST_ABORT_NOT_PASSIVE       6
+#define APPEX_BOOTFAST_ABORT_NOT_CPU0          7
+#define APPEX_BOOTFAST_ABORT_VMXON_FAILED      8
+
+#define APPEX_BOOTFAST_3A_VERSION       1
+#define APPEX_BOOTFAST_3A_INPUT_MAGIC   0x4150505842463341ULL
+#define APPEX_BOOTFAST_3A_ACK_MAGIC     0x3341564D584F4E21ULL
 
 typedef struct _APPEX_BOOTFAST_VMX_REGION {
     PVOID Va;
@@ -131,6 +140,55 @@ typedef struct _APPEX_BOOTFAST_VCPU {
     UINT32 AbortReason;
 } APPEX_BOOTFAST_VCPU;
 
+typedef struct _APPEX_BOOTFAST_3A_INPUT {
+    UINT32 Version;
+    UINT32 Size;
+    UINT64 Magic;
+    UINT64 AckMagic;
+    UINT32 EnableOnce;
+    UINT32 AcknowledgeRisk;
+    UINT32 RequireCpu0Only;
+    UINT32 RequireNoVmlaunch;
+    UINT32 RequireNoVmresume;
+    UINT32 RequireNoVmwrite;
+} APPEX_BOOTFAST_3A_INPUT;
+
+typedef APPEX_BOOTFAST_3A_INPUT *PAPPEX_BOOTFAST_3A_INPUT;
+
+typedef struct _APPEX_BOOTFAST_3A_RESULT {
+    UINT32 Version;
+    UINT32 Size;
+
+    UINT32 GateInitial;
+    UINT32 HardBlockInitial;
+
+    UINT32 CpuIndex;
+    UINT32 PassiveLevelObserved;
+    UINT32 AffinityPinned;
+
+    UINT32 VmxonAttempted;
+    UINT32 VmxonSucceeded;
+    UINT32 VmxoffAttempted;
+    UINT32 VmxoffSucceeded;
+
+    UINT32 VmlaunchAttempted;
+    UINT32 VmresumeAttempted;
+    UINT32 VmwriteAttempted;
+    UINT32 VmexitObserved;
+
+    UINT32 CleanupStarted;
+    UINT32 CleanupCompleted;
+    UINT32 ResourcesFreed;
+
+    UINT32 GateFinal;
+    UINT32 HardBlockFinal;
+
+    NTSTATUS Status;
+    UINT32 AbortReason;
+} APPEX_BOOTFAST_3A_RESULT;
+
+typedef APPEX_BOOTFAST_3A_RESULT *PAPPEX_BOOTFAST_3A_RESULT;
+
 NTSTATUS
 AppexBootfastVcpuInitialize(
     _Out_ APPEX_BOOTFAST_VCPU* Vcpu,
@@ -197,6 +255,20 @@ VOID
 AppexBootfastVcpuCleanupOffline(
     _Inout_ APPEX_BOOTFAST_VCPU* Vcpu
 );
+
+#if defined(_KERNEL_MODE) || defined(_NTDDK_)
+NTSTATUS
+AppexBootfast3aHandleIoctl(
+    _In_opt_ const APPEX_BOOTFAST_3A_INPUT* Input,
+    _In_ UINT32 InputLength,
+    _Out_ APPEX_BOOTFAST_3A_RESULT* Result
+);
+
+NTSTATUS
+AppexBootfast3aRunVmxonVmxoffOnce(
+    _Out_ APPEX_BOOTFAST_3A_RESULT* Result
+);
+#endif
 
 #ifdef __cplusplus
 }

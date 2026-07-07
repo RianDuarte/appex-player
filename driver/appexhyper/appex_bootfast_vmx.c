@@ -31,6 +31,7 @@ static PHYSICAL_ADDRESS AppexBootfastPhysical(PVOID Memory)
     return pa;
 }
 #else
+#include <intrin.h>
 #define APPEX_BOOTFAST_SUCCESS STATUS_SUCCESS
 #define APPEX_BOOTFAST_INVALID_PARAMETER STATUS_INVALID_PARAMETER
 #define APPEX_BOOTFAST_NO_MEMORY STATUS_INSUFFICIENT_RESOURCES
@@ -60,6 +61,14 @@ static PHYSICAL_ADDRESS AppexBootfastPhysical(PVOID Memory)
 #endif
 
 #define APPEX_BOOTFAST_REGION_SIZE 0x1000
+#define APPEX_BOOTFAST_POOL_TAG_3A 'A3FB'
+#define APPEX_BOOTFAST_IA32_VMX_BASIC 0x480
+#define APPEX_BOOTFAST_CR4_VMXE 0x2000ULL
+
+#if !defined(APPEX_BOOTFAST_USERMODE_TEST)
+volatile LONG g_Bootfast3aAllowVmxonVmxoff = 0;
+volatile LONG g_Bootfast3aHardBlockAfterFailure = 1;
+#endif
 
 static BOOLEAN
 AppexBootfastStatusOk(NTSTATUS Status)
@@ -392,3 +401,184 @@ AppexBootfastVcpuCleanupOffline(
     Vcpu->ResourcesFreed = 1;
     Vcpu->CleanupCompleted = 1;
 }
+
+#if !defined(APPEX_BOOTFAST_USERMODE_TEST)
+static VOID
+AppexBootfast3aCloseGate(VOID)
+{
+    InterlockedExchange(&g_Bootfast3aAllowVmxonVmxoff, 0);
+    InterlockedExchange(&g_Bootfast3aHardBlockAfterFailure, 1);
+}
+
+static BOOLEAN
+AppexBootfast3aInputAllowsOnce(
+    _In_opt_ const APPEX_BOOTFAST_3A_INPUT* Input,
+    _In_ UINT32 InputLength
+)
+{
+    return (Input != NULL &&
+            InputLength >= sizeof(APPEX_BOOTFAST_3A_INPUT) &&
+            Input->Version == APPEX_BOOTFAST_3A_VERSION &&
+            Input->Size == sizeof(APPEX_BOOTFAST_3A_INPUT) &&
+            Input->Magic == APPEX_BOOTFAST_3A_INPUT_MAGIC &&
+            Input->AckMagic == APPEX_BOOTFAST_3A_ACK_MAGIC &&
+            Input->EnableOnce == 1 &&
+            Input->AcknowledgeRisk == 1 &&
+            Input->RequireCpu0Only == 1 &&
+            Input->RequireNoVmlaunch == 1 &&
+            Input->RequireNoVmresume == 1 &&
+            Input->RequireNoVmwrite == 1) ? TRUE : FALSE;
+}
+
+NTSTATUS
+AppexBootfast3aRunVmxonVmxoffOnce(
+    _Out_ APPEX_BOOTFAST_3A_RESULT* Result
+)
+{
+    PVOID rawRegion;
+    PVOID vmxonRegion;
+    UINT64 vmxonPa;
+    UINT64 vmxBasic;
+    UINT32 revisionId;
+    UINT64 originalCr4;
+    BOOLEAN cr4Changed;
+    BOOLEAN vmxonSucceeded;
+    unsigned char vmxStatus;
+    NTSTATUS status;
+
+    if (Result == NULL) {
+        return STATUS_INVALID_PARAMETER;
+    }
+
+    status = STATUS_SUCCESS;
+    rawRegion = NULL;
+    vmxonRegion = NULL;
+    vmxonPa = 0;
+    originalCr4 = 0;
+    cr4Changed = FALSE;
+    vmxonSucceeded = FALSE;
+
+    Result->CpuIndex = KeGetCurrentProcessorNumber();
+    Result->PassiveLevelObserved = (KeGetCurrentIrql() == PASSIVE_LEVEL) ? 1 : 0;
+    Result->AffinityPinned = (Result->CpuIndex == 0) ? 1 : 0;
+
+    if (Result->PassiveLevelObserved != 1) {
+        Result->AbortReason = APPEX_BOOTFAST_ABORT_NOT_PASSIVE;
+        status = STATUS_INVALID_DEVICE_STATE;
+        goto cleanup;
+    }
+
+    if (Result->CpuIndex != 0) {
+        Result->AbortReason = APPEX_BOOTFAST_ABORT_NOT_CPU0;
+        status = STATUS_INVALID_DEVICE_STATE;
+        goto cleanup;
+    }
+
+    rawRegion = ExAllocatePool2(POOL_FLAG_NON_PAGED, PAGE_SIZE * 2, APPEX_BOOTFAST_POOL_TAG_3A);
+    if (rawRegion == NULL) {
+        Result->AbortReason = APPEX_BOOTFAST_ABORT_ALLOCATION_FAILED;
+        status = STATUS_INSUFFICIENT_RESOURCES;
+        goto cleanup;
+    }
+
+    RtlZeroMemory(rawRegion, PAGE_SIZE * 2);
+    vmxonRegion = (PVOID)(((ULONG_PTR)rawRegion + PAGE_SIZE - 1) & ~(ULONG_PTR)(PAGE_SIZE - 1));
+    vmxBasic = __readmsr(APPEX_BOOTFAST_IA32_VMX_BASIC);
+    revisionId = (UINT32)(vmxBasic & 0x7FFFFFFFULL);
+    *((UINT32*)vmxonRegion) = revisionId;
+    vmxonPa = (UINT64)MmGetPhysicalAddress(vmxonRegion).QuadPart;
+
+    originalCr4 = __readcr4();
+    if ((originalCr4 & APPEX_BOOTFAST_CR4_VMXE) == 0) {
+        __writecr4(originalCr4 | APPEX_BOOTFAST_CR4_VMXE);
+        cr4Changed = TRUE;
+    }
+
+    Result->VmxonAttempted = 1;
+    vmxStatus = __vmx_on(&vmxonPa);
+    if (vmxStatus != 0) {
+        Result->AbortReason = APPEX_BOOTFAST_ABORT_VMXON_FAILED;
+        status = STATUS_UNSUCCESSFUL;
+        goto cleanup;
+    }
+
+    vmxonSucceeded = TRUE;
+    Result->VmxonSucceeded = 1;
+
+cleanup:
+    Result->CleanupStarted = 1;
+
+    if (vmxonSucceeded) {
+        Result->VmxoffAttempted = 1;
+        __vmx_off();
+        Result->VmxoffSucceeded = 1;
+    }
+
+    if (cr4Changed) {
+        __writecr4(originalCr4);
+    }
+
+    if (rawRegion != NULL) {
+        ExFreePoolWithTag(rawRegion, APPEX_BOOTFAST_POOL_TAG_3A);
+    }
+
+    Result->VmlaunchAttempted = 0;
+    Result->VmresumeAttempted = 0;
+    Result->VmwriteAttempted = 0;
+    Result->VmexitObserved = 0;
+    Result->CleanupCompleted = 1;
+    Result->ResourcesFreed = 1;
+    Result->Status = status;
+    return status;
+}
+
+NTSTATUS
+AppexBootfast3aHandleIoctl(
+    _In_opt_ const APPEX_BOOTFAST_3A_INPUT* Input,
+    _In_ UINT32 InputLength,
+    _Out_ APPEX_BOOTFAST_3A_RESULT* Result
+)
+{
+    NTSTATUS status;
+    BOOLEAN enableOnce;
+
+    if (Result == NULL) {
+        return STATUS_INVALID_PARAMETER;
+    }
+
+    RtlZeroMemory(Result, sizeof(*Result));
+    Result->Version = APPEX_BOOTFAST_3A_VERSION;
+    Result->Size = sizeof(*Result);
+    Result->GateInitial = (UINT32)g_Bootfast3aAllowVmxonVmxoff;
+    Result->HardBlockInitial = (UINT32)g_Bootfast3aHardBlockAfterFailure;
+
+    enableOnce = AppexBootfast3aInputAllowsOnce(Input, InputLength);
+    if (enableOnce) {
+        InterlockedExchange(&g_Bootfast3aAllowVmxonVmxoff, 1);
+        InterlockedExchange(&g_Bootfast3aHardBlockAfterFailure, 0);
+    }
+
+    if (g_Bootfast3aAllowVmxonVmxoff != 1) {
+        Result->AbortReason = APPEX_BOOTFAST_ABORT_GATE_CLOSED;
+        status = STATUS_ACCESS_DENIED;
+        goto done;
+    }
+
+    if (g_Bootfast3aHardBlockAfterFailure == 1) {
+        Result->AbortReason = APPEX_BOOTFAST_ABORT_HARDBLOCK_ACTIVE;
+        status = STATUS_ACCESS_DENIED;
+        goto done;
+    }
+
+    status = AppexBootfast3aRunVmxonVmxoffOnce(Result);
+
+done:
+    AppexBootfast3aCloseGate();
+    Result->GateFinal = (UINT32)g_Bootfast3aAllowVmxonVmxoff;
+    Result->HardBlockFinal = (UINT32)g_Bootfast3aHardBlockAfterFailure;
+    if (Result->Status == 0 && !NT_SUCCESS(status)) {
+        Result->Status = status;
+    }
+    return STATUS_SUCCESS;
+}
+#endif
