@@ -178,6 +178,9 @@ volatile UINT64 g_53bAllowTwoHltStubPrep = 0;
 // 5.3-PACK1: VMRESUME foundation bundle gate - default 0 = BLOCKED (audit-only)
 volatile UINT64 g_53pack1AllowVmresumeFoundation = 0;
 
+// 5.3-PACK2: First VMRESUME runtime gate - default 0 = BLOCKED
+volatile UINT64 g_53pack2AllowFirstVmresume = 0;
+
 // 5.1OSS-REFCORE2-FIX4: Per-CPU DPC context shared between IOCTL handler and DPC callback
 static PAPPEX_51OSS_FIX4_DPC_CONTEXT g_51ossFix4DpcContext = NULL;
 
@@ -9055,6 +9058,16 @@ NTSTATUS AppexDeviceControl(PDEVICE_OBJECT DeviceObject, PIRP Irp)
         case IOCTL_APPEX_53_PACK1_VMRESUME_FOUNDATION:
         {
             status = AppexHandle53pack1VmresumeFoundation(Irp, irpSp,
+                irpSp->Parameters.DeviceIoControl.InputBufferLength,
+                irpSp->Parameters.DeviceIoControl.OutputBufferLength,
+                &outputBuffer, &bytesReturned);
+            break;
+        }
+
+        // 5.3-PACK2: First VMRESUME single-shot runtime
+        case IOCTL_APPEX_53_PACK2_FIRST_VMRESUME:
+        {
+            status = AppexHandle53pack2FirstVmresume(Irp, irpSp,
                 irpSp->Parameters.DeviceIoControl.InputBufferLength,
                 irpSp->Parameters.DeviceIoControl.OutputBufferLength,
                 &outputBuffer, &bytesReturned);

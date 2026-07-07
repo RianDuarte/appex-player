@@ -3,6 +3,8 @@ APPEX_48R_MAX_EXITS EQU 32
 EXTERN g_VmlaunchResultPtr:QWORD
 EXTERN g_VmlaunchOrigRsp:QWORD
 EXTERN g_VmlaunchContRip:QWORD
+EXTERN g_VmxEntryOrigRsp:QWORD
+EXTERN g_VmxEntryContRip:QWORD
 EXTERN AppexVmExitHandler:PROC
 EXTERN AppexVmexitSafeCapture:PROC
 EXTERN g_SafeStageMarker:QWORD
@@ -755,8 +757,10 @@ AppexVmlaunchSafeEnterAsm PROC
     sub rsp, 20h
 
     mov QWORD PTR [g_VmlaunchOrigRsp], rsp
+    mov QWORD PTR [g_VmxEntryOrigRsp], rsp
     mov rax, OFFSET AppexVmlaunchSafeAfterVmexit
     mov QWORD PTR [g_VmlaunchContRip], rax
+    mov QWORD PTR [g_VmxEntryContRip], rax
 
     mov rax, cr8
     mov QWORD PTR [g_VmlaunchSavedCr8], rax
@@ -847,8 +851,8 @@ Appex51vEntry0VmexitStubAsm PROC
     push rax
     popfq
 
-    mov rsp, QWORD PTR [g_VmlaunchOrigRsp]
-    jmp QWORD PTR [g_VmlaunchContRip]
+    mov rsp, QWORD PTR [g_VmxEntryOrigRsp]
+    jmp QWORD PTR [g_VmxEntryContRip]
 Appex51vEntry0VmexitStubAsm ENDP
 
 ;==============================================================================
@@ -5655,5 +5659,56 @@ Appex48rVmxoffNotSucceeded:
     mov QWORD PTR [g_AppexRuntimeFlightRecorder + 216], 29
     jmp QWORD PTR [g_VmlaunchContRip]
 Appex48rMinimalGuestKernelHarnessStub ENDP
+
+;==============================================================================
+; 5.3-PACK2-FIX1: AppexVmresumeSafeEnterAsm — VMRESUME safe-enter wrapper.
+;
+; Shares the g_VmxEntryOrigRsp/g_VmxEntryContRip globals with VMLAUNCH.
+; AppexVmlaunchSafeEnterAsm already sets these before VMLAUNCH.
+; Before VMRESUME, this function sets them again for the second exit.
+; The VM-exit stub uses g_VmxEntryOrigRsp/g_VmxEntryContRip regardless
+; of whether the entry was VMLAUNCH or VMRESUME.
+;==============================================================================
+AppexVmresumeSafeEnterAsm PROC
+    push rbx
+    push rbp
+    push rsi
+    push rdi
+    push r12
+    push r13
+    push r14
+    push r15
+    sub rsp, 20h
+
+    ; Save this frame as the return point for the second VM-exit
+    mov QWORD PTR [g_VmxEntryOrigRsp], rsp
+    mov rax, OFFSET AppexVmresumeSafeAfterVmexit
+    mov QWORD PTR [g_VmxEntryContRip], rax
+
+    vmresume
+
+    ; VMfail: encode status
+    setz al
+    setc dl
+    movzx eax, al
+    shl dl, 1
+    or al, dl
+    jmp AppexVmresumeSafeReturn
+
+AppexVmresumeSafeAfterVmexit:
+    xor eax, eax
+
+AppexVmresumeSafeReturn:
+    add rsp, 20h
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rdi
+    pop rsi
+    pop rbp
+    pop rbx
+    ret
+AppexVmresumeSafeEnterAsm ENDP
 
 END

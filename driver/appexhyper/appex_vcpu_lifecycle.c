@@ -380,6 +380,52 @@ Appex52dValidateSharedMemory2(
            sc == 1;
 }
 
+// 5.3-PACK2: Two-HLT stub patch for first VMRESUME runtime
+#define APPEX_53PACK2_STUB_CLI_OFFSET       360
+#define APPEX_53PACK2_STUB_FIRST_HLT_OFFSET 361
+#define APPEX_53PACK2_STUB_SECOND_HLT_OFFSET 370
+#define APPEX_53PACK2_STUB_JMP_OFFSET       371
+#define APPEX_53PACK2_STUB_PATCH_SIZE       373
+
+BOOLEAN
+Appex53pack2PatchGuestStubForTwoHlt(
+    PVOID GuestCode,
+    PAPPEX_GUEST_SHARED_PAGE SharedPage,
+    UINT32 *PatchSize)
+{
+    UINT64 sharedPagePa;
+    UINT8 *code;
+    if (PatchSize) *PatchSize = 0;
+    if (!GuestCode || !SharedPage) return FALSE;
+    sharedPagePa = MmGetPhysicalAddress((PVOID)SharedPage).QuadPart;
+    if (sharedPagePa == 0 || sharedPagePa > (APPEX_51V_LOW_4GB - sizeof(APPEX_GUEST_SHARED_PAGE))) return FALSE;
+    code = (UINT8 *)GuestCode;
+
+    /* SharedPage offsets: Magic=0, Version=8, Sequence=16, GuestState=24, PatternA=32, PatternB=40, PatternC=48, Checksum=56, StubPhase=64, StubCompleted=72, SequenceStart=80, SequenceStep1=88, SequenceStep2=96, SequenceFinal=104, Value0=112, Value1=120, Value2=128, Value3=136, ExpectedChecksumField=144, SequenceStarted=152, SequenceCompleted=160, ExitReasonSeenByGuest=168, LastGuestRip=176, LastGuestRsp=184 */
+
+    /* BEFORE RESUME: write first HLT fields */
+    /* Magic */ Appex52b52fEmitMovDwordAbs(code, 0,   (UINT32)(sharedPagePa+0),  (UINT32)(APPEX_SHM_MAGIC_EXPECTED&0xFFFFFFFFULL));
+    Appex52b52fEmitMovDwordAbs(code, 10,  (UINT32)(sharedPagePa+4),  (UINT32)((APPEX_SHM_MAGIC_EXPECTED>>32)&0xFFFFFFFFULL));
+    /* Version */ Appex52b52fEmitMovDwordAbs(code, 20,  (UINT32)(sharedPagePa+8),  1); Appex52b52fEmitMovDwordAbs(code, 30,  (UINT32)(sharedPagePa+12), 0);
+    /* Sequence=1 */Appex52b52fEmitMovDwordAbs(code, 40,  (UINT32)(sharedPagePa+16), 1); Appex52b52fEmitMovDwordAbs(code, 50,  (UINT32)(sharedPagePa+20), 0);
+    /* GuestState=0x53F001 */ Appex52b52fEmitMovDwordAbs(code, 60,  (UINT32)(sharedPagePa+24), 0x0053F001); Appex52b52fEmitMovDwordAbs(code, 70,  (UINT32)(sharedPagePa+28), 0);
+    /* FirstHltMarker @ PatternA */ Appex52b52fEmitMovDwordAbs(code, 80,  (UINT32)(sharedPagePa+32), (UINT32)(APPEX_53PACK2_FIRST_HLT_MARKER&0xFFFFFFFFULL));
+    Appex52b52fEmitMovDwordAbs(code, 90,  (UINT32)(sharedPagePa+36), (UINT32)((APPEX_53PACK2_FIRST_HLT_MARKER>>32)&0xFFFFFFFFULL));
+    /* CLI */ code[APPEX_53PACK2_STUB_CLI_OFFSET] = 0xFA;
+    /* HLT #1 */ code[APPEX_53PACK2_STUB_FIRST_HLT_OFFSET] = 0xF4;
+    /* AFTER RESUME: write second HLT fields */
+    /* ResumeMarker @ PatternB */ Appex52b52fEmitMovDwordAbs(code, 100, (UINT32)(sharedPagePa+40), (UINT32)(APPEX_53PACK2_RESUME_MARKER&0xFFFFFFFFULL));
+    Appex52b52fEmitMovDwordAbs(code, 110, (UINT32)(sharedPagePa+44), (UINT32)((APPEX_53PACK2_RESUME_MARKER>>32)&0xFFFFFFFFULL));
+    /* Sequence=2 */ Appex52b52fEmitMovDwordAbs(code, 120, (UINT32)(sharedPagePa+16), 2); Appex52b52fEmitMovDwordAbs(code, 130, (UINT32)(sharedPagePa+20), 0);
+    /* GuestState=0x53F002 */ Appex52b52fEmitMovDwordAbs(code, 140, (UINT32)(sharedPagePa+24), 0x0053F002); Appex52b52fEmitMovDwordAbs(code, 150, (UINT32)(sharedPagePa+28), 0);
+    /* SecondHltMarker @ PatternC */ Appex52b52fEmitMovDwordAbs(code, 160, (UINT32)(sharedPagePa+48), (UINT32)(APPEX_53PACK2_SECOND_HLT_MARKER&0xFFFFFFFFULL));
+    Appex52b52fEmitMovDwordAbs(code, 170, (UINT32)(sharedPagePa+52), (UINT32)((APPEX_53PACK2_SECOND_HLT_MARKER>>32)&0xFFFFFFFFULL));
+    /* HLT #2 */ code[APPEX_53PACK2_STUB_SECOND_HLT_OFFSET] = 0xF4;
+    /* JMP $ */ code[APPEX_53PACK2_STUB_JMP_OFFSET+0] = 0xEB; code[APPEX_53PACK2_STUB_JMP_OFFSET+1] = 0xFE;
+    if (PatchSize) *PatchSize = APPEX_53PACK2_STUB_PATCH_SIZE;
+    return TRUE;
+}
+
 // 5.2E-SHM3 constants
 #define APPEX_52E_STUB_CLI_OFFSET       360
 #define APPEX_52E_STUB_HLT_OFFSET       361

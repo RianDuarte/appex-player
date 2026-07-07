@@ -194,3 +194,11 @@ Appex52eValidateSharedMemory3(
     UINT64 *Checksum, UINT64 *SeqStarted, UINT64 *SeqCompleted,
     UINT64 *StubPhase, UINT64 *StubCompleted
 );
+
+// 5.3-PACK2: Two-HLT stub for first VMRESUME runtime
+BOOLEAN
+Appex53pack2PatchGuestStubForTwoHlt(
+    PVOID GuestCode,
+    PAPPEX_GUEST_SHARED_PAGE SharedPage,
+    UINT32 *PatchSize
+);

@@ -376,6 +376,9 @@ extern "C" {
 // Fase 5.3-PACK1: VMRESUME foundation bundle — deferred cleanup, resume guard, resource persistence
 #define IOCTL_APPEX_53_PACK1_VMRESUME_FOUNDATION CTL_CODE(FILE_DEVICE_UNKNOWN, 0x8DE, METHOD_BUFFERED, FILE_ANY_ACCESS)
 
+// Fase 5.3-PACK2: First VMRESUME single-shot runtime, two-HLT guest
+#define IOCTL_APPEX_53_PACK2_FIRST_VMRESUME CTL_CODE(FILE_DEVICE_UNKNOWN, 0x8DF, METHOD_BUFFERED, FILE_ANY_ACCESS)
+
 // Driver version
 #define APPEX_DRIVER_VERSION_MAJOR 0
 #define APPEX_DRIVER_VERSION_MINOR 1
@@ -10227,6 +10230,7 @@ extern volatile UINT64 g_52fAllowShm4NegativeFuzz;
 extern volatile UINT64 g_53aAllowVmresumeReadiness;
 extern volatile UINT64 g_53bAllowTwoHltStubPrep;
 extern volatile UINT64 g_53pack1AllowVmresumeFoundation;
+extern volatile UINT64 g_53pack2AllowFirstVmresume;
 
 typedef struct _APPEX_52B52F_INPUT {
     UINT32 Magic;
@@ -10812,6 +10816,88 @@ typedef APPEX_53PACK1_RESULT *PAPPEX_53PACK1_RESULT;
 
 NTSTATUS
 AppexHandle53pack1VmresumeFoundation(
+    PIRP Irp, PIO_STACK_LOCATION irpSp, ULONG inputLength, ULONG outputLength,
+    PVOID *outputBuffer, ULONG *bytesReturned
+);
+
+// 5.3-PACK2 constants
+#define APPEX_53PACK2_MAGIC                 0x32485053
+#define APPEX_53PACK2_STATUS_BLOCKED        0
+#define APPEX_53PACK2_STATUS_PASS           1
+#define APPEX_53PACK2_STATUS_FAIL           2
+#define APPEX_53PACK2_STATUS_AUDIT_ONLY     3
+#define APPEX_53PACK2_FIRST_HLT_OFFSET      200
+#define APPEX_53PACK2_SECOND_HLT_OFFSET     380
+#define APPEX_53PACK2_HLT_INSTR_LEN         1
+#define APPEX_53PACK2_FIRST_HLT_MARKER      0x111153F1111153F1ULL
+#define APPEX_53PACK2_RESUME_MARKER         0x222253F2222253F2ULL
+#define APPEX_53PACK2_SECOND_HLT_MARKER     0x333353F3333353F3ULL
+
+typedef struct _APPEX_53PACK2_INPUT {
+    UINT32 Magic; UINT32 StructSize; UINT32 EnableFirstVmresumeSingleShot;
+    UINT32 AcknowledgeRisk; UINT32 RequireCpu0Only;
+    UINT32 RequireSharedMemory; UINT32 RequireNoQemu;
+    UINT32 RequireNoLinux; UINT32 RequireNoAndroid;
+    UINT32 RequireNoAllCpu; UINT32 RequireLeakCheck;
+    UINT32 RequireNoDoubleCleanup;
+} APPEX_53PACK2_INPUT;
+
+typedef struct _APPEX_53PACK2_RESULT {
+    UINT32 Magic; UINT32 StructSize; UINT32 StatusCode;
+    UINT32 CpuCount; UINT32 TargetCpu; UINT32 TargetCpuCount;
+    UINT32 BlockedByGate; UINT32 InvalidInput;
+    UINT32 QemuBlockedConfirmed; UINT32 AndroidNotAttempted;
+    UINT32 LinuxNotAttempted; UINT32 AllCpuNotAttempted;
+    UINT32 SharedMemoryAllocated; UINT32 SharedMemoryNonPaged;
+    UINT32 SharedMemoryPaBelow4G; UINT32 SharedMemoryIdentityMapped;
+    UINT32 SharedMemoryZeroedBeforeLaunch;
+    UINT32 VmlaunchAttemptedCount; UINT32 VmlaunchSucceededCount;
+    UINT32 VmresumeAttemptedCount; UINT32 VmresumeSucceededCount;
+    UINT32 GuestEnteredCount;
+    UINT32 FirstVmexitObserved; UINT32 FirstExitReason;
+    UINT32 FirstHltExitObserved; UINT32 SecondVmexitObserved;
+    UINT32 SecondExitReason; UINT32 SecondHltExitObserved;
+    UINT32 TotalVmexitCount; UINT32 NoUnexpectedExit;
+    UINT32 NoTripleFault; UINT32 NoVmxFailure;
+    UINT32 GuestRipBeforeFirstExitCaptured; UINT32 VmExitInstructionLengthCaptured;
+    UINT32 VmExitInstructionLengthIsOne; UINT32 ResumeRipCalculated;
+    UINT32 ResumeRipWrittenToVmcs; UINT32 ResumeRipPointsAfterFirstHlt;
+    UINT32 GuestRipAdvancedForResume; UINT32 GuestRipBeforeSecondExitCaptured;
+    UINT32 SecondHltRipMatched;
+    UINT32 NoCleanupBeforeVmresume; UINT32 NoFreeBeforeVmresume;
+    UINT32 VmcsNotClearedBeforeVmresume; UINT32 VmxonStillActiveBeforeVmresume;
+    UINT32 ResourcesAliveBeforeVmresume; UINT32 CleanupAfterSecondExit;
+    UINT32 DeferredCleanupSucceeded;
+    UINT32 ResumeGuardUsed; UINT32 ResumeSingleShotEnforced;
+    UINT32 ResumeCpu0OnlyEnforced; UINT32 ResumeRequiresPriorLaunch;
+    UINT32 ResumeRequiresCurrentVmcs; UINT32 ResumeRequiresActiveVmxon;
+    UINT32 ResumeGuardSucceeded;
+    UINT32 FirstExitSnapshotCaptured; UINT32 FirstExitMagicValidated;
+    UINT32 FirstExitSequenceValidated; UINT32 FirstHltMarkerValidated;
+    UINT32 ResumeMarkerAbsentBeforeResume;
+    UINT32 SecondExitSnapshotCaptured; UINT32 SecondExitMagicValidated;
+    UINT32 SecondExitSequenceValidated; UINT32 ResumeMarkerValidated;
+    UINT32 SecondHltMarkerValidated; UINT32 TwoExitSharedMemoryValidated;
+    UINT32 VmxoffSucceededCount; UINT32 Cr4RestoredCount;
+    UINT32 CleanupSucceededCount; UINT32 DoubleCleanupPrevented;
+    UINT32 LeakCheckPassed; UINT32 CompletionIrql;
+    UINT32 CompletionIrqlValid; UINT32 CompletionIrqlSafeForIoComplete;
+    UINT64 FirstExitGuestRip; UINT64 FirstExitInstructionLen;
+    UINT64 ResumeRip; UINT64 SecondExitGuestRip;
+    UINT64 SharedMemoryVa; UINT64 SharedMemoryPa; UINT64 SharedMemorySize;
+    UINT64 ExpectedMagic; UINT64 ObservedMagicFirst;
+    UINT64 ObservedSequenceFirst; UINT64 ObservedFirstHltMarker;
+    UINT64 ObservedMagicSecond; UINT64 ObservedSequenceSecond;
+    UINT64 ObservedResumeMarker; UINT64 ObservedSecondHltMarker;
+    UINT64 ExitReason; UINT64 ExitQualification;
+    UINT64 VmxInstructionError; UINT64 FailureMask;
+    UINT64 CleanupFailureMask;
+} APPEX_53PACK2_RESULT;
+
+typedef APPEX_53PACK2_RESULT *PAPPEX_53PACK2_RESULT;
+
+NTSTATUS
+AppexHandle53pack2FirstVmresume(
     PIRP Irp, PIO_STACK_LOCATION irpSp, ULONG inputLength, ULONG outputLength,
     PVOID *outputBuffer, ULONG *bytesReturned
 );
