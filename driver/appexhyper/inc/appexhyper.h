@@ -364,6 +364,9 @@ extern "C" {
 // Fase 5.2E-SHM3: Sequence validation, multiple magic writes, no VMRESUME
 #define IOCTL_APPEX_52E_SHM3_SEQUENCE_VALIDATION CTL_CODE(FILE_DEVICE_UNKNOWN, 0x8DA, METHOD_BUFFERED, FILE_ANY_ACCESS)
 
+// Fase 5.2F-SHM4: Negative/fuzz safety audit, no runtime
+#define IOCTL_APPEX_52F_SHM4_NEGATIVE_FUZZ_AUDIT CTL_CODE(FILE_DEVICE_UNKNOWN, 0x8DB, METHOD_BUFFERED, FILE_ANY_ACCESS)
+
 // Driver version
 #define APPEX_DRIVER_VERSION_MAJOR 0
 #define APPEX_DRIVER_VERSION_MINOR 1
@@ -10211,6 +10214,7 @@ extern volatile UINT64 g_52b52fAllowShmMagic;
 extern volatile UINT64 g_52b52fHardBlockAfterBsod;
 extern volatile UINT64 g_52dAllowShm2StubVariation;
 extern volatile UINT64 g_52eAllowShm3SequenceValidation;
+extern volatile UINT64 g_52fAllowShm4NegativeFuzz;
 
 typedef struct _APPEX_52B52F_INPUT {
     UINT32 Magic;
@@ -10592,6 +10596,51 @@ typedef APPEX_52E_RESULT *PAPPEX_52E_RESULT;
 
 NTSTATUS
 AppexHandle52eShm3SequenceValidation(
+    PIRP Irp, PIO_STACK_LOCATION irpSp, ULONG inputLength, ULONG outputLength,
+    PVOID *outputBuffer, ULONG *bytesReturned
+);
+
+// 5.2F-SHM4 constants
+#define APPEX_52F_MAGIC             0x34464853
+#define APPEX_52F_STATUS_BLOCKED    0
+#define APPEX_52F_STATUS_AUDIT_ONLY 3
+
+typedef struct _APPEX_52F_INPUT {
+    UINT32 Magic; UINT32 StructSize; UINT32 Mode; UINT32 CaseId;
+    UINT32 RequestedInputSize; UINT32 RequestedOutputSize;
+    UINT32 MutateMagic; UINT32 MutateSequence;
+    UINT32 MutateChecksum; UINT32 MutateBounds;
+    UINT32 MutateVersion; UINT32 MutateGuestState;
+    UINT32 EnableRuntimeAttempt;
+} APPEX_52F_INPUT;
+
+typedef struct _APPEX_52F_RESULT {
+    UINT32 Magic; UINT32 StructSize; UINT32 StatusCode;
+    UINT32 GateClosed; UINT32 RuntimeBlockedByGate;
+    UINT32 NoAllocationWithGateClosed; UINT32 NoVmxonWithGateClosed;
+    UINT32 NoVmlaunchWithGateClosed; UINT32 NoVmresumeAttempted;
+    UINT32 InvalidInputRejected; UINT32 SmallOutputRejectedSafely;
+    UINT32 NullInputHandled; UINT32 NullOutputHandled;
+    UINT32 BadModeRejected; UINT32 BadCaseRejected;
+    UINT32 MagicMismatchDetected; UINT32 SequenceMismatchDetected;
+    UINT32 ChecksumMismatchDetected; UINT32 BoundsViolationDetected;
+    UINT32 VersionMismatchDetected; UINT32 GuestStateMismatchDetected;
+    UINT32 StubBoundsStillSafe; UINT32 EncodingStillSafe;
+    UINT32 PaGpaAuditPassed; UINT32 LifetimeContractStillSafe;
+    UINT32 SnapshotContractStillSafe; UINT32 OutputBufferAuditPassed;
+    UINT32 IrqlAuditPassed; UINT32 CleanupIdempotent;
+    UINT32 LeakCheckPassed;
+    UINT32 ExistingIoctl8D8StillGated; UINT32 ExistingIoctl8D9StillGated;
+    UINT32 ExistingIoctl8DAStillGated; UINT32 Legacy8B1StillBlocked;
+    UINT32 NegativeFuzzAuditPassed;
+    UINT32 CompletionIrql; UINT32 CompletionIrqlValid;
+    UINT32 CompletionIrqlSafeForIoComplete;
+} APPEX_52F_RESULT;
+
+typedef APPEX_52F_RESULT *PAPPEX_52F_RESULT;
+
+NTSTATUS
+AppexHandle52fShm4NegativeFuzzAudit(
     PIRP Irp, PIO_STACK_LOCATION irpSp, ULONG inputLength, ULONG outputLength,
     PVOID *outputBuffer, ULONG *bytesReturned
 );
