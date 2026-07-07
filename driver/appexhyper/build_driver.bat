@@ -29,8 +29,10 @@ set "WLIB=%WDK_ROOT%\Lib\10.0.28000.0\km\x64"
 if not exist build mkdir build
 if not exist "%BLD%" mkdir "%BLD%"
 
-echo [1/4] Assembling vmx_helpers.asm...
+echo [1/4] Assembling ASM files...
 ml64.exe /Fo"%BLD%\vmx_helpers.obj" /c vmx_helpers.asm
+if errorlevel 1 pause && exit /b %errorlevel%
+ml64.exe /Fo"%BLD%\appex_54_vmx_entry_stub.obj" /c appex_54_vmx_entry_stub.asm
 if errorlevel 1 pause && exit /b %errorlevel%
 
 echo [2/4] Compiling C files...
@@ -140,6 +142,10 @@ REM 5.4G-INTEGRATION-PREFLIGHT: Offline integration plan for safe vCPU loop (no 
 cl.exe %CLFLAGS% /Iinc /I"%INCKM%" /I"%INCSH%" /I"%INCUM%" appex_54_integration_preflight.c
 if errorlevel 1 pause && exit /b %errorlevel%
 
+REM 5.4H-ASM-WRAPPER-PREP: Context-aware ASM wrapper placeholders (no VMX)
+cl.exe %CLFLAGS% /Iinc /I"%INCKM%" /I"%INCSH%" /I"%INCUM%" appex_54_asm_wrapper_prep.c
+if errorlevel 1 pause && exit /b %errorlevel%
+
 REM 5.1OSS-REFCORE1: OSS refcore source files
 cl.exe %CLFLAGS% /Iinc /I"%INCKM%" /I"%INCSH%" /I"%INCUM%" appex_ref_vmx.c
 if errorlevel 1 pause && exit /b %errorlevel%
@@ -207,9 +213,11 @@ move /Y appex_54_asm_contract.obj "%BLD%\"
 if errorlevel 1 pause && exit /b %errorlevel%
 move /Y appex_54_integration_preflight.obj "%BLD%\"
 if errorlevel 1 pause && exit /b %errorlevel%
+move /Y appex_54_asm_wrapper_prep.obj "%BLD%\"
+if errorlevel 1 pause && exit /b %errorlevel%
 
 echo [3/4] Linking appexhyper.sys...
-link.exe /OUT:"%BLD%\appexhyper.sys" /NOLOGO /SUBSYSTEM:NATIVE /DRIVER /ENTRY:DriverEntry /MACHINE:AMD64 /DEBUG /PDB:"%BLD%\appexhyper.pdb" /MAP:"%BLD%\appexhyper.map" "%BLD%\driver.obj" "%BLD%\cpuid.obj" "%BLD%\appex_vcpu.obj" "%BLD%\appex_vmcs.obj" "%BLD%\appex_vmexit.obj" "%BLD%\appex_stage0.obj" "%BLD%\appex_aehd_adapter.obj" "%BLD%\appex_cpuid.obj" "%BLD%\appex_msr.obj" "%BLD%\appex_guest_memory.obj" "%BLD%\appex_ept.obj" "%BLD%\appex_vmxon.obj" "%BLD%\appex_vmcs_smoke.obj" "%BLD%\appex_full_vmcs_smoke.obj" "%BLD%\appex_eptp_invept_smoke.obj" "%BLD%\appex_final_prelaunch_vmcs_ept.obj" "%BLD%\appex_first_vmlaunch_cpuid_exit.obj" "%BLD%\appex_48c_open_source_guided.obj" "%BLD%\appex_51k_vm_lifecycle.obj" "%BLD%\appex_51r_vmcs3.obj" "%BLD%\appex_51s_vmcs4.obj" "%BLD%\appex_51t_guest0.obj" "%BLD%\appex_51u_guest1.obj" "%BLD%\appex_51v_entry0.obj" "%BLD%\appex_vcpu_lifecycle.obj" "%BLD%\appex_51l_vmcs_state_audit.obj" "%BLD%\appex_51m_per_cpu_state.obj" "%BLD%\appex_51n_ept_builder.obj" "%BLD%\appex_ref_vmx.obj" "%BLD%\appex_ref_controls.obj" "%BLD%\appex_ref_vmcs.obj" "%BLD%\appex_ref_ept.obj" "%BLD%\appex_ref_cpu.obj" "%BLD%\appex_ref_vmx_lifecycle.obj" "%BLD%\appex_host_stack.obj" "%BLD%\appex_54_stub4.obj" "%BLD%\appex_54_transition_context.obj" "%BLD%\appex_54_asm_contract.obj" "%BLD%\appex_54_integration_preflight.obj" "%BLD%\vmx_helpers.obj" /LIBPATH:"%WLIB%" ntoskrnl.lib hal.lib
+link.exe /OUT:"%BLD%\appexhyper.sys" /NOLOGO /SUBSYSTEM:NATIVE /DRIVER /ENTRY:DriverEntry /MACHINE:AMD64 /DEBUG /PDB:"%BLD%\appexhyper.pdb" /MAP:"%BLD%\appexhyper.map" "%BLD%\driver.obj" "%BLD%\cpuid.obj" "%BLD%\appex_vcpu.obj" "%BLD%\appex_vmcs.obj" "%BLD%\appex_vmexit.obj" "%BLD%\appex_stage0.obj" "%BLD%\appex_aehd_adapter.obj" "%BLD%\appex_cpuid.obj" "%BLD%\appex_msr.obj" "%BLD%\appex_guest_memory.obj" "%BLD%\appex_ept.obj" "%BLD%\appex_vmxon.obj" "%BLD%\appex_vmcs_smoke.obj" "%BLD%\appex_full_vmcs_smoke.obj" "%BLD%\appex_eptp_invept_smoke.obj" "%BLD%\appex_final_prelaunch_vmcs_ept.obj" "%BLD%\appex_first_vmlaunch_cpuid_exit.obj" "%BLD%\appex_48c_open_source_guided.obj" "%BLD%\appex_51k_vm_lifecycle.obj" "%BLD%\appex_51r_vmcs3.obj" "%BLD%\appex_51s_vmcs4.obj" "%BLD%\appex_51t_guest0.obj" "%BLD%\appex_51u_guest1.obj" "%BLD%\appex_51v_entry0.obj" "%BLD%\appex_vcpu_lifecycle.obj" "%BLD%\appex_51l_vmcs_state_audit.obj" "%BLD%\appex_51m_per_cpu_state.obj" "%BLD%\appex_51n_ept_builder.obj" "%BLD%\appex_ref_vmx.obj" "%BLD%\appex_ref_controls.obj" "%BLD%\appex_ref_vmcs.obj" "%BLD%\appex_ref_ept.obj" "%BLD%\appex_ref_cpu.obj" "%BLD%\appex_ref_vmx_lifecycle.obj" "%BLD%\appex_host_stack.obj" "%BLD%\appex_54_stub4.obj" "%BLD%\appex_54_transition_context.obj" "%BLD%\appex_54_asm_contract.obj" "%BLD%\appex_54_integration_preflight.obj" "%BLD%\appex_54_asm_wrapper_prep.obj" "%BLD%\appex_54_vmx_entry_stub.obj" "%BLD%\vmx_helpers.obj" /LIBPATH:"%WLIB%" ntoskrnl.lib hal.lib
 if errorlevel 1 pause && exit /b %errorlevel%
 
 echo [4/4] Copying output...
