@@ -130,6 +130,9 @@ volatile UINT64 g_51tAllowGuest0Readiness = 0;
 // 5.1U-GUEST1: Guest paging/mode readiness gate — default 0 = BLOCKED
 volatile UINT64 g_51uAllowGuest1PagingReadiness = 0;
 
+// 5.1V-ENTRY0: First controlled VMLAUNCH smoke gate - default 0 = BLOCKED
+volatile UINT64 g_51vAllowEntry0VmlaunchSmoke = 0;
+
 // 5.1OSS-REFCORE2-FIX4: Per-CPU DPC context shared between IOCTL handler and DPC callback
 static PAPPEX_51OSS_FIX4_DPC_CONTEXT g_51ossFix4DpcContext = NULL;
 
@@ -314,6 +317,13 @@ AppexHandle51tGuest0Readiness(
 // 5.1U-GUEST1: Guest paging/mode readiness (defined in appex_51u_guest1.c)
 NTSTATUS
 AppexHandle51uGuest1PagingReadiness(
+    PIRP Irp, PIO_STACK_LOCATION irpSp, ULONG inputLength, ULONG outputLength,
+    PVOID *outputBuffer, ULONG *bytesReturned
+);
+
+// 5.1V-ENTRY0: First controlled VMLAUNCH smoke (defined in appex_51v_entry0.c)
+NTSTATUS
+AppexHandle51vEntry0VmlaunchSmoke(
     PIRP Irp, PIO_STACK_LOCATION irpSp, ULONG inputLength, ULONG outputLength,
     PVOID *outputBuffer, ULONG *bytesReturned
 );
@@ -8783,6 +8793,16 @@ NTSTATUS AppexDeviceControl(PDEVICE_OBJECT DeviceObject, PIRP Irp)
         case IOCTL_APPEX_51U_GUEST1_PAGING_READINESS:
         {
             status = AppexHandle51uGuest1PagingReadiness(Irp, irpSp,
+                irpSp->Parameters.DeviceIoControl.InputBufferLength,
+                irpSp->Parameters.DeviceIoControl.OutputBufferLength,
+                &outputBuffer, &bytesReturned);
+            break;
+        }
+
+        // 5.1V-ENTRY0: First controlled VMLAUNCH smoke (defined in appex_51v_entry0.c)
+        case IOCTL_APPEX_51V_ENTRY0_VMLAUNCH_SMOKE:
+        {
+            status = AppexHandle51vEntry0VmlaunchSmoke(Irp, irpSp,
                 irpSp->Parameters.DeviceIoControl.InputBufferLength,
                 irpSp->Parameters.DeviceIoControl.OutputBufferLength,
                 &outputBuffer, &bytesReturned);
