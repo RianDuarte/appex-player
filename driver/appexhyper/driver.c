@@ -25,6 +25,7 @@
 #include "inc/appex_51m_per_cpu_state.h"
 #include "inc/appex_51n_ept_builder.h"
 #include "inc/appex_5a_vmxonoff.h"
+#include "inc/appex_5b_vmxon_state.h"
 #include "inc/appex_ref_vmx.h"
 #include "inc/appex_ref_controls.h"
 #include "inc/appex_ref_vmcs.h"
@@ -533,6 +534,9 @@ NTSTATUS AppexDetectCpuCapabilities(OUT PAPPEX_CPU_CAPABILITIES Caps);
 
 int AppexHyperPlatformRuntime5aVmxonoffOnce(APPEX_5A_VMXONOFF_RESULT* Result);
 void Appex5aVmxonoffSetRuntimeEnabled(int enabled);
+
+int Appex5bVmxonState(APPEX_5B_VMXON_STATE_RESULT* Result);
+void Appex5bSetRuntimeEnabled(int enabled);
 
 // ============================================================
 // VMX per-processor state
@@ -9283,7 +9287,40 @@ NTSTATUS AppexDeviceControl(PDEVICE_OBJECT DeviceObject, PIRP Irp)
             result->RuntimeRequested = input->RuntimeEnableOnce;
 
             bytesReturned = sizeof(APPEX_5A_VMXONOFF_RESULT);
-            status = success ? STATUS_SUCCESS : STATUS_SUCCESS; // always return SUCCESS (result has details)
+            status = success ? STATUS_SUCCESS : STATUS_SUCCESS;
+            break;
+        }
+
+        case IOCTL_APPEX_5B_VMXON_STATE:
+        {
+            if (inputLength < sizeof(APPEX_5B_VMXON_STATE_INPUT)) {
+                status = STATUS_BUFFER_TOO_SMALL;
+                break;
+            }
+
+            PAPPEX_5B_VMXON_STATE_INPUT inp = (PAPPEX_5B_VMXON_STATE_INPUT)inputBuffer;
+            if (inp->Version != 1 || inp->Size != sizeof(APPEX_5B_VMXON_STATE_INPUT)) {
+                status = STATUS_INVALID_PARAMETER;
+                break;
+            }
+
+            if (outputLength < sizeof(APPEX_5B_VMXON_STATE_RESULT)) {
+                status = STATUS_BUFFER_TOO_SMALL;
+                break;
+            }
+
+            APPEX_5B_VMXON_STATE_RESULT* res = (APPEX_5B_VMXON_STATE_RESULT*)outputBuffer;
+
+            if (inp->RuntimeEnableOnce == 1) {
+                Appex5bSetRuntimeEnabled(1);
+            }
+            res->RuntimeRequested = inp->RuntimeEnableOnce;
+            res->CyclesRequested = inp->RequestedCycles;
+
+            Appex5bVmxonState(res);
+
+            bytesReturned = sizeof(APPEX_5B_VMXON_STATE_RESULT);
+            status = STATUS_SUCCESS;
             break;
         }
 
