@@ -9,6 +9,8 @@
 | Carregado | Não |
 | Build | Não (apenas clean scaffold) |
 | BSOD anterior | Confirmado (PAGE_FAULT_IN_NONPAGED_AREA 0x50) |
+| BOOTFAST-CORE-CLEAN-RUNTIME1 | PASS — 3 ciclos, 0 BSODs, appexhyper_clean.sys carregado com sucesso |
+| Confirmação pós-runtime1 | APPEXHyper principal ainda intocado |
 
 ## O que foi preservado
 
