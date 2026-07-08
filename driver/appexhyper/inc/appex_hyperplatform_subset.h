@@ -25,8 +25,15 @@ typedef struct _APPEX_HYPERPLATFORM_SUBSET_STATUS {
     unsigned int RuntimeLinked;
     unsigned int RuntimeEnabled;
 
+    unsigned int MetadataHelpersCompiled;
+    unsigned int MetadataVmcsFieldTableAvailable;
+    unsigned int MetadataMsrTableAvailable;
+    unsigned int MetadataExitReasonTableAvailable;
+
     unsigned int Reserved0;
     unsigned int Reserved1;
+    unsigned int Reserved2;
+    unsigned int Reserved3;
 } APPEX_HYPERPLATFORM_SUBSET_STATUS;
 
 void

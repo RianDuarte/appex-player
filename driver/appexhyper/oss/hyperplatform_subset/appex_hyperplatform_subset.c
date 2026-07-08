@@ -27,8 +27,15 @@ AppexHyperPlatformSubsetPopulateStatus(void)
     g_HpSubsetStatus.RuntimeLinked = 0;
     g_HpSubsetStatus.RuntimeEnabled = 0;
 
+    g_HpSubsetStatus.MetadataHelpersCompiled = 1;
+    g_HpSubsetStatus.MetadataVmcsFieldTableAvailable = 1;
+    g_HpSubsetStatus.MetadataMsrTableAvailable = 1;
+    g_HpSubsetStatus.MetadataExitReasonTableAvailable = 1;
+
     g_HpSubsetStatus.Reserved0 = 0;
     g_HpSubsetStatus.Reserved1 = 0;
+    g_HpSubsetStatus.Reserved2 = 0;
+    g_HpSubsetStatus.Reserved3 = 0;
 }
 
 void
