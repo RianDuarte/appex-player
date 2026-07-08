@@ -24,6 +24,7 @@
 #include "inc/appex_51l_vmcs_state_audit.h"
 #include "inc/appex_51m_per_cpu_state.h"
 #include "inc/appex_51n_ept_builder.h"
+#include "inc/appex_5a_vmxonoff.h"
 #include "inc/appex_ref_vmx.h"
 #include "inc/appex_ref_controls.h"
 #include "inc/appex_ref_vmcs.h"
@@ -529,6 +530,9 @@ DRIVER_DISPATCH AppexCreateClose;
 DRIVER_DISPATCH AppexDeviceControl;
 
 NTSTATUS AppexDetectCpuCapabilities(OUT PAPPEX_CPU_CAPABILITIES Caps);
+
+int AppexHyperPlatformRuntime5aVmxonoffOnce(APPEX_5A_VMXONOFF_RESULT* Result);
+void Appex5aVmxonoffSetRuntimeEnabled(int enabled);
 
 // ============================================================
 // VMX per-processor state
@@ -9248,6 +9252,40 @@ NTSTATUS AppexDeviceControl(PDEVICE_OBJECT DeviceObject, PIRP Irp)
             status = AppexHandle51iFirstLinuxRuntime(Irp, irpSp, inputLength, outputLength,
                 &outputBuffer, &bytesReturned);
             break;
+
+        case IOCTL_APPEX_5A_VMXONOFF:
+        {
+            // BOOTFAST-5A: First controlled VMXON/VMXOFF via HyperPlatform adapter
+            if (inputLength < sizeof(APPEX_5A_VMXONOFF_INPUT)) {
+                status = STATUS_BUFFER_TOO_SMALL;
+                break;
+            }
+
+            PAPPEX_5A_VMXONOFF_INPUT input = (PAPPEX_5A_VMXONOFF_INPUT)inputBuffer;
+            if (input->Version != 1 || input->Size != sizeof(APPEX_5A_VMXONOFF_INPUT)) {
+                status = STATUS_INVALID_PARAMETER;
+                break;
+            }
+
+            if (outputLength < sizeof(APPEX_5A_VMXONOFF_RESULT)) {
+                status = STATUS_BUFFER_TOO_SMALL;
+                break;
+            }
+
+            APPEX_5A_VMXONOFF_RESULT* result = (APPEX_5A_VMXONOFF_RESULT*)outputBuffer;
+
+            // Set runtime enabled if requested once
+            if (input->RuntimeEnableOnce == 1) {
+                Appex5aVmxonoffSetRuntimeEnabled(1);
+            }
+
+            int success = AppexHyperPlatformRuntime5aVmxonoffOnce(result);
+            result->RuntimeRequested = input->RuntimeEnableOnce;
+
+            bytesReturned = sizeof(APPEX_5A_VMXONOFF_RESULT);
+            status = success ? STATUS_SUCCESS : STATUS_SUCCESS; // always return SUCCESS (result has details)
+            break;
+        }
 
         default:
             status = STATUS_INVALID_DEVICE_REQUEST;
