@@ -22,13 +22,19 @@ void Appex5eSetRuntimeEnabled(int en) { g_5e_RuntimeEnabled = en; g_5e_FinalHard
 
 int Appex5eVmcsAlloc(APPEX_5E_VMCS_ALLOC_RESULT* R, const APPEX_5E_VMCS_ALLOC_INPUT* In)
 {
+    // BOOTFAST-5E-BUILD-ID-PROVENANCE1: Save input BEFORE ClearResult to prevent
+    // METHOD_BUFFERED zero-loss bug. Input values must be captured before
+    // RtlZeroMemory in ClearResult destroys them.
+    unsigned int savedRuntimeEnableOnce = In ? In->RuntimeEnableOnce : 0;
+    unsigned int savedRequestedCycles = In ? In->RequestedCycles : 0;
+
     ClearResult(R);
     R->RuntimeEnabled = (unsigned int)g_5e_RuntimeEnabled;
     R->AdapterEntered = 1;
     R->BridgeEntered = AppexHyperPlatformBridgeIsCompiled() ? 1 : 0;
     R->FinalHardBlock = (unsigned int)g_5e_FinalHardBlock;
-    R->CyclesRequested = In ? In->RequestedCycles : 0;
-    R->RuntimeRequested = In ? In->RuntimeEnableOnce : 0;
+    R->CyclesRequested = savedRequestedCycles;
+    R->RuntimeRequested = savedRuntimeEnableOnce;
 
     if (!g_5e_RuntimeEnabled || g_5e_FinalHardBlock) { R->BlockedByGate = 1; return 0; }
     R->ServiceEntered = 1; R->CyclesAttempted = 1;

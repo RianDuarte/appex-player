@@ -37,6 +37,7 @@
 #include "inc/appex_bootfast_vmx.h"
 #include "inc/appex_bootfast_3c_runtime_preflight.h"
 // #include "inc/appex_bootfast_3c_runtime_1hlt.h" — removed from safe commit
+#include "inc/appex_build_identity.h"
 
 extern volatile UINT64 g_49dPendingSingleInject;
 extern volatile UINT64 g_49qIoTraceIndex;
@@ -523,6 +524,14 @@ static NTSTATUS Appex50dAcpiConsumeHandler(
     PIRP Irp,
     PIO_STACK_LOCATION irpSp,
     ULONG inputLength,
+    ULONG outputLength,
+    PVOID *outputBuffer,
+    ULONG *bytesReturned);
+
+// BOOTFAST-5E-BUILD-ID-PROVENANCE1: Build identity query (no runtime, no VMX)
+NTSTATUS AppexHandleBuildIdentity(
+    PIRP Irp,
+    PIO_STACK_LOCATION irpSp,
     ULONG outputLength,
     PVOID *outputBuffer,
     ULONG *bytesReturned);
@@ -6142,6 +6151,23 @@ NTSTATUS AppexDeviceControl(PDEVICE_OBJECT DeviceObject, PIRP Irp)
 
             DbgPrint("APPEX: PING from PID=%p, TID=%p\n",
                      pingOutput->ProcessId, pingOutput->ThreadId);
+            break;
+        }
+
+        // BOOTFAST-5E-BUILD-ID-PROVENANCE1: Safe identity query (no VMX, no runtime)
+        case IOCTL_APPEX_BUILD_IDENTITY:
+        {
+            status = AppexGetBufferedOutput(Irp,
+                                            irpSp,
+                                            sizeof(APPEX_BUILD_IDENTITY),
+                                            &outputBuffer);
+            if (!NT_SUCCESS(status)) {
+                break;
+            }
+            status = AppexHandleBuildIdentity(Irp, irpSp,
+                                              outputLength,
+                                              &outputBuffer,
+                                              &bytesReturned);
             break;
         }
 

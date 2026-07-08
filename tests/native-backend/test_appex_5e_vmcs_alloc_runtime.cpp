@@ -2,6 +2,10 @@
 #include <cstring>
 #include <windows.h>
 #include "../../driver/appexhyper/inc/appex_5e_vmcs_alloc.h"
+#include "../../driver/appexhyper/inc/appex_build_identity.h"
+
+// BOOTFAST-5E-BUILD-ID-PROVENANCE1: Required phase name for this build
+#define EXPECTED_BUILD_PHASE "BOOTFAST-5E-BUILD-ID-PROVENANCE1"
 
 static const char* g_DevicePath = "\\\\.\\AppexHyper";
 
@@ -9,6 +13,46 @@ static HANDLE OpenDevice() {
     HANDLE h = CreateFileA(g_DevicePath,GENERIC_READ|GENERIC_WRITE,0,NULL,OPEN_EXISTING,0,NULL);
     if (h == INVALID_HANDLE_VALUE) printf("ERROR: Cannot open device (code=%lu)\n", GetLastError());
     return h;
+}
+
+// BOOTFAST-5E-BUILD-ID-PROVENANCE1: Verify build identity before any runtime IOCTL.
+// Returns false if identity check fails (runtime ABORTED).
+static bool CheckBuildIdentity(HANDLE h)
+{
+    APPEX_BUILD_IDENTITY id;
+    memset(&id, 0, sizeof(id));
+    DWORD br = 0;
+    BOOL ok = DeviceIoControl(h, IOCTL_APPEX_BUILD_IDENTITY,
+                              NULL, 0, &id, sizeof(id), &br, NULL);
+    if (!ok) {
+        printf("BUILD_IDENTITY: DeviceIoControl FAILED (code=%lu)\n", GetLastError());
+        return false;
+    }
+
+    printf("BUILD_IDENTITY: Phase=%s Ver=%u.%u.%u Runtime=%u Block=%u\n",
+           id.PhaseName, id.BuildIdMajor, id.BuildIdMinor, id.BuildIdPatch,
+           id.RuntimeAllowed, id.FinalHardBlock);
+
+    if (strcmp(id.PhaseName, EXPECTED_BUILD_PHASE) != 0) {
+        printf("BUILD_IDENTITY: Phase mismatch! Expected=%s Got=%s\n",
+               EXPECTED_BUILD_PHASE, id.PhaseName);
+        return false;
+    }
+
+    if (id.RuntimeAllowed != 0) {
+        printf("BUILD_IDENTITY: RuntimeAllowed=%u (expected 0 before explicit enable)\n",
+               id.RuntimeAllowed);
+        return false;
+    }
+
+    if (id.FinalHardBlock != 1) {
+        printf("BUILD_IDENTITY: FinalHardBlock=%u (expected 1)\n",
+               id.FinalHardBlock);
+        return false;
+    }
+
+    printf("BUILD_IDENTITY: PASS - identity verified\n");
+    return true;
 }
 
 static void Print(const char* lbl, const APPEX_5E_VMCS_ALLOC_RESULT* r) {
@@ -62,6 +106,14 @@ static bool CheckEnabled(const APPEX_5E_VMCS_ALLOC_RESULT* r) {
 static bool Run(const char* mode, unsigned int en) {
     HANDLE h = OpenDevice();
     if (h == INVALID_HANDLE_VALUE) return false;
+
+    // BOOTFAST-5E-BUILD-ID-PROVENANCE1: Verify identity BEFORE any runtime IOCTL.
+    if (!CheckBuildIdentity(h)) {
+        printf("ABORT: Build identity check failed - refusing to call IOCTL 0x903\n");
+        CloseHandle(h);
+        return false;
+    }
+
     APPEX_5E_VMCS_ALLOC_INPUT inp; memset(&inp,0,sizeof(inp));
     inp.Version=1; inp.Size=sizeof(inp); inp.RuntimeEnableOnce=en; inp.RequestedCycles=1;
     APPEX_5E_VMCS_ALLOC_RESULT res; memset(&res,0,sizeof(res));
