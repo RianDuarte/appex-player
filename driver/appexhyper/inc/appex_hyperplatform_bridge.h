@@ -24,6 +24,9 @@ AppexHyperPlatformBridgeCanCallVmlaunch(void);
 int
 AppexHyperPlatformBridgeGetPlannedStrategy(void);
 
+int
+AppexHyperPlatformBridgeSubsetCompiled(void);
+
 #ifdef __cplusplus
 }
 #endif

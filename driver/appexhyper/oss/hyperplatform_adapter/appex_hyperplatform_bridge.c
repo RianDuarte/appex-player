@@ -29,3 +29,9 @@ AppexHyperPlatformBridgeGetPlannedStrategy(void)
 {
     return APPEX_HP_BRIDGE_STRATEGY_C;
 }
+
+int
+AppexHyperPlatformBridgeSubsetCompiled(void)
+{
+    return 1;
+}
