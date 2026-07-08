@@ -38,6 +38,7 @@
 #include "inc/appex_bootfast_3c_runtime_preflight.h"
 // #include "inc/appex_bootfast_3c_runtime_1hlt.h" — removed from safe commit
 #include "inc/appex_build_identity.h"
+#include "inc/appex_legacy_runtime_guard.h"
 
 extern volatile UINT64 g_49dPendingSingleInject;
 extern volatile UINT64 g_49qIoTraceIndex;
@@ -9220,47 +9221,30 @@ NTSTATUS AppexDeviceControl(PDEVICE_OBJECT DeviceObject, PIRP Irp)
             break;
         }
 
-        // BOOTFAST-3B2: CPU0-only VMCS + VMLAUNCH 1-HLT using safe guest contract.
+        // BOOTFAST-3B2-STACK-AND-LEGACY-GUARD1: HARD-BLOCKED at dispatch level.
+        // Legacy runtime path — no longer enters heavy handler.
+        // Result indicates LegacyRuntimeBlocked=1, FinalAllow=0, FinalHardBlock=1.
         case IOCTL_APPEX_BOOTFAST_3B2_VMLAUNCH_1HLT:
         {
-            APPEX_BOOTFAST_3B2_INPUT inputCopy;
             PAPPEX_BOOTFAST_3B2_RUNTIME_RESULT r;
-
-            RtlZeroMemory(&inputCopy, sizeof(inputCopy));
-            if (inputBuffer != NULL && inputLength >= sizeof(inputCopy)) {
-                RtlCopyMemory(&inputCopy, inputBuffer, sizeof(inputCopy));
-            }
-
             status = AppexGetBufferedOutput(Irp, irpSp,
                 sizeof(APPEX_BOOTFAST_3B2_RUNTIME_RESULT), (PVOID*)&r);
             if (NT_SUCCESS(status)) {
-                status = AppexBootfast3b2HandleIoctl(
-                    (inputLength >= sizeof(inputCopy)) ? &inputCopy : NULL,
-                    inputLength,
-                    r);
+                AppexFill3b2LegacyBlocked(r);
                 bytesReturned = sizeof(APPEX_BOOTFAST_3B2_RUNTIME_RESULT);
             }
             break;
         }
 
-        // BOOTFAST-3C: CPU0 real capability/fixed-bits preflight, no launch.
+        // BOOTFAST-3C-STACK-AND-LEGACY-GUARD1: HARD-BLOCKED at dispatch level.
+        // Legacy runtime path — no longer enters heavy handler.
         case IOCTL_APPEX_BOOTFAST_3C_RUNTIME_PREFLIGHT:
         {
-            APPEX_BOOTFAST_3C_RUNTIME_PREFLIGHT_INPUT inputCopy;
             PAPPEX_BOOTFAST_3C_RUNTIME_PREFLIGHT_RESULT r;
-
-            RtlZeroMemory(&inputCopy, sizeof(inputCopy));
-            if (inputBuffer != NULL && inputLength >= sizeof(inputCopy)) {
-                RtlCopyMemory(&inputCopy, inputBuffer, sizeof(inputCopy));
-            }
-
             status = AppexGetBufferedOutput(Irp, irpSp,
                 sizeof(APPEX_BOOTFAST_3C_RUNTIME_PREFLIGHT_RESULT), (PVOID*)&r);
             if (NT_SUCCESS(status)) {
-                status = AppexBootfast3cRuntimePreflightHandleIoctl(
-                    (inputLength >= sizeof(inputCopy)) ? &inputCopy : NULL,
-                    inputLength,
-                    r);
+                AppexFill3cLegacyBlocked(r);
                 bytesReturned = sizeof(APPEX_BOOTFAST_3C_RUNTIME_PREFLIGHT_RESULT);
             }
             break;
