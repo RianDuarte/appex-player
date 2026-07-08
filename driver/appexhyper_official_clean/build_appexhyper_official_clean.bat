@@ -3,7 +3,7 @@ setlocal enabledelayedexpansion
 
 echo ========================================
 echo APPEXHyper Official Clean - Build appexhyper.sys
-echo BOOTFAST-CORE-CLEAN-INTEGRATION1
+echo BOOTFAST-CORE-CLEAN-INTEGRATION-EXTENDED1
 echo ========================================
 echo.
 

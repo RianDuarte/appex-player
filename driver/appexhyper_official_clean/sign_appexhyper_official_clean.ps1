@@ -1,5 +1,5 @@
 # sign_appexhyper_official_clean.ps1
-# APPEXHyper Official Clean — BOOTFAST-CORE-CLEAN-INTEGRATION1
+# APPEXHyper Official Clean — BOOTFAST-CORE-CLEAN-INTEGRATION-EXTENDED1
 # Signs appexhyper.sys using the existing APPEX test certificate.
 
 $ErrorActionPreference = "Stop"
@@ -8,7 +8,7 @@ $sysPath = Join-Path $scriptPath "build\appexhyper.sys"
 
 Write-Host "========================================"
 Write-Host "APPEXHyper Official Clean - Sign Driver"
-Write-Host "BOOTFAST-CORE-CLEAN-INTEGRATION1"
+Write-Host "BOOTFAST-CORE-CLEAN-INTEGRATION-EXTENDED1"
 Write-Host "========================================"
 Write-Host ""
 

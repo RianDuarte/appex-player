@@ -96,7 +96,7 @@ static NTSTATUS AppexHyperOfficialCleanDeviceControl(PDEVICE_OBJECT DeviceObject
                 bi->RuntimeAllowed = 0;
                 bi->FinalHardBlock = 1;
                 RtlStringCbCopyA(bi->DriverName, sizeof(bi->DriverName), "APPEXHyper");
-                RtlStringCbCopyA(bi->PhaseName, sizeof(bi->PhaseName), "BOOTFAST-CORE-CLEAN-INTEGRATION1");
+                RtlStringCbCopyA(bi->PhaseName, sizeof(bi->PhaseName), "BOOTFAST-CORE-CLEAN-INTEGRATION-EXTENDED1");
                 RtlStringCbCopyA(bi->BuildId, sizeof(bi->BuildId), __DATE__);
                 RtlStringCbCatA(bi->BuildId, sizeof(bi->BuildId), " ");
                 RtlStringCbCatA(bi->BuildId, sizeof(bi->BuildId), __TIME__);
@@ -121,6 +121,101 @@ static NTSTATUS AppexHyperOfficialCleanDeviceControl(PDEVICE_OBJECT DeviceObject
                 pr->FinalHardBlock = 1;
                 pr->Counter = (ULONGLONG)InterlockedIncrement64(&g_AppexHyperPingCounter);
                 bytesReturned = sizeof(*pr);
+                status = STATUS_SUCCESS;
+            }
+            break;
+
+        case IOCTL_APPEXHYPER_OFFICIAL_GET_VERSION:
+            if (outputLength < sizeof(APPEXHYPER_OFFICIAL_VERSION_RESULT)) {
+                status = STATUS_BUFFER_TOO_SMALL;
+                break;
+            }
+            RtlZeroMemory(systemBuffer, sizeof(APPEXHYPER_OFFICIAL_VERSION_RESULT));
+            {
+                PAPPEXHYPER_OFFICIAL_VERSION_RESULT vr = (PAPPEXHYPER_OFFICIAL_VERSION_RESULT)systemBuffer;
+                vr->Size = (ULONG)sizeof(*vr);
+                vr->Version = APPEXHYPER_OFFICIAL_CLEAN_VERSION;
+                vr->Magic = APPEXHYPER_OFFICIAL_CLEAN_MAGIC;
+                vr->Major = 1;
+                vr->Minor = 0;
+                vr->Patch = 0;
+                vr->RuntimeAllowed = 0;
+                vr->FinalHardBlock = 1;
+                bytesReturned = sizeof(*vr);
+                status = STATUS_SUCCESS;
+            }
+            break;
+
+        case IOCTL_APPEXHYPER_OFFICIAL_GET_STATUS:
+            if (outputLength < sizeof(APPEXHYPER_OFFICIAL_STATUS_RESULT)) {
+                status = STATUS_BUFFER_TOO_SMALL;
+                break;
+            }
+            RtlZeroMemory(systemBuffer, sizeof(APPEXHYPER_OFFICIAL_STATUS_RESULT));
+            {
+                PAPPEXHYPER_OFFICIAL_STATUS_RESULT sr = (PAPPEXHYPER_OFFICIAL_STATUS_RESULT)systemBuffer;
+                sr->Size = (ULONG)sizeof(*sr);
+                sr->Version = APPEXHYPER_OFFICIAL_CLEAN_VERSION;
+                sr->Magic = APPEXHYPER_OFFICIAL_CLEAN_MAGIC;
+                sr->DriverLoaded = 1;
+                sr->DeviceReady = 1;
+                sr->RuntimeAllowed = 0;
+                sr->FinalHardBlock = 1;
+                sr->VmxAvailableReported = 0;
+                sr->VmxEnabled = 0;
+                sr->VmcsAllocated = 0;
+                sr->HyperPlatformLinked = 0;
+                bytesReturned = sizeof(*sr);
+                status = STATUS_SUCCESS;
+            }
+            break;
+
+        case IOCTL_APPEXHYPER_OFFICIAL_GET_SAFETY_FLAGS:
+            if (outputLength < sizeof(APPEXHYPER_OFFICIAL_SAFETY_FLAGS_RESULT)) {
+                status = STATUS_BUFFER_TOO_SMALL;
+                break;
+            }
+            RtlZeroMemory(systemBuffer, sizeof(APPEXHYPER_OFFICIAL_SAFETY_FLAGS_RESULT));
+            {
+                PAPPEXHYPER_OFFICIAL_SAFETY_FLAGS_RESULT sf = (PAPPEXHYPER_OFFICIAL_SAFETY_FLAGS_RESULT)systemBuffer;
+                sf->Size = (ULONG)sizeof(*sf);
+                sf->Version = APPEXHYPER_OFFICIAL_CLEAN_VERSION;
+                sf->Magic = APPEXHYPER_OFFICIAL_CLEAN_MAGIC;
+                sf->RuntimeAllowed = 0;
+                sf->FinalHardBlock = 1;
+                sf->LegacyDriverCompiled = 0;
+                sf->LegacyDriverLoaded = 0;
+                sf->HyperPlatformLinked = 0;
+                sf->VmxCodePresent = 0;
+                sf->VmcsCodePresent = 0;
+                sf->AndroidBootAllowed = 0;
+                sf->Reserved = 0;
+                bytesReturned = sizeof(*sf);
+                status = STATUS_SUCCESS;
+            }
+            break;
+
+        case IOCTL_APPEXHYPER_OFFICIAL_GET_BUILD_INFO:
+            if (outputLength < sizeof(APPEXHYPER_OFFICIAL_BUILD_INFO_RESULT)) {
+                status = STATUS_BUFFER_TOO_SMALL;
+                break;
+            }
+            RtlZeroMemory(systemBuffer, sizeof(APPEXHYPER_OFFICIAL_BUILD_INFO_RESULT));
+            {
+                PAPPEXHYPER_OFFICIAL_BUILD_INFO_RESULT bi2 = (PAPPEXHYPER_OFFICIAL_BUILD_INFO_RESULT)systemBuffer;
+                bi2->Size = (ULONG)sizeof(*bi2);
+                bi2->Version = APPEXHYPER_OFFICIAL_CLEAN_VERSION;
+                bi2->Magic = APPEXHYPER_OFFICIAL_CLEAN_MAGIC;
+                bi2->RuntimeAllowed = 0;
+                bi2->FinalHardBlock = 1;
+                RtlStringCbCopyA(bi2->DriverName, sizeof(bi2->DriverName), "APPEXHyper");
+                RtlStringCbCopyA(bi2->PhaseName, sizeof(bi2->PhaseName), "BOOTFAST-CORE-CLEAN-INTEGRATION-EXTENDED1");
+                RtlStringCbCopyA(bi2->BuildId, sizeof(bi2->BuildId), __DATE__);
+                RtlStringCbCatA(bi2->BuildId, sizeof(bi2->BuildId), " ");
+                RtlStringCbCatA(bi2->BuildId, sizeof(bi2->BuildId), __TIME__);
+                RtlStringCbCopyA(bi2->SourceMode, sizeof(bi2->SourceMode), "OFFICIAL_CLEAN_CORE");
+                RtlStringCbCopyA(bi2->SafetyMode, sizeof(bi2->SafetyMode), "NO_VMX_NO_RUNTIME_FINAL_HARDBLOCK");
+                bytesReturned = sizeof(*bi2);
                 status = STATUS_SUCCESS;
             }
             break;

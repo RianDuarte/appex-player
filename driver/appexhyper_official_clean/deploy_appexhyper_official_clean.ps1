@@ -1,5 +1,5 @@
 # deploy_appexhyper_official_clean.ps1
-# APPEXHyper Official Clean — BOOTFAST-CORE-CLEAN-INTEGRATION1
+# APPEXHyper Official Clean — BOOTFAST-CORE-CLEAN-INTEGRATION-EXTENDED1
 # Deploys the official clean driver to C:\APPEXTest\appexhyper.sys
 
 $ErrorActionPreference = "Stop"
@@ -13,7 +13,7 @@ $mapFile = "appexhyper.map"
 
 Write-Host "========================================"
 Write-Host "APPEXHyper Official Clean - Deploy"
-Write-Host "BOOTFAST-CORE-CLEAN-INTEGRATION1"
+Write-Host "BOOTFAST-CORE-CLEAN-INTEGRATION-EXTENDED1"
 Write-Host "========================================"
 Write-Host ""
 
@@ -65,7 +65,7 @@ try {
 } catch { }
 
 $manifest = @{
-    PhaseName = "BOOTFAST-CORE-CLEAN-INTEGRATION1"
+    PhaseName = "BOOTFAST-CORE-CLEAN-INTEGRATION-EXTENDED1"
     GitHead = $gitHead
     BuildSysPath = $srcSys
     BuildSysSha256 = $origSha256

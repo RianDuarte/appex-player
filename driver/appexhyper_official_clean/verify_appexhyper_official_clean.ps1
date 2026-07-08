@@ -1,5 +1,5 @@
 # verify_appexhyper_official_clean.ps1
-# APPEXHyper Official Clean — BOOTFAST-CORE-CLEAN-INTEGRATION1
+# APPEXHyper Official Clean — BOOTFAST-CORE-CLEAN-INTEGRATION-EXTENDED1
 # Verifies deployed official clean driver.
 
 $ErrorActionPreference = "Stop"
@@ -11,7 +11,7 @@ $mapPath = Join-Path $deployDir "appexhyper.map"
 
 Write-Host "========================================"
 Write-Host "APPEXHyper Official Clean - Verify"
-Write-Host "BOOTFAST-CORE-CLEAN-INTEGRATION1"
+Write-Host "BOOTFAST-CORE-CLEAN-INTEGRATION-EXTENDED1"
 Write-Host "========================================"
 Write-Host ""
 

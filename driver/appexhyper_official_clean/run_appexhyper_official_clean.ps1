@@ -1,5 +1,5 @@
 # run_appexhyper_official_clean.ps1
-# APPEXHyper Official Clean — BOOTFAST-CORE-CLEAN-INTEGRATION1
+# APPEXHyper Official Clean — BOOTFAST-CORE-CLEAN-INTEGRATION-EXTENDED1
 # Full runtime probe using the official APPEXHyper service name.
 
 $ErrorActionPreference = "Stop"
@@ -7,7 +7,8 @@ $scriptPath = Split-Path -Parent $MyInvocation.MyCommand.Path
 $deployDir = "C:\APPEXTest"
 $sysPath = Join-Path $deployDir "appexhyper.sys"
 $serviceName = "APPEXHyper"
-$testExe = Join-Path (Join-Path (Split-Path $scriptPath -Parent | Split-Path -Parent) "tests") "native-backend\test_appexhyper_official_clean_ping.exe"
+$testExe = Join-Path (Join-Path (Split-Path $scriptPath -Parent | Split-Path -Parent) "tests") "native-backend\test_appexhyper_official_clean_extended_ping.exe"
+$buildSys = Join-Path $scriptPath "build\appexhyper.sys"
 $maxCycles = 3
 
 $results = @()
@@ -15,7 +16,7 @@ $finalStatus = "PASS"
 
 Write-Host "========================================"
 Write-Host "APPEXHyper Official Clean - Runtime Probe"
-Write-Host "BOOTFAST-CORE-CLEAN-INTEGRATION1"
+Write-Host "BOOTFAST-CORE-CLEAN-INTEGRATION-EXTENDED1"
 Write-Host "========================================"
 Write-Host ""
 
@@ -25,8 +26,12 @@ $bcd = bcdedit.exe /enum 2>&1 | Out-String
 if ($bcd -match "testsigning\s+Yes") { Write-Host "  TestSigning: ON" }
 else { Write-Error "TestSigning OFF"; exit 1 }
 
-# Precheck: deployed sys
-if (-not (Test-Path $sysPath)) { Write-Error "sys not found: $sysPath"; exit 1 }
+# Precheck: deployed sys (copy from build if missing)
+if (-not (Test-Path $sysPath)) {
+    if (-not (Test-Path $buildSys)) { Write-Error "Build sys not found: $buildSys"; exit 1 }
+    Copy-Item -LiteralPath $buildSys -Destination $sysPath -Force
+    Write-Host "  sys deployed from build."
+}
 $sysSize = (Get-Item $sysPath).Length
 $sysSha = (Get-FileHash -LiteralPath $sysPath -Algorithm SHA256).Hash
 Write-Host "  sys: $sysPath ($sysSize bytes) SHA256: $sysSha"
@@ -42,6 +47,13 @@ for ($cycle = 1; $cycle -le $maxCycles; $cycle++) {
     Write-Host ""
 
     $cycleResult = @{ Cycle = $cycle; Status = "PASS"; Details = @() }
+
+    # Step 0: Deploy fresh sys from build
+    Write-Host "[CYCLE $cycle] Step 0: Deploy fresh sys..."
+    if (-not (Test-Path $buildSys)) { Write-Error "Build sys not found: $buildSys"; exit 1 }
+    if (Test-Path $sysPath) { Remove-Item -LiteralPath $sysPath -Force }
+    Copy-Item -LiteralPath $buildSys -Destination $sysPath -Force
+    Write-Host "  sys deployed."
 
     # Step 1: Cleanup previous service
     Write-Host "[CYCLE $cycle] Step 1: Cleanup..."
@@ -124,7 +136,7 @@ for ($cycle = 1; $cycle -le $maxCycles; $cycle++) {
     }
 
     # Rename .sys
-    $renamedSys = $sysPath + ".LAST-PASS-OFFICIAL-CLEAN-CYCLE$cycle"
+    $renamedSys = $sysPath + ".LAST-PASS-EXTENDED1-CYCLE$cycle"
     if (Test-Path $renamedSys) { Remove-Item -LiteralPath $renamedSys -Force }
     Rename-Item -LiteralPath $sysPath -NewName (Split-Path $renamedSys -Leaf) -Force
     Write-Host "  sys renamed to: $renamedSys"

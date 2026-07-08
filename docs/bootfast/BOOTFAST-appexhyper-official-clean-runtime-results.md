@@ -1,45 +1,49 @@
 # BOOTFAST-appexhyper-official-clean-runtime-results
 
-**Data:** 2026-07-08 19:08-19:10 UTC-3
-**Driver:** `appexhyper.sys` (oficial clean, 12.800 bytes build, 19.920 deploy)
+## Integration 1 (2026-07-08 19:08-19:10)
+
+**Driver:** `appexhyper.sys` (12.800 B build, 19.920 B deploy)
 **SHA256 (build):** `feb1970e05f63c3a7711d5f312337f91f1029fd586741558747c20eca0a06449`
-**SHA256 (deploy):** `1EB08789ABDCD3A7FDD5A22789019E8B02383C6861EF5484B6FDDF69C7D0B6EC`
-**Selo:** TestSigning ON, Secure Boot OFF, HVCI 0
 
-## Ciclos
+| Ciclo | Create | Start | BUILD_IDENTITY | PING 1-3 | Stop | Delete | Dumps |
+|-------|--------|-------|---------------|----------|------|--------|-------|
+| 1 | OK | OK | PASS | 3/3 | OK | OK | 0 |
+| 2 | OK | OK | PASS | 3/3 | OK | OK | 0 |
+| 3 | OK | OK | PASS | 3/3 | OK | OK | 0 |
 
-| Ciclo | Create | Start | BUILD_IDENTITY | PING 1 | PING 2 | PING 3 | Stop | Delete | Dumps |
-|-------|--------|-------|---------------|--------|--------|--------|------|--------|-------|
-| 1 | OK | OK | PASS | C=1 | C=2 | C=3 | OK | OK | 0 |
-| 2 | OK | OK | PASS | C=1 | C=2 | C=3 | OK | OK | 0 |
-| 3 | OK | OK | PASS | C=1 | C=2 | C=3 | OK | OK | 0 |
+## Integration Extended 1 (2026-07-08 19:11-19:20)
 
-## BUILD_IDENTITY (0x900)
+**Driver:** `appexhyper.sys` (14.336 B build, 21.456 B deploy)
+**SHA256 (pre-sign):** `e7d0179afa0def204c32f60d32aec2e78bcaed45c7e8789af40cc72dc31272a0`
+**SHA256 (deploy):** `662FFBDF3154BF0C6DF5A2689416C347C0418B8952EB86D16A5C5EDC6AC3934E`
 
-| Campo | Valor |
-|-------|-------|
-| Size | 308 |
-| Version | 1 |
-| Magic | 0x48435041 ('HCPA') |
-| RuntimeAllowed | 0 |
-| FinalHardBlock | 1 |
-| DriverName | `APPEXHyper` |
-| PhaseName | `BOOTFAST-CORE-CLEAN-INTEGRATION1` |
+### Ciclos
 
-## PING (0x901)
+| Ciclo | Create | Start | IOCTL | Stop | Delete | Dumps |
+|-------|--------|-------|-------|------|--------|-------|
+| 1 | OK | OK | 71/71 | OK | OK | 0 |
+| 2 | OK | OK | 71/71 | OK | OK | 0 |
+| 3 | OK | OK | 71/71 | OK | OK | 0 |
 
-| Call | Counter | PingOk | RuntimeAllowed | FinalHardBlock |
-|------|---------|--------|----------------|----------------|
-| 1 | 1 | 1 | 0 | 1 |
-| 2 | 2 | 1 | 0 | 1 |
-| 3 | 3 | 1 | 0 | 1 |
+### IOCTL Results (per cycle)
 
-## Estado Final
+| IOCTL | Code | Tests | Result |
+|-------|------|-------|--------|
+| BUILD_IDENTITY | 0x900 | 9 | PASS |
+| PING (x3) | 0x901 | 15 | PASS |
+| GET_VERSION | 0x902 | 10 | PASS |
+| GET_STATUS | 0x906 | 11 | PASS |
+| GET_SAFETY_FLAGS | 0x907 | 14 | PASS |
+| GET_BUILD_INFO | 0x908 | 12 | PASS |
+
+### Estado Final
 
 | Item | Resultado |
 |------|-----------|
 | Serviço APPEXHyper | 1060 (removido) |
-| C:\APPEXTest\appexhyper.sys | .LAST-PASS-OFFICIAL-CLEAN-CYCLE3 |
+| C:\APPEXTest\appexhyper.sys | .LAST-PASS-EXTENDED1-CYCLE3 |
 | Minidumps | 5 (inalterado) |
 | MEMORY.DMP | Não |
 | Driver legado | Intocado |
+| VMX executado | Não |
+| Runtime executado | Não |
