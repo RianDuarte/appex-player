@@ -1,0 +1,118 @@
+================================================================================
+WINDBG/CDB ANALYSIS - DUMP 070826-8921-01.dmp (18:02:09 - MOST RECENT BSOD)
+================================================================================
+
+Ferramenta: cdb.exe (WinDbg 10.0.28000.1839 AMD64)
+Dump: Mini Kernel Dump
+Windows 10 Kernel Version 22621 MP (20 procs) Free x64
+Debug session time: Wed Jul 8 14:56:50.328 2026 (UTC - 3:00)
+System Uptime: 0 days 0:25:25.933
+
+--- BUGCHECK ---
+BugCheck: 0x00000050 (PAGE_FAULT_IN_NONPAGED_AREA)
+Arg1: ffffc88eac680000 (memory referenced - on stack guard page)
+Arg2: 0000000000000000 (X64: bit 1=0 -> read operation)
+Arg3: fffff8061b6219b6 (instruction address that referenced bad memory)
+Arg4: 0000000000000002 (reserved)
+
+--- FAILURE BUCKET ---
+Failure.Bucket: AV_R_(null)_appexhyper!unknown_function
+IMAGE_NAME: appexhyper.sys
+SYMBOL_NAME: appexhyper+5f3b
+MODULE_NAME: appexhyper
+PROCESS_NAME: appex_ioctl_te
+
+--- STACK TRACE ---
+nt!KeBugCheckEx
+nt!MiSystemFault+0x1fd42a
+nt!MmAccessFault+0x29c
+nt!KiPageFault+0x369
+nt!_chkstk+0x36              <<<< FAULT: stack probe during _chkstk
+appexhyper+0x5f3b            <<<< CALLER: function with >4KB stack frame
+0xffff8007`48b8e460          <<<< trashed stack
+0x1
+0x18
+0x2
+0xffff8007`47587a40
+0xffffc88e`ac687701
+appexhyper+0x5ee0            <<<< another appexhyper function further up
+
+================================================================================
+WINDBG/CDB ANALYSIS - DUMP 070826-9171-01.dmp (13:56:52 - PREVIOUS BSOD)
+================================================================================
+
+Ferramenta: cdb.exe (WinDbg 10.0.28000.1839 AMD64)
+Dump: Mini Kernel Dump
+Windows 10 Kernel Version 22621 MP (20 procs) Free x64
+Debug session time: Wed Jul 8 07:07:09.180 2026 (UTC - 3:00)
+System Uptime: 0 days 3:30:37.783
+
+--- BUGCHECK ---
+BugCheck: 0x00000050 (PAGE_FAULT_IN_NONPAGED_AREA)
+Arg1: ffff810b11bf3000 (memory referenced - on stack guard page)
+Arg2: 0000000000000000 (read operation)
+Arg3: fffff807800219b6 (instruction address)
+Arg4: 0000000000000002
+
+--- FAILURE BUCKET ---
+Failure.Bucket: AV_R_(null)_appexhyper!unknown_function
+IMAGE_NAME: appexhyper.sys
+SYMBOL_NAME: appexhyper+5f3b
+MODULE_NAME: appexhyper
+PROCESS_NAME: test_core_mini
+
+--- STACK TRACE ---
+nt!KeBugCheckEx
+nt!MiSystemFault+0x1fd42a
+nt!MmAccessFault+0x29c
+nt!KiPageFault+0x369
+nt!_chkstk+0x36              <<<< SAME FAULT: _chkstk stack probe
+appexhyper+0x5f3b            <<<< SAME CALLER offset 0x5f3b
+[trashed stack follows]
+appexhyper+0x5ee0
+
+================================================================================
+WINDBG/CDB ANALYSIS - DUMP 070826-8890-01.dmp (03:36:38 - EARLIEST TODAY BSOD)
+================================================================================
+
+Ferramenta: cdb.exe (WinDbg 10.0.28000.1839 AMD64)
+Dump: Mini Kernel Dump
+Windows 10 Kernel Version 22621 MP (20 procs) Free x64
+Debug session time: Wed Jul 8 03:36:08.915 2026 (UTC - 3:00)
+System Uptime: 0 days 0:52:45.519
+
+--- BUGCHECK ---
+BugCheck: 0x00000050 (PAGE_FAULT_IN_NONPAGED_AREA)
+Arg1: ffffc981b2090000 (memory referenced - on stack guard page)
+Arg2: 0000000000000000 (read operation)
+Arg3: fffff807120219b6 (instruction address)
+Arg4: 0000000000000002
+
+--- FAILURE BUCKET ---
+Failure.Bucket: AV_R_(null)_appexhyper!unknown_function
+IMAGE_NAME: appexhyper.sys
+SYMBOL_NAME: appexhyper+5e7f
+MODULE_NAME: appexhyper
+PROCESS_NAME: test_appex_5e2
+
+--- STACK TRACE ---
+nt!KeBugCheckEx
+nt!MiSystemFault+0x1fd42a
+nt!MmAccessFault+0x29c
+nt!KiPageFault+0x369
+nt!_chkstk+0x36              <<<< SAME FAULT: _chkstk stack probe
+appexhyper+0x5e7f            <<<< CALLER (offset differs slightly - different build)
+[trashed stack follows]
+
+================================================================================
+SUMMARY OF ALL 3 DUMPS
+================================================================================
+- BugCheck: 0x50 PAGE_FAULT_IN_NONPAGED_AREA (ALL 3)
+- Root cause: nt!_chkstk+0x36 called from appexhyper (+0x5f3b or +0x5e7f)
+- Crash type: Stack overflow during function entry stack probe
+- Cause: A function in appexhyper.sys has >4KB (one page) of local variables
+  on the stack, causing _chkstk to crash when probing beyond the committed
+  stack limit.
+- Processes: appex_ioctl_te, test_core_mini, test_appex_5e2
+- All crashes are the SAME root cause: stack overflow in appexhyper.sys IOCTL handler
+================================================================================

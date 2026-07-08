@@ -1,0 +1,13 @@
+{
+    "ExpectedPhase":  "BOOTFAST-CORE-DRIVER-SIGNING-FIX1",
+    "BuildSha256":  "F51B4098F0A8A3A80BFCAEFEECD8F3854DED8D3AD4E64748207A9801132D28D6",
+    "CopiedSha256":  "F51B4098F0A8A3A80BFCAEFEECD8F3854DED8D3AD4E64748207A9801132D28D6",
+    "GitHead":  "a1cb733",
+    "BuildSysPath":  "C:\\Users\\Rian\\Desktop\\appex player\\driver\\appexhyper\\x64\\Release\\appexhyper.sys",
+    "BuildSize":  567784,
+    "Timestamp":  "2026-07-08 14:39:07",
+    "CopiedSize":  567784,
+    "CopiedSysPath":  "C:\\APPEXTest\\appexhyper.sys",
+    "MATCH":  1,
+    "SchemaVersion":  1
+}

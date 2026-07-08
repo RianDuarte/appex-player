@@ -1,0 +1,11 @@
+APPEX Driver Build Manifest
+============================
+Generated: 2026-07-08 14:39:07
+Source: C:\Users\Rian\Desktop\appex player\driver\appexhyper\x64\Release\appexhyper.sys
+Deployed: C:\APPEXTest\appexhyper.sys
+Size: 567784 bytes
+SHA256: F51B4098F0A8A3A80BFCAEFEECD8F3854DED8D3AD4E64748207A9801132D28D6
+BuildPhase: BOOTFAST-CORE-DRIVER-SIGNING-FIX1
+BuildId: 0.1.0
+GitHead: a1cb733
+MATCH: 1

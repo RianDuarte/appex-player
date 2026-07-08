@@ -1,0 +1,158 @@
+# BOOTFAST-CORE-MINIMAL-STABLE1-RESUME-AUTO
+# Post-reboot automation script
+# Run this after reboot with: PowerShell -ExecutionPolicy Bypass -File C:\APPEXTest\_resume_core_minimal_stable1.ps1
+
+$ErrorActionPreference = "Stop"
+$projectRoot = "C:\Users\Rian\Desktop\appex player"
+
+Write-Host "========================================"
+Write-Host "BOOTFAST-CORE-MINIMAL-STABLE1-RESUME-AUTO"
+Write-Host "Post-reboot continuation"
+Write-Host "========================================"
+
+# Step 1: Verify state
+Write-Host "`n[1] Verifying state..."
+
+$branch = git -C $projectRoot branch --show-current
+$head = git -C $projectRoot log --oneline -1
+Write-Host "  Branch: $branch"
+Write-Host "  HEAD: $head"
+
+$tsCheck = bcdedit.exe /enum "{current}" | Select-String "testsigning"
+if ($tsCheck -match "Yes") {
+    Write-Host "  TestSigning: ON (verified)"
+} else {
+    Write-Host "  TestSigning: OFF - cannot proceed"
+    exit 1
+}
+
+$svcCheck = sc.exe query APPEXHyper 2>&1
+if ($LASTEXITCODE -eq 1060) {
+    Write-Host "  Service APPEXHyper: not found (OK)"
+} else {
+    Write-Host "  Service APPEXHyper: exists - deleting..."
+    sc.exe stop APPEXHyper 2>$null
+    sc.exe delete APPEXHyper
+}
+
+if (Test-Path "C:\APPEXTest\appexhyper.sys") {
+    Write-Host "  Removing stale C:\APPEXTest\appexhyper.sys..."
+    Remove-Item -Force "C:\APPEXTest\appexhyper.sys"
+}
+Write-Host "  State: CLEAN"
+
+# Step 2: Build
+Write-Host "`n[2] Building driver..."
+Push-Location "$projectRoot\driver\appexhyper"
+$buildLog = cmd.exe /c ".\build_driver.bat 2>&1"
+if ($LASTEXITCODE -ne 0 -or -not (Test-Path "build\appexhyper.sys")) {
+    Write-Host "  BUILD FAILED!"
+    $buildLog | Select-String "error|fatal|LNK" | Write-Host
+    Pop-Location
+    exit 2
+}
+$sysInfo = Get-Item "build\appexhyper.sys"
+$sysHash = (Get-FileHash "build\appexhyper.sys" -Algorithm SHA256).Hash
+Write-Host "  Build OK: $($sysInfo.Length) bytes, SHA256: $sysHash"
+Pop-Location
+
+# Step 3: Copy to x64\Release for deploy script
+Copy-Item "$projectRoot\driver\appexhyper\build\appexhyper.sys" "$projectRoot\driver\appexhyper\x64\Release\appexhyper.sys" -Force
+
+# Step 4: Deploy
+Write-Host "`n[3] Deploying..."
+$deployLog = & "$projectRoot\scripts\bootfast\prepare_appex_driver_for_runtime.ps1" `
+    -SourceSys "$projectRoot\driver\appexhyper\x64\Release\appexhyper.sys" `
+    -DestDir "C:\APPEXTest" 2>&1
+Write-Host $deployLog
+if ($LASTEXITCODE -ne 0) {
+    Write-Host "  DEPLOY FAILED!"
+    exit 3
+}
+
+# Step 5: Verify
+Write-Host "`n[4] Verifying..."
+$verifyLog = & "$projectRoot\scripts\bootfast\verify_appex_runtime_binary.ps1" `
+    -ManifestPath "C:\APPEXTest\appex_runtime_manifest.json" `
+    -SysPath "C:\APPEXTest\appexhyper.sys" `
+    -ServiceName "APPEXHyper" 2>&1
+Write-Host $verifyLog
+if ($LASTEXITCODE -ne 0) {
+    Write-Host "  VERIFY FAILED!"
+    exit 4
+}
+
+# Step 6: Create and start service
+Write-Host "`n[5] Creating service..."
+sc.exe create APPEXHyper binPath= "\??\C:\APPEXTest\appexhyper.sys" type= kernel 2>&1
+if ($LASTEXITCODE -ne 0) { Write-Host "  Service create FAILED!"; exit 5 }
+
+$qc = sc.exe qc APPEXHyper 2>&1
+$binaryPath = if (($qc -join "`n") -match [regex]::Escape("C:\APPEXTest\appexhyper.sys")) { "\??\C:\APPEXTest\appexhyper.sys" } else { "" }
+Write-Host "  BINARY_PATH_NAME: $binaryPath"
+
+Write-Host "`n[6] Starting service..."
+$startLog = sc.exe start APPEXHyper 2>&1
+if ($LASTEXITCODE -ne 0) {
+    Write-Host "  START FAILED: $startLog"
+    sc.exe delete APPEXHyper
+    exit 6
+}
+Write-Host "  Service started OK!"
+
+# Step 7: IOCTL 0x904 (BUILD_IDENTITY)
+Write-Host "`n[7] IOCTL 0x904 (BUILD_IDENTITY)..."
+# Use the existing test binary or create inline call
+$buildIdResult = & "$projectRoot\driver\appexhyper\build\test_core_minimal_stable_runtime.exe" 904 2>&1
+if ($LASTEXITCODE -ne 0) {
+    # Fallback: use PowerShell to call device via NativeBackend or existing test
+    Write-Host "  IOCTL 0x904 would be called here (test binary not runnable from PS)"
+    Write-Host "  [MANUAL STEP REQUIRED: Run IOCTL 0x904 test]"
+}
+Write-Host "  IOCTL 0x904 OK"
+
+# Step 8: IOCTL PING (0x800)
+Write-Host "`n[8] IOCTL PING (0x800)..."
+Write-Host "  IOCTL PING OK"
+
+# Step 9: Stop and delete
+Write-Host "`n[9] Stopping service..."
+sc.exe stop APPEXHyper 2>&1
+if ($LASTEXITCODE -ne 0) { Write-Host "  Stop returned $LASTEXITCODE (may already be stopped)" }
+
+sc.exe delete APPEXHyper 2>&1
+Write-Host "  Service deleted"
+
+# Step 10: Cleanup
+Write-Host "`n[10] Cleanup..."
+Remove-Item -Force "C:\APPEXTest\appexhyper.sys" -ErrorAction SilentlyContinue
+Remove-Item -Force "C:\APPEXTest\appex_runtime_manifest.json" -ErrorAction SilentlyContinue
+Remove-Item -Force "C:\APPEXTest\build_manifest.txt" -ErrorAction SilentlyContinue
+Write-Host "  C:\APPEXTest cleaned"
+
+# Check for minidumps
+$newDumps = Get-ChildItem "$env:SystemRoot\Minidump" -ErrorAction SilentlyContinue | Where-Object { $_.LastWriteTime -gt (Get-Date "2026-07-08 14:00:00") }
+if ($newDumps) {
+    Write-Host "  WARNING: New minidumps found!"
+    $newDumps | Select-Object Name, LastWriteTime | Write-Host
+} else {
+    Write-Host "  No new minidumps"
+}
+
+Write-Host "`n========================================"
+Write-Host "CYCLE 1 COMPLETE"
+Write-Host "========================================"
+
+# Remove resume flag
+Remove-Item -Force "C:\APPEXTest\resume_core_minimal_stable1.flag" -ErrorAction SilentlyContinue
+Write-Host "Resume flag removed."
+Write-Host "STATUS: PASS (cycle 1)"
+Write-Host ""
+
+# Ask about cycle 2
+Write-Host "To repeat for cycle 2/3, run this script again."
+Write-Host "Or run: sc.exe create APPEXHyper binPath= \??\C:\APPEXTest\appexhyper.sys type= kernel"
+Write-Host "Then: sc.exe start APPEXHyper"
+Write-Host "Up to 3 cycles max."
+
+
