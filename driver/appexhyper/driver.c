@@ -543,7 +543,8 @@ DRIVER_UNLOAD AppexDriverUnload;
 DRIVER_DISPATCH AppexCreateClose;
 DRIVER_DISPATCH AppexDeviceControl;
 
-// BOOTFAST-CORE-DISPATCH-SPLIT1: Thin dispatch in appex_ioctl_dispatch.c
+// BOOTFAST-CORE-BUILD-DISPATCH-FIX1: Dispatch is #include'd from appex_ioctl_dispatch.c at end of file.
+// Forward declaration matches the definition in the included file.
 NTSTATUS AppexDispatchIoctl(PDEVICE_OBJECT DeviceObject, PIRP Irp,
     PIO_STACK_LOCATION IrpSp, ULONG ioctlCode,
     ULONG inputLength, ULONG outputLength, ULONG* bytesReturned);
@@ -6116,6 +6117,7 @@ NTSTATUS AppexDeviceControl(PDEVICE_OBJECT DeviceObject, PIRP Irp)
     AppexCompleteDeviceControl(Irp, status, bytesReturned, outputLength);
     return status;
 }
+
 // ===========================================================================
 NTSTATUS Appex50dAcpiConsumeHandler(
     PIRP Irp,
