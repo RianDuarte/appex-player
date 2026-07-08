@@ -76,6 +76,26 @@ typedef struct _APPEX_5E_VMCS_ALLOC_RESULT {
 typedef struct _APPEX_5E_VMCS_ALLOC_INPUT* PAPPEX_5E_VMCS_ALLOC_INPUT;
 typedef struct _APPEX_5E_VMCS_ALLOC_RESULT* PAPPEX_5E_VMCS_ALLOC_RESULT;
 
+// BOOTFAST-5E2-FAIL-BLOCKED1: Fill 5E result struct with FAIL-BLOCKED indicators.
+// Sets runtime-blocked flags, error stage/code, and hard-block final state.
+// Does NOT call ClearResult — no input struct dependency required.
+static __inline void AppexFill5eFailBlocked(void* ResultBuffer)
+{
+    if (!ResultBuffer) return;
+    PAPPEX_5E_VMCS_ALLOC_RESULT r = (PAPPEX_5E_VMCS_ALLOC_RESULT)ResultBuffer;
+    RtlZeroMemory(r, sizeof(*r));
+    r->Version = 1;
+    r->Size = sizeof(*r);
+    r->RuntimeEnabled = 0;
+    r->BlockedByGate = 1;
+    r->AdapterEntered = 0;
+    r->BridgeEntered = 0;
+    r->FinalAllow = 0;
+    r->FinalHardBlock = 1;
+    r->ErrorStage = 0xFF;
+    r->ErrorCode = 0x5E2;
+}
+
 #ifdef __cplusplus
 }
 #endif
