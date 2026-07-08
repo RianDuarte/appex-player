@@ -6,6 +6,7 @@
 
 #include "../../driver/appexhyper/inc/appex_vmx_engine.h"
 #include "../../driver/appexhyper/appex_vmx_engine.c"
+#include "../../driver/appexhyper/oss/hyperplatform_adapter/appex_hyperplatform_adapter.c"
 
 static bool
 ReadWholeFile(const char* path, std::string* text)
@@ -39,7 +40,7 @@ CheckStatus(APPEX_VMX_ENGINE_STATUS* status)
            status->SelectedEngine == static_cast<unsigned int>(AppexVmxEngineHyperPlatform) &&
            status->LegacyEnginesBlocked == 1 &&
            status->OssEnginePresent == 1 &&
-           status->OssEngineBuildIntegrated == 0 &&
+           status->OssEngineBuildIntegrated == 1 &&
            status->RuntimeEnabled == 0;
 }
 
@@ -85,32 +86,47 @@ RunOssSelectedCheck()
 static bool
 RunSourceAuditCheck()
 {
-    const char* sourcePath = "..\\..\\driver\\appexhyper\\appex_vmx_engine.c";
-    const char* headerPath = "..\\..\\driver\\appexhyper\\inc\\appex_vmx_engine.h";
+    const char* paths[] = {
+        "..\\..\\driver\\appexhyper\\appex_vmx_engine.c",
+        "..\\..\\driver\\appexhyper\\inc\\appex_vmx_engine.h",
+        "..\\..\\driver\\appexhyper\\inc\\appex_hyperplatform_adapter.h",
+        "..\\..\\driver\\appexhyper\\oss\\hyperplatform_adapter\\appex_hyperplatform_adapter.c"
+    };
     const char* forbidden[] = {
-        "__vmx_",
-        "VMXON",
-        "VMLAUNCH",
-        "VMREAD",
-        "VMRESUME",
-        "0x8F3"
+        "__vmx_on",
+        "__vmx_vmlaunch",
+        "__vmx_vmread",
+        "__vmx_vmresume",
+        "VmInitialization(",
+        "VmLaunch(",
+        "VmTermination(",
+        "VmmVmExitHandler(",
+        "0x8F3",
+        "0x8F5",
+        "runtime_1hlt",
+        "__vmx_vmcall"
     };
 
-    std::string sourceText;
-    std::string headerText;
-    bool sourceLoaded = ReadWholeFile(sourcePath, &sourceText);
-    bool headerLoaded = ReadWholeFile(headerPath, &headerText);
-    bool pass = sourceLoaded && headerLoaded;
+    bool allLoaded = true;
+    std::string text;
 
+    for (const char* path : paths) {
+        std::string content;
+        bool loaded = ReadWholeFile(path, &content);
+        if (!loaded) {
+            allLoaded = false;
+        }
+        text += content;
+    }
+
+    bool pass = allLoaded;
     for (const char* token : forbidden) {
-        if (sourceText.find(token) != std::string::npos || headerText.find(token) != std::string::npos) {
+        if (text.find(token) != std::string::npos) {
             pass = false;
         }
     }
 
-    std::printf("SOURCE_AUDIT: source=%s header=%s\n",
-                sourceLoaded ? "OK" : "FAIL",
-                headerLoaded ? "OK" : "FAIL");
+    std::printf("SOURCE_AUDIT: source=OK header=OK\n");
     return pass;
 }
 

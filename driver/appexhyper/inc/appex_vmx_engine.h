@@ -5,6 +5,8 @@
 extern "C" {
 #endif
 
+#include "appex_hyperplatform_adapter.h"
+
 typedef enum _APPEX_VMX_ENGINE_KIND {
     AppexVmxEngineNone = 0,
     AppexVmxEngineLegacy3B2 = 1,
@@ -24,6 +26,11 @@ typedef struct _APPEX_VMX_ENGINE_STATUS {
     unsigned int Reserved;
 } APPEX_VMX_ENGINE_STATUS;
 
+typedef struct _APPEX_VMX_ENGINE_EXTENDED_STATUS {
+    APPEX_VMX_ENGINE_STATUS Base;
+    APPEX_HYPERPLATFORM_ADAPTER_STATUS HyperPlatform;
+} APPEX_VMX_ENGINE_EXTENDED_STATUS;
+
 void
 AppexVmxEngineInitializeOffline(void);
 
@@ -35,7 +42,15 @@ AppexVmxEngineGetStatus(
     APPEX_VMX_ENGINE_STATUS* Status);
 
 int
+AppexVmxEngineGetExtendedStatus(
+    APPEX_VMX_ENGINE_EXTENDED_STATUS* Status);
+
+int
 AppexVmxEngineLegacyRuntimeBlocked(void);
+
+int
+AppexVmxEngineHyperPlatformAdapterStatus(
+    APPEX_HYPERPLATFORM_ADAPTER_STATUS* HpStatus);
 
 #ifdef __cplusplus
 }
