@@ -133,6 +133,13 @@ NTSTATUS Appex5e2AllocateContext(APPEX_5E2_CONTEXT** CtxOut);
 // Single-owner cleanup: free VMCS, VMXOFF, free VMXON, free context.
 void Appex5e2Cleanup(APPEX_5E2_CONTEXT* Ctx);
 
+// Main alloc+validate function — allocates context, VMXON region, VMCS region.
+// No VMXON/VMXOFF execution. Validates structures offline.
+// Called from driver.c dispatch for IOCTL 0x905.
+void Appex5e2VmcsAllocImpl(APPEX_5E2_VMCS_ALLOC_RESULT* Result,
+                           unsigned int runtimeEnableOnce,
+                           unsigned int requestedCycles);
+
 // Offline shape validation — fills structural fields without VMX.
 void Appex5e2VmcsAllocOfflineShape(APPEX_5E2_CONTEXT* Ctx,
                                    APPEX_5E2_VMCS_ALLOC_RESULT* Result);
