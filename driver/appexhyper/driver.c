@@ -27,6 +27,7 @@
 #include "inc/appex_5a_vmxonoff.h"
 #include "inc/appex_5b_vmxon_state.h"
 #include "inc/appex_5c_vmxon_controls.h"
+#include "inc/appex_5e_vmcs_alloc.h"
 #include "inc/appex_ref_vmx.h"
 #include "inc/appex_ref_controls.h"
 #include "inc/appex_ref_vmcs.h"
@@ -541,6 +542,20 @@ void Appex5bSetRuntimeEnabled(int enabled);
 
 int Appex5cVmxonControls(APPEX_5C_VMXON_CONTROLS_RESULT* Result, const APPEX_5C_VMXON_CONTROLS_INPUT* Input);
 void Appex5cSetRuntimeEnabled(int enabled);
+
+int Appex5eVmcsAlloc(APPEX_5E_VMCS_ALLOC_RESULT* Result, const APPEX_5E_VMCS_ALLOC_INPUT* Input);
+void Appex5eSetRuntimeEnabled(int enabled);
+
+// 5E-CRASH1: Extracted to fix _chkstk stack probe crash.
+// Root cause: AppexDeviceControl's inline locals exceeded kernel stack.
+// Same fix as 5.0D-CRASH1 and 5.1OSS-CRASH1.
+static NTSTATUS AppexHandle5eVmcsAlloc(
+    PIRP Irp,
+    PIO_STACK_LOCATION irpSp,
+    ULONG inputLength,
+    ULONG outputLength,
+    PVOID *outputBuffer,
+    ULONG *bytesReturned);
 
 // ============================================================
 // VMX per-processor state
@@ -9348,6 +9363,13 @@ NTSTATUS AppexDeviceControl(PDEVICE_OBJECT DeviceObject, PIRP Irp)
             break;
         }
 
+        // 5E-CRASH1: Handler extracted to separate function to keep
+        // AppexDeviceControl's stack frame small (fix for _chkstk crash).
+        case IOCTL_APPEX_5E_VMCS_ALLOC:
+            status = AppexHandle5eVmcsAlloc(Irp, irpSp, inputLength, outputLength,
+                                            &outputBuffer, &bytesReturned);
+            break;
+
         default:
             status = STATUS_INVALID_DEVICE_REQUEST;
             break;
@@ -9355,6 +9377,72 @@ NTSTATUS AppexDeviceControl(PDEVICE_OBJECT DeviceObject, PIRP Irp)
 
     AppexCompleteDeviceControl(Irp, status, bytesReturned, outputLength);
     return status;
+}
+
+// ===========================================================================
+// 5E-CRASH1: IOCTL_APPEX_5E_VMCS_ALLOC handler (extracted to fix _chkstk crash)
+// ===========================================================================
+// Root cause from minidump 070826-7750-01.dmp:
+//   BugCheck 0x50 (PAGE_FAULT_IN_NONPAGED_AREA)
+//   nt!_chkstk+0x36 called from appexhyper+0x5e7f
+//   nt!_chkstk stack probe failed because AppexDeviceControl's inline locals
+//   for case IOCTL_APPEX_5E_VMCS_ALLOC exceeded available kernel stack.
+//   Process: test_appex_5e_vmcs_alloc_runtime.exe
+// Fix: Extract handler to separate function (same pattern as 5.0D-CRASH1).
+// ===========================================================================
+static NTSTATUS AppexHandle5eVmcsAlloc(
+    PIRP Irp,
+    PIO_STACK_LOCATION irpSp,
+    ULONG inputLength,
+    ULONG outputLength,
+    PVOID *outputBuffer,
+    ULONG *bytesReturned)
+{
+    NTSTATUS status = STATUS_SUCCESS;
+
+    // METHOD_BUFFERED: save input fields BEFORE zeroing output (shared buffer)
+    PAPPEX_5E_VMCS_ALLOC_INPUT inp = (PAPPEX_5E_VMCS_ALLOC_INPUT)Irp->AssociatedIrp.SystemBuffer;
+    unsigned int runtimeEnableOnce = 0;
+    unsigned int requestedCycles = 0;
+    int inputValid = 0;
+
+    if (inputLength >= sizeof(APPEX_5E_VMCS_ALLOC_INPUT) &&
+        inp->Version == 1 &&
+        inp->Size == sizeof(APPEX_5E_VMCS_ALLOC_INPUT))
+    {
+        runtimeEnableOnce = inp->RuntimeEnableOnce;
+        requestedCycles = inp->RequestedCycles;
+        inputValid = 1;
+    }
+
+    if (!inputValid) {
+        AppexCompleteDeviceControl(Irp, STATUS_INVALID_PARAMETER, 0, outputLength);
+        return STATUS_INVALID_PARAMETER;
+    }
+
+    // Validate output buffer size
+    if (outputLength < sizeof(APPEX_5E_VMCS_ALLOC_RESULT)) {
+        AppexCompleteDeviceControl(Irp, STATUS_BUFFER_TOO_SMALL, 0, outputLength);
+        return STATUS_BUFFER_TOO_SMALL;
+    }
+
+    // Get output buffer via AppexGetBufferedOutput
+    status = AppexGetBufferedOutput(Irp, irpSp, sizeof(APPEX_5E_VMCS_ALLOC_RESULT), outputBuffer);
+    if (!NT_SUCCESS(status)) return status;
+
+    PAPPEX_5E_VMCS_ALLOC_RESULT res = (PAPPEX_5E_VMCS_ALLOC_RESULT)*outputBuffer;
+    RtlZeroMemory(res, sizeof(*res));
+
+    // Route: enable-once gate, then execute
+    if (runtimeEnableOnce == 1) Appex5eSetRuntimeEnabled(1);
+    Appex5eVmcsAlloc(res, (const APPEX_5E_VMCS_ALLOC_INPUT*)inp);
+
+    // Override input-derived fields that were zeroed by ClearResult
+    res->RuntimeRequested = runtimeEnableOnce;
+    res->CyclesRequested = requestedCycles;
+
+    *bytesReturned = sizeof(APPEX_5E_VMCS_ALLOC_RESULT);
+    return STATUS_SUCCESS;
 }
 
 // ===========================================================================
