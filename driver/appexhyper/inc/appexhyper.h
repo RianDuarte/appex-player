@@ -395,6 +395,11 @@ extern "C" {
 
 // BOOTFAST-5E-BUILD-ID-PROVENANCE1: Build identity IOCTL
 #define IOCTL_APPEX_BUILD_IDENTITY CTL_CODE(FILE_DEVICE_UNKNOWN, 0x904, METHOD_BUFFERED, FILE_ANY_ACCESS)
+
+// BOOTFAST-5E2-OSS-VMCS-ALLOC-IMPL1: HyperPlatform-style VMCS allocation scaffold.
+// Replaces failed 5E (0x903) with heap-context, VA/PA-separated, small-stack design.
+// This IOCTL is defined but HARD-BLOCKED in this phase (no VMX execution).
+#define IOCTL_APPEX_5E2_VMCS_ALLOC CTL_CODE(FILE_DEVICE_UNKNOWN, 0x905, METHOD_BUFFERED, FILE_ANY_ACCESS)
 #define APPEX_BUILD_PHASE "BOOTFAST-5E-BUILD-ID-PROVENANCE1"
 #define APPEX_BUILD_ID_MAJOR 0
 #define APPEX_BUILD_ID_MINOR 1

@@ -28,6 +28,7 @@
 #include "inc/appex_5b_vmxon_state.h"
 #include "inc/appex_5c_vmxon_controls.h"
 #include "inc/appex_5e_vmcs_alloc.h"
+#include "inc/appex_5e2_vmcs_alloc.h"
 #include "inc/appex_ref_vmx.h"
 #include "inc/appex_ref_controls.h"
 #include "inc/appex_ref_vmcs.h"
@@ -9378,6 +9379,21 @@ NTSTATUS AppexDeviceControl(PDEVICE_OBJECT DeviceObject, PIRP Irp)
             if (NT_SUCCESS(status)) {
                 AppexFill5eFailBlocked(r);
                 bytesReturned = sizeof(APPEX_5E_VMCS_ALLOC_RESULT);
+            }
+            break;
+        }
+
+        // BOOTFAST-5E2-OSS-VMCS-ALLOC-IMPL1: HyperPlatform-style VMCS alloc
+        // scaffold. HARD-BLOCKED in this phase — returns blocked result only.
+        // No VMXON/VMXOFF/VMCS operations are executed at runtime.
+        case IOCTL_APPEX_5E2_VMCS_ALLOC:
+        {
+            PAPPEX_5E2_VMCS_ALLOC_RESULT r;
+            status = AppexGetBufferedOutput(Irp, irpSp,
+                sizeof(APPEX_5E2_VMCS_ALLOC_RESULT), (PVOID*)&r);
+            if (NT_SUCCESS(status)) {
+                Appex5e2FillBlocked(r);
+                bytesReturned = sizeof(APPEX_5E2_VMCS_ALLOC_RESULT);
             }
             break;
         }

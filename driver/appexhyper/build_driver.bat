@@ -165,6 +165,11 @@ cl.exe %CLFLAGS% /Iinc /I"%INCKM%" /I"%INCSH%" /I"%INCUM%" appex_5c_vmxon_contro
 if errorlevel 1 pause && exit /b %errorlevel%
 cl.exe %CLFLAGS% /Iinc /I"%INCKM%" /I"%INCSH%" /I"%INCUM%" appex_5e_vmcs_alloc.c
 if errorlevel 1 pause && exit /b %errorlevel%
+
+REM BOOTFAST-5E2-OSS-VMCS-ALLOC-IMPL1: HyperPlatform-style VMCS allocation scaffold
+cl.exe %CLFLAGS% /Iinc /I"%INCKM%" /I"%INCSH%" /I"%INCUM%" appex_5e2_vmcs_alloc.c
+if errorlevel 1 pause && exit /b %errorlevel%
+
 cl.exe %CLFLAGS% /Iinc /I"%INCKM%" /I"%INCSH%" /I"%INCUM%" appex_build_identity.c
 if errorlevel 1 pause && exit /b %errorlevel%
 
@@ -308,6 +313,8 @@ move /Y appex_5c_vmxon_controls.obj "%BLD%\"
 if errorlevel 1 pause && exit /b %errorlevel%
 move /Y appex_5e_vmcs_alloc.obj "%BLD%\"
 if errorlevel 1 pause && exit /b %errorlevel%
+move /Y appex_5e2_vmcs_alloc.obj "%BLD%\"
+if errorlevel 1 pause && exit /b %errorlevel%
 move /Y appex_build_identity.obj "%BLD%\"
 if errorlevel 1 pause && exit /b %errorlevel%
 if errorlevel 1 pause && exit /b %errorlevel%
@@ -329,7 +336,7 @@ move /Y appex_bootfast_3c_runtime_preflight.obj "%BLD%\"
 REM appex_bootfast_3c_runtime_1hlt.obj: REMOVED from safe commit (runtime 1HLT)
 
 echo [3/4] Linking appexhyper.sys...
-link.exe /OUT:"%BLD%\appexhyper.sys" /NOLOGO /SUBSYSTEM:NATIVE /DRIVER /ENTRY:DriverEntry /MACHINE:AMD64 /DEBUG /PDB:"%BLD%\appexhyper.pdb" /MAP:"%BLD%\appexhyper.map" "%BLD%\driver.obj" "%BLD%\cpuid.obj" "%BLD%\appex_vcpu.obj" "%BLD%\appex_vmcs.obj" "%BLD%\appex_vmexit.obj" "%BLD%\appex_stage0.obj" "%BLD%\appex_aehd_adapter.obj" "%BLD%\appex_cpuid.obj" "%BLD%\appex_msr.obj" "%BLD%\appex_guest_memory.obj" "%BLD%\appex_ept.obj" "%BLD%\appex_vmxon.obj" "%BLD%\appex_vmcs_smoke.obj" "%BLD%\appex_full_vmcs_smoke.obj" "%BLD%\appex_eptp_invept_smoke.obj" "%BLD%\appex_final_prelaunch_vmcs_ept.obj" "%BLD%\appex_first_vmlaunch_cpuid_exit.obj" "%BLD%\appex_48c_open_source_guided.obj" "%BLD%\appex_51k_vm_lifecycle.obj" "%BLD%\appex_51r_vmcs3.obj" "%BLD%\appex_51s_vmcs4.obj" "%BLD%\appex_51t_guest0.obj" "%BLD%\appex_51u_guest1.obj" "%BLD%\appex_51v_entry0.obj" "%BLD%\appex_vcpu_lifecycle.obj" "%BLD%\appex_51l_vmcs_state_audit.obj" "%BLD%\appex_51m_per_cpu_state.obj" "%BLD%\appex_51n_ept_builder.obj" "%BLD%\appex_ref_vmx.obj" "%BLD%\appex_ref_controls.obj" "%BLD%\appex_ref_vmcs.obj" "%BLD%\appex_ref_ept.obj" "%BLD%\appex_ref_cpu.obj" "%BLD%\appex_ref_vmx_lifecycle.obj" "%BLD%\appex_vmx_engine.obj" "%BLD%\appex_vmx_metadata.obj" "%BLD%\appex_hyperplatform_adapter.obj" "%BLD%\appex_hyperplatform_bridge.obj" "%BLD%\appex_hyperplatform_subset.obj" "%BLD%\appex_host_stack.obj" "%BLD%\appex_54_stub4.obj" "%BLD%\appex_54_transition_context.obj" "%BLD%\appex_54_asm_contract.obj" "%BLD%\appex_54_integration_preflight.obj" "%BLD%\appex_54_asm_wrapper_prep.obj" "%BLD%\appex_54_runtime_plan.obj" "%BLD%\appex_bootfast_vmx.obj" "%BLD%\appex_5a_vmxonoff.obj" "%BLD%\appex_5b_vmxon_state.obj" "%BLD%\appex_5c_vmxon_controls.obj" "%BLD%\appex_5e_vmcs_alloc.obj" "%BLD%\appex_bootfast_guest_contract.obj" "%BLD%\appex_bootfast_3b2_vmcs_plan.obj" "%BLD%\appex_bootfast_3b2_runtime.obj" "%BLD%\appex_bootfast_3b2_vmentry_diag.obj" "%BLD%\appex_bootfast_3b2_identity_paging.obj" "%BLD%\appex_bootfast_3b2_vmcs_audit.obj" "%BLD%\appex_bootfast_3c_minimal_vmcs.obj" "%BLD%\appex_bootfast_3c_runtime_preflight.obj" "%BLD%\appex_bootfast_3c_minimal_vmcs.obj" "%BLD%\appex_build_identity.obj" "%BLD%\appex_54_vmx_entry_stub.obj" "%BLD%\vmx_helpers.obj" "%BLD%\vmx_asm.obj" /LIBPATH:"%WLIB%" ntoskrnl.lib hal.lib wmilib.lib
+link.exe /OUT:"%BLD%\appexhyper.sys" /NOLOGO /SUBSYSTEM:NATIVE /DRIVER /ENTRY:DriverEntry /MACHINE:AMD64 /DEBUG /PDB:"%BLD%\appexhyper.pdb" /MAP:"%BLD%\appexhyper.map" "%BLD%\driver.obj" "%BLD%\cpuid.obj" "%BLD%\appex_vcpu.obj" "%BLD%\appex_vmcs.obj" "%BLD%\appex_vmexit.obj" "%BLD%\appex_stage0.obj" "%BLD%\appex_aehd_adapter.obj" "%BLD%\appex_cpuid.obj" "%BLD%\appex_msr.obj" "%BLD%\appex_guest_memory.obj" "%BLD%\appex_ept.obj" "%BLD%\appex_vmxon.obj" "%BLD%\appex_vmcs_smoke.obj" "%BLD%\appex_full_vmcs_smoke.obj" "%BLD%\appex_eptp_invept_smoke.obj" "%BLD%\appex_final_prelaunch_vmcs_ept.obj" "%BLD%\appex_first_vmlaunch_cpuid_exit.obj" "%BLD%\appex_48c_open_source_guided.obj" "%BLD%\appex_51k_vm_lifecycle.obj" "%BLD%\appex_51r_vmcs3.obj" "%BLD%\appex_51s_vmcs4.obj" "%BLD%\appex_51t_guest0.obj" "%BLD%\appex_51u_guest1.obj" "%BLD%\appex_51v_entry0.obj" "%BLD%\appex_vcpu_lifecycle.obj" "%BLD%\appex_51l_vmcs_state_audit.obj" "%BLD%\appex_51m_per_cpu_state.obj" "%BLD%\appex_51n_ept_builder.obj" "%BLD%\appex_ref_vmx.obj" "%BLD%\appex_ref_controls.obj" "%BLD%\appex_ref_vmcs.obj" "%BLD%\appex_ref_ept.obj" "%BLD%\appex_ref_cpu.obj" "%BLD%\appex_ref_vmx_lifecycle.obj" "%BLD%\appex_vmx_engine.obj" "%BLD%\appex_vmx_metadata.obj" "%BLD%\appex_hyperplatform_adapter.obj" "%BLD%\appex_hyperplatform_bridge.obj" "%BLD%\appex_hyperplatform_subset.obj" "%BLD%\appex_host_stack.obj" "%BLD%\appex_54_stub4.obj" "%BLD%\appex_54_transition_context.obj" "%BLD%\appex_54_asm_contract.obj" "%BLD%\appex_54_integration_preflight.obj" "%BLD%\appex_54_asm_wrapper_prep.obj" "%BLD%\appex_54_runtime_plan.obj" "%BLD%\appex_bootfast_vmx.obj" "%BLD%\appex_5a_vmxonoff.obj" "%BLD%\appex_5b_vmxon_state.obj" "%BLD%\appex_5c_vmxon_controls.obj" "%BLD%\appex_5e_vmcs_alloc.obj" "%BLD%\appex_5e2_vmcs_alloc.obj" "%BLD%\appex_bootfast_guest_contract.obj" "%BLD%\appex_bootfast_3b2_vmcs_plan.obj" "%BLD%\appex_bootfast_3b2_runtime.obj" "%BLD%\appex_bootfast_3b2_vmentry_diag.obj" "%BLD%\appex_bootfast_3b2_identity_paging.obj" "%BLD%\appex_bootfast_3b2_vmcs_audit.obj" "%BLD%\appex_bootfast_3c_minimal_vmcs.obj" "%BLD%\appex_bootfast_3c_runtime_preflight.obj" "%BLD%\appex_bootfast_3c_minimal_vmcs.obj" "%BLD%\appex_build_identity.obj" "%BLD%\appex_54_vmx_entry_stub.obj" "%BLD%\vmx_helpers.obj" "%BLD%\vmx_asm.obj" /LIBPATH:"%WLIB%" ntoskrnl.lib hal.lib wmilib.lib
 if errorlevel 1 pause && exit /b %errorlevel%
 
 echo [4/4] Copying output...
