@@ -3,7 +3,7 @@ setlocal enabledelayedexpansion
 
 echo ========================================
 echo APPEXHyper Official Clean - Build appexhyper.sys
-echo BOOTFAST-CORE-CLEAN-INTEGRATION-EXTENDED1
+echo BOOTFAST-CORE-CLEAN-DEVICE-CONTRACT1
 echo ========================================
 echo.
 
@@ -51,7 +51,8 @@ if not exist "%BLD%" mkdir "%BLD%"
 
 REM Compile only appexhyper_official_clean.c (no legacy files)
 echo [1/5] Compiling appexhyper_official_clean.c...
-cl.exe /c /nologo /W4 /O2 /GS- /D_AMD64_ /DAMD64 /D_WIN64 /DWIN64 /D_KERNEL_MODE /I. /I"%INCKM%" /I"%INCSH%" /I"%INCUM%" appexhyper_official_clean.c
+set "SHAREDINC=%~dp0..\..\shared"
+cl.exe /c /nologo /W4 /O2 /GS- /D_AMD64_ /DAMD64 /D_WIN64 /DWIN64 /D_KERNEL_MODE /I. /I"!SHAREDINC!" /I"%INCKM%" /I"%INCSH%" /I"%INCUM%" appexhyper_official_clean.c
 if errorlevel 1 pause && exit /b %errorlevel%
 
 move /Y appexhyper_official_clean.obj "%BLD%\" >nul 2>&1
@@ -137,7 +138,7 @@ if !SYS_SIZE! GTR 80000 (
 
 REM Check for legacy references in build output (basic sanity)
 echo Checking for legacy references...
-findstr /I "driver.c appex_ioctl_dispatch.c hyperplatform 0x903 0x905 0x8F2 0x8F3 0x8F4 0x8F5" "%BLD%\appexhyper.map" >nul 2>&1
+findstr /I "driver.c appex_ioctl_dispatch.c hyperplatform 0x903 0x904 0x905 0x8F2 0x8F3 0x8F4 0x8F5" "%BLD%\appexhyper.map" >nul 2>&1
 if errorlevel 1 (
     echo No legacy references found. OK.
 ) else (

@@ -15,8 +15,8 @@ NTSTATUS DriverEntry(PDRIVER_OBJECT DriverObject, PUNICODE_STRING RegistryPath) 
     NTSTATUS status;
     UNREFERENCED_PARAMETER(RegistryPath);
 
-    RtlInitUnicodeString(&g_AppexHyperDeviceName, L"\\Device\\APPEXHyper");
-    RtlInitUnicodeString(&g_AppexHyperSymbolicLinkName, L"\\DosDevices\\APPEXHyper");
+    RtlInitUnicodeString(&g_AppexHyperDeviceName, APPEXHYPER_DEVICE_NAME_W);
+    RtlInitUnicodeString(&g_AppexHyperSymbolicLinkName, APPEXHYPER_SYMBOLIC_LINK_W);
 
     status = IoCreateDevice(
         DriverObject,
@@ -83,20 +83,20 @@ static NTSTATUS AppexHyperOfficialCleanDeviceControl(PDEVICE_OBJECT DeviceObject
 
     switch (ioctlCode) {
         case IOCTL_APPEXHYPER_OFFICIAL_BUILD_IDENTITY:
-            if (outputLength < sizeof(APPEXHYPER_OFFICIAL_BUILD_IDENTITY)) {
+            if (outputLength < sizeof(APPEXHYPER_BUILD_IDENTITY)) {
                 status = STATUS_BUFFER_TOO_SMALL;
                 break;
             }
-            RtlZeroMemory(systemBuffer, sizeof(APPEXHYPER_OFFICIAL_BUILD_IDENTITY));
+            RtlZeroMemory(systemBuffer, sizeof(APPEXHYPER_BUILD_IDENTITY));
             {
-                PAPPEXHYPER_OFFICIAL_BUILD_IDENTITY bi = (PAPPEXHYPER_OFFICIAL_BUILD_IDENTITY)systemBuffer;
+                PAPPEXHYPER_BUILD_IDENTITY bi = (PAPPEXHYPER_BUILD_IDENTITY)systemBuffer;
                 bi->Size = (ULONG)sizeof(*bi);
-                bi->Version = APPEXHYPER_OFFICIAL_CLEAN_VERSION;
-                bi->Magic = APPEXHYPER_OFFICIAL_CLEAN_MAGIC;
+                bi->Version = APPEXHYPER_CONTRACT_VERSION;
+                bi->Magic = APPEXHYPER_CONTRACT_MAGIC;
                 bi->RuntimeAllowed = 0;
                 bi->FinalHardBlock = 1;
-                RtlStringCbCopyA(bi->DriverName, sizeof(bi->DriverName), "APPEXHyper");
-                RtlStringCbCopyA(bi->PhaseName, sizeof(bi->PhaseName), "BOOTFAST-CORE-CLEAN-INTEGRATION-EXTENDED1");
+                RtlStringCbCopyA(bi->DriverName, sizeof(bi->DriverName), APPEXHYPER_DRIVER_NAME_A);
+                RtlStringCbCopyA(bi->PhaseName, sizeof(bi->PhaseName), APPEXHYPER_PHASE_NAME_A);
                 RtlStringCbCopyA(bi->BuildId, sizeof(bi->BuildId), __DATE__);
                 RtlStringCbCatA(bi->BuildId, sizeof(bi->BuildId), " ");
                 RtlStringCbCatA(bi->BuildId, sizeof(bi->BuildId), __TIME__);
@@ -106,16 +106,16 @@ static NTSTATUS AppexHyperOfficialCleanDeviceControl(PDEVICE_OBJECT DeviceObject
             break;
 
         case IOCTL_APPEXHYPER_OFFICIAL_PING:
-            if (outputLength < sizeof(APPEXHYPER_OFFICIAL_PING_RESULT)) {
+            if (outputLength < sizeof(APPEXHYPER_PING_RESULT)) {
                 status = STATUS_BUFFER_TOO_SMALL;
                 break;
             }
-            RtlZeroMemory(systemBuffer, sizeof(APPEXHYPER_OFFICIAL_PING_RESULT));
+            RtlZeroMemory(systemBuffer, sizeof(APPEXHYPER_PING_RESULT));
             {
-                PAPPEXHYPER_OFFICIAL_PING_RESULT pr = (PAPPEXHYPER_OFFICIAL_PING_RESULT)systemBuffer;
+                PAPPEXHYPER_PING_RESULT pr = (PAPPEXHYPER_PING_RESULT)systemBuffer;
                 pr->Size = (ULONG)sizeof(*pr);
-                pr->Version = APPEXHYPER_OFFICIAL_CLEAN_VERSION;
-                pr->Magic = APPEXHYPER_OFFICIAL_CLEAN_MAGIC;
+                pr->Version = APPEXHYPER_CONTRACT_VERSION;
+                pr->Magic = APPEXHYPER_CONTRACT_MAGIC;
                 pr->PingOk = 1;
                 pr->RuntimeAllowed = 0;
                 pr->FinalHardBlock = 1;
@@ -126,16 +126,16 @@ static NTSTATUS AppexHyperOfficialCleanDeviceControl(PDEVICE_OBJECT DeviceObject
             break;
 
         case IOCTL_APPEXHYPER_OFFICIAL_GET_VERSION:
-            if (outputLength < sizeof(APPEXHYPER_OFFICIAL_VERSION_RESULT)) {
+            if (outputLength < sizeof(APPEXHYPER_VERSION_RESULT)) {
                 status = STATUS_BUFFER_TOO_SMALL;
                 break;
             }
-            RtlZeroMemory(systemBuffer, sizeof(APPEXHYPER_OFFICIAL_VERSION_RESULT));
+            RtlZeroMemory(systemBuffer, sizeof(APPEXHYPER_VERSION_RESULT));
             {
-                PAPPEXHYPER_OFFICIAL_VERSION_RESULT vr = (PAPPEXHYPER_OFFICIAL_VERSION_RESULT)systemBuffer;
+                PAPPEXHYPER_VERSION_RESULT vr = (PAPPEXHYPER_VERSION_RESULT)systemBuffer;
                 vr->Size = (ULONG)sizeof(*vr);
-                vr->Version = APPEXHYPER_OFFICIAL_CLEAN_VERSION;
-                vr->Magic = APPEXHYPER_OFFICIAL_CLEAN_MAGIC;
+                vr->Version = APPEXHYPER_CONTRACT_VERSION;
+                vr->Magic = APPEXHYPER_CONTRACT_MAGIC;
                 vr->Major = 1;
                 vr->Minor = 0;
                 vr->Patch = 0;
@@ -147,16 +147,16 @@ static NTSTATUS AppexHyperOfficialCleanDeviceControl(PDEVICE_OBJECT DeviceObject
             break;
 
         case IOCTL_APPEXHYPER_OFFICIAL_GET_STATUS:
-            if (outputLength < sizeof(APPEXHYPER_OFFICIAL_STATUS_RESULT)) {
+            if (outputLength < sizeof(APPEXHYPER_STATUS_RESULT)) {
                 status = STATUS_BUFFER_TOO_SMALL;
                 break;
             }
-            RtlZeroMemory(systemBuffer, sizeof(APPEXHYPER_OFFICIAL_STATUS_RESULT));
+            RtlZeroMemory(systemBuffer, sizeof(APPEXHYPER_STATUS_RESULT));
             {
-                PAPPEXHYPER_OFFICIAL_STATUS_RESULT sr = (PAPPEXHYPER_OFFICIAL_STATUS_RESULT)systemBuffer;
+                PAPPEXHYPER_STATUS_RESULT sr = (PAPPEXHYPER_STATUS_RESULT)systemBuffer;
                 sr->Size = (ULONG)sizeof(*sr);
-                sr->Version = APPEXHYPER_OFFICIAL_CLEAN_VERSION;
-                sr->Magic = APPEXHYPER_OFFICIAL_CLEAN_MAGIC;
+                sr->Version = APPEXHYPER_CONTRACT_VERSION;
+                sr->Magic = APPEXHYPER_CONTRACT_MAGIC;
                 sr->DriverLoaded = 1;
                 sr->DeviceReady = 1;
                 sr->RuntimeAllowed = 0;
@@ -171,16 +171,16 @@ static NTSTATUS AppexHyperOfficialCleanDeviceControl(PDEVICE_OBJECT DeviceObject
             break;
 
         case IOCTL_APPEXHYPER_OFFICIAL_GET_SAFETY_FLAGS:
-            if (outputLength < sizeof(APPEXHYPER_OFFICIAL_SAFETY_FLAGS_RESULT)) {
+            if (outputLength < sizeof(APPEXHYPER_SAFETY_FLAGS_RESULT)) {
                 status = STATUS_BUFFER_TOO_SMALL;
                 break;
             }
-            RtlZeroMemory(systemBuffer, sizeof(APPEXHYPER_OFFICIAL_SAFETY_FLAGS_RESULT));
+            RtlZeroMemory(systemBuffer, sizeof(APPEXHYPER_SAFETY_FLAGS_RESULT));
             {
-                PAPPEXHYPER_OFFICIAL_SAFETY_FLAGS_RESULT sf = (PAPPEXHYPER_OFFICIAL_SAFETY_FLAGS_RESULT)systemBuffer;
+                PAPPEXHYPER_SAFETY_FLAGS_RESULT sf = (PAPPEXHYPER_SAFETY_FLAGS_RESULT)systemBuffer;
                 sf->Size = (ULONG)sizeof(*sf);
-                sf->Version = APPEXHYPER_OFFICIAL_CLEAN_VERSION;
-                sf->Magic = APPEXHYPER_OFFICIAL_CLEAN_MAGIC;
+                sf->Version = APPEXHYPER_CONTRACT_VERSION;
+                sf->Magic = APPEXHYPER_CONTRACT_MAGIC;
                 sf->RuntimeAllowed = 0;
                 sf->FinalHardBlock = 1;
                 sf->LegacyDriverCompiled = 0;
@@ -196,26 +196,51 @@ static NTSTATUS AppexHyperOfficialCleanDeviceControl(PDEVICE_OBJECT DeviceObject
             break;
 
         case IOCTL_APPEXHYPER_OFFICIAL_GET_BUILD_INFO:
-            if (outputLength < sizeof(APPEXHYPER_OFFICIAL_BUILD_INFO_RESULT)) {
+            if (outputLength < sizeof(APPEXHYPER_BUILD_INFO_RESULT)) {
                 status = STATUS_BUFFER_TOO_SMALL;
                 break;
             }
-            RtlZeroMemory(systemBuffer, sizeof(APPEXHYPER_OFFICIAL_BUILD_INFO_RESULT));
+            RtlZeroMemory(systemBuffer, sizeof(APPEXHYPER_BUILD_INFO_RESULT));
             {
-                PAPPEXHYPER_OFFICIAL_BUILD_INFO_RESULT bi2 = (PAPPEXHYPER_OFFICIAL_BUILD_INFO_RESULT)systemBuffer;
+                PAPPEXHYPER_BUILD_INFO_RESULT bi2 = (PAPPEXHYPER_BUILD_INFO_RESULT)systemBuffer;
                 bi2->Size = (ULONG)sizeof(*bi2);
-                bi2->Version = APPEXHYPER_OFFICIAL_CLEAN_VERSION;
-                bi2->Magic = APPEXHYPER_OFFICIAL_CLEAN_MAGIC;
+                bi2->Version = APPEXHYPER_CONTRACT_VERSION;
+                bi2->Magic = APPEXHYPER_CONTRACT_MAGIC;
                 bi2->RuntimeAllowed = 0;
                 bi2->FinalHardBlock = 1;
-                RtlStringCbCopyA(bi2->DriverName, sizeof(bi2->DriverName), "APPEXHyper");
-                RtlStringCbCopyA(bi2->PhaseName, sizeof(bi2->PhaseName), "BOOTFAST-CORE-CLEAN-INTEGRATION-EXTENDED1");
+                RtlStringCbCopyA(bi2->DriverName, sizeof(bi2->DriverName), APPEXHYPER_DRIVER_NAME_A);
+                RtlStringCbCopyA(bi2->PhaseName, sizeof(bi2->PhaseName), APPEXHYPER_PHASE_NAME_A);
                 RtlStringCbCopyA(bi2->BuildId, sizeof(bi2->BuildId), __DATE__);
                 RtlStringCbCatA(bi2->BuildId, sizeof(bi2->BuildId), " ");
                 RtlStringCbCatA(bi2->BuildId, sizeof(bi2->BuildId), __TIME__);
                 RtlStringCbCopyA(bi2->SourceMode, sizeof(bi2->SourceMode), "OFFICIAL_CLEAN_CORE");
                 RtlStringCbCopyA(bi2->SafetyMode, sizeof(bi2->SafetyMode), "NO_VMX_NO_RUNTIME_FINAL_HARDBLOCK");
                 bytesReturned = sizeof(*bi2);
+                status = STATUS_SUCCESS;
+            }
+            break;
+
+        case IOCTL_APPEXHYPER_OFFICIAL_GET_ABI_SUMMARY:
+            if (outputLength < sizeof(APPEXHYPER_ABI_SUMMARY)) {
+                status = STATUS_BUFFER_TOO_SMALL;
+                break;
+            }
+            RtlZeroMemory(systemBuffer, sizeof(APPEXHYPER_ABI_SUMMARY));
+            {
+                PAPPEXHYPER_ABI_SUMMARY abi = (PAPPEXHYPER_ABI_SUMMARY)systemBuffer;
+                abi->Size = (ULONG)sizeof(*abi);
+                abi->Version = APPEXHYPER_CONTRACT_VERSION;
+                abi->Magic = APPEXHYPER_CONTRACT_MAGIC;
+                abi->AbiVersion = APPEXHYPER_CONTRACT_ABI_VERSION;
+                abi->BuildIdentitySize = (ULONG)sizeof(APPEXHYPER_BUILD_IDENTITY);
+                abi->PingResultSize = (ULONG)sizeof(APPEXHYPER_PING_RESULT);
+                abi->VersionResultSize = (ULONG)sizeof(APPEXHYPER_VERSION_RESULT);
+                abi->StatusResultSize = (ULONG)sizeof(APPEXHYPER_STATUS_RESULT);
+                abi->SafetyFlagsResultSize = (ULONG)sizeof(APPEXHYPER_SAFETY_FLAGS_RESULT);
+                abi->BuildInfoResultSize = (ULONG)sizeof(APPEXHYPER_BUILD_INFO_RESULT);
+                abi->RuntimeAllowed = 0;
+                abi->FinalHardBlock = 1;
+                bytesReturned = sizeof(*abi);
                 status = STATUS_SUCCESS;
             }
             break;
