@@ -11,6 +11,7 @@ add_library(engine-core STATIC
     src/ConfigManager.cpp
     src/Logger.cpp
     src/IpcServer.cpp
+    src/AppexHyperClient.cpp
 )
 
 target_include_directories(engine-core PUBLIC include modules)

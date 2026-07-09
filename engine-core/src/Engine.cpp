@@ -4,6 +4,7 @@
 #include "engine-core/ConfigManager.hpp"
 #include "engine-core/Logger.hpp"
 #include "engine-core/IpcServer.hpp"
+#include "AppexHyperClient.hpp"
 
 namespace appex {
 
@@ -87,6 +88,34 @@ int Engine::Run() {
     if (!Initialize()) {
         LOG_CRITICAL("Engine initialization failed");
         return 1;
+    }
+
+    // Query APPEXHyper driver status
+    {
+        AppexHyperClient client;
+        DriverStatusSnapshot status = client.GetFullStatusSnapshot();
+
+        printf("\n=== APPEXHyper Driver Status ===\n");
+        if (status.DriverAvailable) {
+            printf("  Status:        ONLINE\n");
+            printf("  Driver:        %s\n", status.DriverName.c_str());
+            printf("  Phase:         %s\n", status.PhaseName.c_str());
+            printf("  Build:         %s\n", status.BuildId.c_str());
+            printf("  Version:       %u.%u.%u\n", status.VersionMajor, status.VersionMinor, status.VersionPatch);
+            printf("  ABI:           %s\n", status.AbiOk ? "OK" : "MISMATCH");
+            printf("  Runtime:       %s\n", status.RuntimeAllowed ? "ALLOWED" : "LOCKED");
+            printf("  HardBlock:     %s\n", status.FinalHardBlock ? "ACTIVE" : "INACTIVE");
+            printf("  VMX:           %s\n", status.VmxEnabled ? "ENABLED" : "DISABLED");
+            printf("  VMCS:          %s\n", status.VmcsAllocated ? "ALLOCATED" : "NOT ALLOCATED");
+            printf("  HyperPlatform: %s\n", status.HyperPlatformLinked ? "LINKED" : "NOT LINKED");
+            printf("  Android Boot:  %s\n", status.AndroidBootAllowed ? "ALLOWED" : "BLOCKED");
+            printf("  Ping Counter:  %llu\n", (unsigned long long)status.PingCounter);
+        } else {
+            printf("  Status:        OFFLINE\n");
+            printf("  Error:         [%u] %s\n", status.LastErrorCode, status.LastErrorMessage.c_str());
+        }
+        printf("  Timestamp:     %s\n", status.Timestamp.c_str());
+        printf("=================================\n\n");
     }
 
     m_impl->running = true;

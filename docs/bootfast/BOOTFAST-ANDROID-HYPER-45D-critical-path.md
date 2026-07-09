@@ -7,8 +7,8 @@ The critical path goes through 11 sequential phases. Each phase must PASS before
 
 ```
 Week 1
-├── A. DEVICE-CONTRACT1  (ABI shared header)
-└── B. PLAYER-DRIVER-STATUS1  (Player reads driver status)
+├── A. DEVICE-CONTRACT1  (ABI shared header) [PASS]
+└── B. PLAYER-DRIVER-STATUS1  (Player reads driver status) [PASS-OFFLINE]
 
 Week 2
 ├── C. VMX-CLEAN-CAPABILITY1  (CR4.VMXE, MSR caps, feature checks)
@@ -49,6 +49,7 @@ Final
 **Output:** APPEX Player reads driver status (GET_STATUS, GET_SAFETY_FLAGS) and displays in UI
 **Pass criteria:** Player shows real driver state when loaded, "Not Available" when unloaded
 **Blocks:** Player integration with driver
+**Status:** PASS-OFFLINE (23/23 offline PASS, runtime test skipped — TestSigning OFF, reboot required)
 
 ### C. BOOTFAST-VMX-CLEAN-CAPABILITY1
 **Days:** 2-3
