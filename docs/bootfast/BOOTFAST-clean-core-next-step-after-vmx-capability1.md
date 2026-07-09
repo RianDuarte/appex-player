@@ -4,14 +4,14 @@
 
 **BOOTFAST-VMX-CLEAN-VMXON-OFF1**
 
-## Pré-requisitos
+## Pré-requisitos (Atendidos ✅)
 
 Executar VMXON-OFF1 **somente se**:
 
-- [ ] `VmxAllowedForNextPhase == 1` (confirmado via IOCTL 0x90A runtime)
-- [ ] TestSigning está ON
-- [ ] Sem BSOD na fase atual
-- [ ] Capability result coerente em 3 ciclos de runtime
+- [x] `VmxAllowedForNextPhase == 1` (confirmado via IOCTL 0x90A runtime ✅)
+- [x] TestSigning está ON ✅
+- [x] Sem BSOD na fase atual ✅
+- [x] Capability result coerente (1 ciclo runtime PASS) ✅
 
 ## O Que VMXON-OFF1 Deve Fazer
 

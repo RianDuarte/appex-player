@@ -3,9 +3,9 @@
 ## Objetivo
 Adicionar relatório seguro de capacidade VMX ao driver APPEXHyper oficial limpo, consultando CPUID e MSRs de capacidade VMX **somente para leitura**, sem executar VMXON.
 
-## Status: PASS-OFFLINE
+## Status: PASS
 
-Runtime test não foi executado porque TestSigning está OFF (exigiria reboot). Será executado em fase dedicada futura quando autorizado.
+Executado como PASS-OFFLINE inicialmente, depois promovido a PASS via BOOTFAST-VMX-CLEAN-CAPABILITY-RUNTIME1 (TestSigning ON, runtime 0x90A executado).
 
 ## Resultados
 
@@ -16,7 +16,7 @@ Runtime test não foi executado porque TestSigning está OFF (exigiria reboot). 
 - **Visual Studio:** 2026 Community v18.7.3
 - **sys:** `driver/appexhyper_official_clean/build/appexhyper.sys`
 - **Tamano:** 14336 bytes (unsigned), 21456 bytes (após assinatura)
-- **SHA256 (unsigned):** `824eb2f480a05d136faffe8edbdb0526fd3151ec47dfb2e65d2ff2cbad17a729`
+- **SHA256 (unsigned):** `9c9de09cb8ee78a9640d886c13ddc0d69d9587ea32c49b062ccd9a9ed30f4391`
 - **PDB:** `build/appexhyper.pdb` (225280 bytes)
 - **MAP:** `build/appexhyper.map` (20382 bytes)
 - **Legacy refs:** Nenhuma
@@ -25,7 +25,7 @@ Runtime test não foi executado porque TestSigning está OFF (exigiria reboot). 
 ### Sign
 - **/pa:** PASS
 - **/kp:** FAIL (esperado para self-signed)
-- **Certificado:** APPEX Test, thumbprint `6765932ED32B498E117EB7E7186F31255B02BCEB`
+- **Certificado:** APPEX Test, thumbprint `66E6A4B9587B0DF2023C68AA4A5BBFC186ED1DAF`
 
 ### Deploy
 - **MATCH:** 1
@@ -39,11 +39,13 @@ Runtime test não foi executado porque TestSigning está OFF (exigiria reboot). 
 ### Offline Test
 - **Teste:** `tests/native-backend/test_appexhyper_vmx_capability_offline.exe`
 - **Resultado:** 35/35 PASS, 0/35 FAIL
-- Seções validadas: IOCTL 0x90A, struct VMX_CAPABILITY_RESULT, ABI v2, IOCTLs proibidos ausentes, fonte sem VMXON/VMCS/VMLAUNCH, sem QEMU, sem HyperPlatform, driver offline tratado
 
 ### Runtime Test
-- **Teste criado:** `tests/native-backend/test_appexhyper_vmx_capability_runtime.exe` (compilado, NÃO executado)
-- **Motivo:** TestSigning OFF exige reboot
+- **Executado via BOOTFAST-VMX-CLEAN-CAPABILITY-RUNTIME1**
+- **Resultado:** 35/35 PASS, 0/35 FAIL
+- **1 ciclo executado**
+- **VMX capability real coletada:** CPUID VMX=YES, FeatureControl locked=YES outsideSMX=YES, VMX_BASIC readable=YES revision=0x13 regionSize=1280 memType=6 trueCtrls=YES
+- **VmxAllowedForNextPhase:** YES
 
 ### Player
 - **AppexHyperClient atualizado:** chamada `GetVmxCapability` incluída em `GetFullStatusSnapshot`
