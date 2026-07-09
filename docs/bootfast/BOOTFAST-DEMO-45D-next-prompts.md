@@ -1,8 +1,15 @@
 # BOOTFAST-DEMO-45D-NEXT-PROMPTS — Next Phase Sequence
 
-## Order Of Execution
+> **CORREÇÃO ESTRATÉGICA:** Este plano de prompts foi substituído.
+> Consulte `BOOTFAST-ANDROID-HYPER-45D-next-prompts.md` para a sequência APPEXHyper-first.
+> A sequência abaixo é histórica (scrcpy-era). Mantida como registro.
+>
+> A sequência vigente prioriza DEVICE-CONTRACT1 → VMX phases → DISPLAY → ANDROID.
+> scrcpy não é fase principal.
 
-The following phases should be executed sequentially. Each phase waits for the previous to complete with PASS before starting.
+## Order Of Execution (HISTORICAL)
+
+The following phases were planned before the replan. They are superseded.
 
 ---
 
@@ -29,15 +36,15 @@ If driver loaded: show real status (DriverLoaded, DeviceReady, VmxEnabled, etc.)
 
 ---
 
-### 3. BOOTFAST-DEMO-VISUAL-BACKEND-CHOICE1
+### 3. BOOTFAST-DEMO-VISUAL-BACKEND-CHOICE1 (CANCELLED — replaced by VMX-first path)
 
-**Objective:** Implement the chosen VisualBackend (scrcpy integration).
+**Objective (historical):** Implement the chosen VisualBackend (scrcpy integration).
 - Install scrcpy and ADB.
 - Create VisualBackend wrapper class/module in APPEX Player.
 - Embed scrcpy window inside Player.
 - Test USB and TCP/IP modes.
 
-**Proibições:** Nenhum QEMU. Nenhum VMX da APPEXHyper para backend.
+**Proibições (historical):** Nenhum QEMU. Nenhum VMX da APPEXHyper para backend.
 
 ---
 
@@ -53,9 +60,9 @@ If driver loaded: show real status (DriverLoaded, DeviceReady, VmxEnabled, etc.)
 
 ---
 
-### 5. BOOTFAST-DEMO-ANDROID-VISUAL-PROTOTYPE1
+### 5. BOOTFAST-DEMO-ANDROID-VISUAL-PROTOTYPE1 (CANCELLED — replaced by DISPLAY-FRAMEBUFFER1)
 
-**Objective:** Full integration of VisualBackend + Player UI.
+**Objective (historical):** Full integration of VisualBackend + Player UI.
 - Android visible in Player.
 - Input working.
 - Toolbar buttons functional.
@@ -63,62 +70,47 @@ If driver loaded: show real status (DriverLoaded, DeviceReady, VmxEnabled, etc.)
 - Screenshot.
 - Fallback video backend.
 
-**Proibições:** Nenhum VMX. Nenhum hypervisor.
+**Proibições (historical):** Nenhum VMX. Nenhum hypervisor.
 
 ---
 
-### 6. BOOTFAST-DEMO-PRESENTATION-MODE1
+### 6. BOOTFAST-DEMO-PRESENTATION-MODE1 (CANCELLED — superseded by Player UI phases)
 
-**Objective:** Polish presentation mode.
+**Objective (historical):** Polish presentation mode.
 - Hide toolbar.
 - Fullscreen Android.
 - Keyboard shortcuts.
 - Clean exit.
 - Rehearsal script.
 
-**Proibições:** Nenhuma mudança no driver.
+**Proibições (historical):** Nenhuma mudança no driver.
 
 ---
 
-## Parallel Tracks (After Demo)
+## Parallel Tracks (HISTORICAL — now part of critical path)
 
-The following can start AFTER demo freeze (D-14) or after demo delivery:
+The following were previously "after demo" phases. In the replan, they are THE critical path and must complete BEFORE demo:
 
-### BOOTFAST-CORE-CLEAN-VMX-SCAFFOLD1
+- VMX-SCAFFOLD1 → now VMX-CLEAN-VMXON-OFF1 (Phase D)
+- VMCS-ALLOC1 → now VMCS-CLEAN-ALLOC1 (Phase F)
+- VMCS-SETUP1 → now VMCS-CLEAN-MINIMAL-SETUP1 (Phase H)
+- VMLAUNCH-HLT1 → now GUEST-CLEAN-HLT1 (Phase I)
 
-**Objective:** VMXON/VMXOFF scaffolding.
-- CR4.VMXE check.
-- VMXON region allocation.
-- VMXON + VMXOFF cycle.
-- No guest, no VMLAUNCH.
-
-### BOOTFAST-CORE-CLEAN-VMCS-ALLOC1
-
-**Objective:** VMCS allocation and basic VMREAD/VMWRITE.
-
-### BOOTFAST-CORE-CLEAN-VMCS-SETUP1
-
-**Objective:** Minimal VMCS setup with HLT guest.
-
-### BOOTFAST-CORE-CLEAN-VMLAUNCH-HLT1
-
-**Objective:** First VMLAUNCH with HLT instruction.
-
----
-
-## Priority Matrix
+## Priority Matrix (HISTORICAL)
 
 | Phase | Depends On | Must Be Before Demo |
 |-------|------------|---------------------|
 | DEVICE-CONTRACT1 | — | Optional (nice to have) |
 | PLAYER-DRIVER-STATUS1 | DEVICE-CONTRACT1 | Optional |
-| VISUAL-BACKEND-CHOICE1 | — | Yes |
+| VISUAL-BACKEND-CHOICE1 | — | Yes (CANCELLED) |
 | PLAYER-VISUAL-SHELL1 | VISUAL-BACKEND-CHOICE1 | Yes |
 | ANDROID-VISUAL-PROTOTYPE1 | PLAYER-VISUAL-SHELL1 | Yes |
 | PRESENTATION-MODE1 | ANDROID-VISUAL-PROTOTYPE1 | Yes |
 | VMX phases | After demo | No |
 
-## Recommended Initial Focus
+**This matrix is obsolete.** The replan requires ALL VMX phases before demo.
+
+## Recommended Initial Focus (HISTORICAL)
 
 Start with **BOOTFAST-DEMO-VISUAL-BACKEND-CHOICE1** and **BOOTFAST-PLAYER-VISUAL-SHELL1** in parallel, since they have no dependency on each other initially.
 

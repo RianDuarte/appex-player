@@ -1,9 +1,17 @@
 # BOOTFAST-DEMO-45D-PLAN1 — Dual Track Delivery Plan For Client Demo
 
-## Objective
+> **CORREÇÃO ESTRATÉGICA:** Este plano foi substituído pelo **BOOTFAST-ANDROID-HYPER-45D-REPLAN1**.
+> O replan reposiciona APPEXHyper como rota única oficial para entrega de Android.
+> scrcpy não é mais rota principal — é fallback interno de emergência, nunca apresentado como hypervisor.
+> QEMU continua bloqueado.
+> Consulte `BOOTFAST-ANDROID-HYPER-45D-replan1.md` para o plano vigente.
+>
+> Este documento é mantido como registro histórico do planejamento anterior.
+
+## Objective (HISTORICAL)
 Deliver a visually compelling APPEX Player client demo within ~45 days showing Android running inside a professional window, while safely evolving the real APPEXHyper hypervisor without risk of BSOD or regression.
 
-## Deadline
+## Deadline (HISTORICAL)
 45 days from start. Hard freeze at D-7 for bugfix and rehearsal.
 
 ## Dual-Track Strategy

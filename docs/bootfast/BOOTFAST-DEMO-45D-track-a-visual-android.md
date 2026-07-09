@@ -1,11 +1,18 @@
 # BOOTFAST-DEMO-45D-TRACK-A — Visual Android Backend for Client Demo
 
-## Goal
+> **CORREÇÃO ESTRATÉGICA:** Este documento foi substituído pelo replan.
+> A rota principal oficial é APPEXHyper rodando Android diretamente, NÃO scrcpy.
+> scrcpy está rebaixado para **fallback interno de emergência apenas**, nunca apresentado como hypervisor ou entrega principal.
+> Consulte `BOOTFAST-ANDROID-HYPER-45D-replan1.md` e `BOOTFAST-ANDROID-HYPER-45D-critical-path.md`.
+>
+> Este documento é mantido como registro histórico da análise de backend visual.
+
+## Goal (HISTORICAL — scrcpy-era plan, superseded)
 Display an interactive Android environment inside the APPEX Player window WITHOUT using QEMU, without relying on APPEXHyper VMX, and with a professional appearance.
 
-## Constraints
+## Constraints (HISTORICAL)
 - QEMU: BLOCKED (explicit project rule)
-- APPEXHyper VMX: NOT ready for real Android
+- APPEXHyper VMX: NOT ready for real Android (was true at the time; replan now targets APPEXHyper Android)
 - Must run on Windows 10/11 x64
 - Must be embeddable in a single custom window
 - Must support input (mouse/keyboard/touch)
@@ -14,7 +21,7 @@ Display an interactive Android environment inside the APPEX Player window WITHOU
 
 ## Options Evaluated
 
-### Option 1: scrcpy (Physical Android via USB) — RECOMMENDED MAIN
+### Option 1: scrcpy (Physical Android via USB) — RELEGATED TO EMERGENCY FALLBACK ONLY
 
 | Criteria | Assessment |
 |----------|------------|
@@ -31,8 +38,8 @@ Display an interactive Android environment inside the APPEX Player window WITHOU
 | Stability | Very high (mature project, millions of users) |
 | Dependencies | ADB (part of Android SDK or standalone), USB driver |
 | QEMU | No |
-| Demo in 45d | Yes |
-| Notes | Industry standard for Android screen mirroring. Can be embedded via window management or by using the scrcpy library (`libscrcpy`). The ADB connection can be USB or TCP/IP. |
+| Demo in 45d | Yes (but NOT as main delivery — emergency only) |
+| Notes | **RELEGATED TO EMERGENCY FALLBACK.** See replan. scrcpy must never be presented as hypervisor or main delivery. |
 
 ### Option 2: WSA (Windows Subsystem for Android)
 
@@ -102,25 +109,29 @@ Display an interactive Android environment inside the APPEX Player window WITHOU
 | QEMU | No (uses cgroups/namespaces, but Kernel same as host) |
 | Notes | Complex setup for a demo. Network display adds latency. Not recommended for 45d. |
 
-## Decision
+## Decision (HISTORICAL — Superseded by replan)
 
-### Main Route: scrcpy (Physical Android via USB)
+### Main Route (OBSOLETE): scrcpy was main — now relegated to emergency fallback
+Per replan `BOOTFAST-ANDROID-HYPER-45D-REPLAN1`, the main route is now **APPEXHyper Android directly**.
+
+scrcpy only exists as an **emergency internal fallback** if the APPEXHyper Android path fails in time for the demo. It is never to be presented as the hypervisor or main delivery.
+
+### Emergency Fallback: scrcpy (Physical Android via USB)
+- If APPEXHyper Android path fails before demo day
 - Embed Android screen in APPEX Player window
 - Control via ADB (click, keyboard, back/home/recent)
 - USB connection for lowest latency
 - TCP/IP fallback if USB unreliable
+- Documented internally as "EmergencyVisualBackend" — NEVER as APPEXHyper
 
-### Reserve Route: Pre-recorded Demo Video
-- If no Android device available or ADB fails
+### Emergency Fallback Reserve: Pre-recorded Demo Video
+- If APPEXHyper AND scrcpy both fail
 - Record Android interaction as MP4
 - Play inside APPEX Player window as seamless loop
-- Cannot accept interactive input, but guarantees demo works
 - Documented as "DemoVideoBackend"
 
-### Emergency Reserve: WSA (if Windows 11 available)
-- If physical device fails AND system is Windows 11
-- Can show Android apps running
-- Not as polished as scrcpy but works without additional hardware
+### WSA (if Windows 11 available — lowest priority)
+- If all else fails AND system is Windows 11
 
 ## APPEX Player UI Requirements
 
