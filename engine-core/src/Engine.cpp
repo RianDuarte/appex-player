@@ -110,6 +110,18 @@ int Engine::Run() {
             printf("  HyperPlatform: %s\n", status.HyperPlatformLinked ? "LINKED" : "NOT LINKED");
             printf("  Android Boot:  %s\n", status.AndroidBootAllowed ? "ALLOWED" : "BLOCKED");
             printf("  Ping Counter:  %llu\n", (unsigned long long)status.PingCounter);
+            printf("  VMX Caps:      %s\n", status.VmxCapabilityQueried ? "QUERIED" : "N/A");
+            if (status.VmxCapabilityQueried) {
+                printf("    CPUID VMX:     %s\n", status.CpuidVmxSupported ? "YES" : "NO");
+                printf("    CPUID HyperV:  %s\n", status.CpuidHypervisorPresent ? "YES" : "NO");
+                printf("    FEAT_CTRL:     %s\n", status.FeatureControlLocked ? "LOCKED" : "UNLOCKED");
+                printf("    VMX Outside:   %s\n", status.FeatureControlVmxOutsideSmx ? "YES" : "NO");
+                printf("    VMX_BASIC:     %s\n", status.VmxBasicReadable ? "READABLE" : "N/A");
+                printf("    Revision:      0x%x\n", status.VmxRevisionId);
+                printf("    Region Size:   %u\n", status.VmxRegionSize);
+                printf("    True Ctrls:    %s\n", status.VmxTrueControlsSupported ? "YES" : "NO");
+                printf("    Next Phase:    %s\n", status.VmxAllowedForNextPhase ? "ALLOWED" : "BLOCKED");
+            }
         } else {
             printf("  Status:        OFFLINE\n");
             printf("  Error:         [%u] %s\n", status.LastErrorCode, status.LastErrorMessage.c_str());

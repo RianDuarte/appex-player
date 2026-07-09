@@ -195,6 +195,30 @@ DriverStatusSnapshot AppexHyperClient::GetFullStatusSnapshot() {
         }
     }
 
+    // GET_VMX_CAPABILITY (0x90A)
+    {
+        APPEXHYPER_VMX_CAPABILITY_RESULT vc;
+        DWORD returned = 0;
+        BOOL ok = DeviceIoControl(
+            m_impl->hDevice, IOCTL_APPEXHYPER_GET_VMX_CAPABILITY,
+            NULL, 0, &vc, sizeof(vc), &returned, NULL
+        );
+        if (ok) {
+            snap.VmxCapabilityQueried = true;
+            snap.CpuidVmxSupported = (vc.CpuidVmxSupported != 0);
+            snap.CpuidHypervisorPresent = (vc.CpuidHypervisorPresent != 0);
+            snap.FeatureControlLocked = (vc.FeatureControlLocked != 0);
+            snap.FeatureControlVmxOutsideSmx = (vc.FeatureControlVmxOutsideSmx != 0);
+            snap.VmxBasicReadable = (vc.VmxBasicMsrReadable != 0);
+            snap.VmxBasicRaw = vc.VmxBasicRaw;
+            snap.VmxRevisionId = vc.VmxRevisionId;
+            snap.VmxRegionSize = vc.VmxRegionSize;
+            snap.VmxMemoryType = vc.VmxMemoryType;
+            snap.VmxTrueControlsSupported = (vc.VmxTrueControlsSupported != 0);
+            snap.VmxAllowedForNextPhase = (vc.VmxAllowedForNextPhase != 0);
+        }
+    }
+
     // GET_ABI_SUMMARY (0x909)
     {
         APPEXHYPER_ABI_SUMMARY abi;

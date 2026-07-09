@@ -24,6 +24,21 @@ struct DriverStatusSnapshot {
     bool AndroidBootAllowed = false;
     bool PingOk = false;
     uint64_t PingCounter = 0;
+
+    // VMX capability
+    bool VmxCapabilityQueried = false;
+    bool CpuidVmxSupported = false;
+    bool CpuidHypervisorPresent = false;
+    bool FeatureControlLocked = false;
+    bool FeatureControlVmxOutsideSmx = false;
+    bool VmxBasicReadable = false;
+    uint64_t VmxBasicRaw = 0;
+    uint32_t VmxRevisionId = 0;
+    uint32_t VmxRegionSize = 0;
+    uint32_t VmxMemoryType = 0;
+    bool VmxTrueControlsSupported = false;
+    bool VmxAllowedForNextPhase = false;
+
     uint32_t LastErrorCode = 0;
     std::string LastErrorMessage;
     std::string Timestamp;

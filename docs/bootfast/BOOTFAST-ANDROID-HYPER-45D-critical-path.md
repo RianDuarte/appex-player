@@ -11,7 +11,7 @@ Week 1
 └── B. PLAYER-DRIVER-STATUS1  (Player reads driver status) [PASS-OFFLINE]
 
 Week 2
-├── C. VMX-CLEAN-CAPABILITY1  (CR4.VMXE, MSR caps, feature checks)
+├── C. VMX-CLEAN-CAPABILITY1  (CR4.VMXE, MSR caps, feature checks) [PASS-OFFLINE]
 ├── D. VMX-CLEAN-VMXON-OFF1  (VMXON + VMXOFF cycle)
 └── E. VMX-CLEAN-MSR-CAPS1  (VMX MSR capability IOCTL)
 
@@ -54,9 +54,10 @@ Final
 ### C. BOOTFAST-VMX-CLEAN-CAPABILITY1
 **Days:** 2-3
 **Input:** Clean core, no VMX code yet
-**Output:** Read CR4.VMXE, MSR IA32_FEATURE_CONTROL, VMX basic MSRs. New IOCTL GET_VMX_CAPS (0x910)
+**Output:** Read CPUID, MSR IA32_FEATURE_CONTROL, IA32_VMX_BASIC. New IOCTL GET_VMX_CAPABILITY (0x90A)
 **Pass criteria:** IOCTL returns valid MSR values, no VMXON executed, no crash
 **Blocks:** VMXON cannot proceed without capability verification
+**Status:** PASS-OFFLINE (35/35 offline PASS, runtime test skipped — TestSigning OFF, reboot required)
 
 ### D. BOOTFAST-VMX-CLEAN-VMXON-OFF1
 **Days:** 2

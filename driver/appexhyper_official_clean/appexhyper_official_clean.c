@@ -1,5 +1,6 @@
 #include <ntddk.h>
 #include <ntstrsafe.h>
+#include <intrin.h>
 #include "appexhyper_official_clean.h"
 
 PDEVICE_OBJECT g_AppexHyperDeviceObject = NULL;
@@ -61,6 +62,74 @@ static NTSTATUS AppexHyperOfficialCleanCreateClose(PDEVICE_OBJECT DeviceObject, 
     Irp->IoStatus.Status = STATUS_SUCCESS;
     Irp->IoStatus.Information = 0;
     IoCompleteRequest(Irp, IO_NO_INCREMENT);
+    return STATUS_SUCCESS;
+}
+
+static NTSTATUS AppexHyperOfficialCleanHandleGetVmxCapability(
+    PVOID systemBuffer, ULONG outputLength, PULONG bytesReturned
+) {
+    if (outputLength < sizeof(APPEXHYPER_VMX_CAPABILITY_RESULT)) {
+        return STATUS_BUFFER_TOO_SMALL;
+    }
+    RtlZeroMemory(systemBuffer, sizeof(APPEXHYPER_VMX_CAPABILITY_RESULT));
+    PAPPEXHYPER_VMX_CAPABILITY_RESULT vc = (PAPPEXHYPER_VMX_CAPABILITY_RESULT)systemBuffer;
+    vc->Size = (ULONG)sizeof(*vc);
+    vc->Version = APPEXHYPER_CONTRACT_VERSION;
+    vc->Magic = APPEXHYPER_CONTRACT_MAGIC;
+    vc->RuntimeAllowed = 0;
+    vc->FinalHardBlock = 1;
+    vc->VmxEnabled = 0;
+    vc->VmcsAllocated = 0;
+    vc->VmlaunchAllowed = 0;
+    vc->AndroidBootAllowed = 0;
+
+    // CPUID leaf 1 — read-only
+    int cpuInfo[4] = {0};
+    __cpuidex(cpuInfo, 1, 0);
+    vc->CpuidVmxSupported = (cpuInfo[2] >> 5) & 1;
+    vc->CpuidHypervisorPresent = (cpuInfo[2] >> 31) & 1;
+
+    // IA32_FEATURE_CONTROL MSR 0x3A — read-only with SEH
+    __try {
+        ULONGLONG fc = __readmsr(0x3A);
+        vc->FeatureControlMsrReadable = 1;
+        vc->FeatureControlLocked = (ULONG)(fc & 1);
+        vc->FeatureControlVmxInsideSmx = (ULONG)((fc >> 1) & 1);
+        vc->FeatureControlVmxOutsideSmx = (ULONG)((fc >> 2) & 1);
+    } __except(EXCEPTION_EXECUTE_HANDLER) {
+        vc->FeatureControlMsrReadable = 0;
+        vc->FeatureControlLocked = 0;
+        vc->FeatureControlVmxInsideSmx = 0;
+        vc->FeatureControlVmxOutsideSmx = 0;
+    }
+
+    // IA32_VMX_BASIC MSR 0x480 — read-only with SEH
+    __try {
+        ULONGLONG vb = __readmsr(0x480);
+        vc->VmxBasicMsrReadable = 1;
+        vc->VmxBasicRaw = vb;
+        vc->VmxRevisionId = (ULONG)(vb & 0x7FFFFFFF);
+        vc->VmxRegionSize = (ULONG)((vb >> 32) & 0x1FFF);
+        vc->VmxMemoryType = (ULONG)((vb >> 50) & 0xF);
+        vc->VmxTrueControlsSupported = (ULONG)((vb >> 55) & 1);
+    } __except(EXCEPTION_EXECUTE_HANDLER) {
+        vc->VmxBasicMsrReadable = 0;
+        vc->VmxBasicRaw = 0;
+        vc->VmxRevisionId = 0;
+        vc->VmxRegionSize = 0;
+        vc->VmxMemoryType = 0;
+        vc->VmxTrueControlsSupported = 0;
+    }
+
+    // VmxAllowedForNextPhase = 1 only if all conditions met
+    vc->VmxAllowedForNextPhase =
+        (vc->CpuidVmxSupported == 1) &&
+        (vc->FeatureControlMsrReadable == 1) &&
+        (vc->FeatureControlLocked == 1) &&
+        (vc->FeatureControlVmxOutsideSmx == 1) &&
+        (vc->VmxBasicMsrReadable == 1) ? 1 : 0;
+
+    *bytesReturned = sizeof(*vc);
     return STATUS_SUCCESS;
 }
 
@@ -238,11 +307,17 @@ static NTSTATUS AppexHyperOfficialCleanDeviceControl(PDEVICE_OBJECT DeviceObject
                 abi->StatusResultSize = (ULONG)sizeof(APPEXHYPER_STATUS_RESULT);
                 abi->SafetyFlagsResultSize = (ULONG)sizeof(APPEXHYPER_SAFETY_FLAGS_RESULT);
                 abi->BuildInfoResultSize = (ULONG)sizeof(APPEXHYPER_BUILD_INFO_RESULT);
+                abi->VmxCapabilityResultSize = (ULONG)sizeof(APPEXHYPER_VMX_CAPABILITY_RESULT);
                 abi->RuntimeAllowed = 0;
                 abi->FinalHardBlock = 1;
                 bytesReturned = sizeof(*abi);
                 status = STATUS_SUCCESS;
             }
+            break;
+
+        case IOCTL_APPEXHYPER_OFFICIAL_GET_VMX_CAPABILITY:
+            status = AppexHyperOfficialCleanHandleGetVmxCapability(
+                systemBuffer, outputLength, &bytesReturned);
             break;
 
         default:
