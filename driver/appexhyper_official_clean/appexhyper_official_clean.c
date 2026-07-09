@@ -7,6 +7,8 @@ PDEVICE_OBJECT g_AppexHyperDeviceObject = NULL;
 UNICODE_STRING g_AppexHyperDeviceName;
 UNICODE_STRING g_AppexHyperSymbolicLinkName;
 volatile LONG64 g_AppexHyperPingCounter = 0;
+volatile LONG g_AppexHyperVmxonOffEnabledOnceUsed = 0;
+volatile LONG g_AppexHyperVmxOperationActive = 0;
 
 static VOID AppexHyperOfficialCleanUnload(PDRIVER_OBJECT DriverObject);
 static NTSTATUS AppexHyperOfficialCleanCreateClose(PDEVICE_OBJECT DeviceObject, PIRP Irp);
@@ -62,6 +64,162 @@ static NTSTATUS AppexHyperOfficialCleanCreateClose(PDEVICE_OBJECT DeviceObject, 
     Irp->IoStatus.Status = STATUS_SUCCESS;
     Irp->IoStatus.Information = 0;
     IoCompleteRequest(Irp, IO_NO_INCREMENT);
+    return STATUS_SUCCESS;
+}
+
+static VOID AppexHyperCleanupVmxonOff(
+    PVOID* vmxonRegion,
+    ULONG64* cr4Original,
+    PAPPEXHYPER_VMXON_OFF_RESULT vr
+) {
+    if (vr->VmxonSucceeded && !vr->VmxoffAttempted) {
+        __try {
+            __vmx_off();
+            vr->VmxoffAttempted = 1;
+            vr->VmxoffSucceeded = 1;
+        } __except(EXCEPTION_EXECUTE_HANDLER) {
+            vr->VmxoffAttempted = 1;
+            vr->VmxoffSucceeded = 0;
+        }
+    }
+    if (vr->Cr4VmxeSetSucceeded && cr4Original) {
+        __writecr4(*cr4Original);
+        vr->Cr4Restored = 1;
+    }
+    if (vmxonRegion && *vmxonRegion) {
+        ExFreePoolWithTag(*vmxonRegion, ' VMX');
+        *vmxonRegion = NULL;
+        vr->VmxonRegionFreed = 1;
+    }
+}
+
+static NTSTATUS AppexHyperExecuteVmxonOffOnce(
+    PVOID systemBuffer, ULONG outputLength, PULONG bytesReturned
+) {
+    if (outputLength < sizeof(APPEXHYPER_VMXON_OFF_RESULT)) {
+        return STATUS_BUFFER_TOO_SMALL;
+    }
+    RtlZeroMemory(systemBuffer, sizeof(APPEXHYPER_VMXON_OFF_RESULT));
+    PAPPEXHYPER_VMXON_OFF_RESULT vr = (PAPPEXHYPER_VMXON_OFF_RESULT)systemBuffer;
+    vr->Size = (ULONG)sizeof(*vr);
+    vr->Version = APPEXHYPER_CONTRACT_VERSION;
+    vr->Magic = APPEXHYPER_CONTRACT_MAGIC;
+    vr->RuntimeAllowed = 0;
+    vr->FinalHardBlock = 1;
+    vr->RequestedEnabledOnce = 1;
+    vr->VmxEnabledFinal = 0;
+    vr->VmcsAllocatedFinal = 0;
+    vr->VmlaunchAllowed = 0;
+    vr->AndroidBootAllowed = 0;
+    vr->NtStatus = 0;
+
+    PVOID vmxonRegion = NULL;
+    ULONG64 cr4Original = 0;
+    ULONG64 vmxonPhysical = 0;
+
+    // Re-validate capability (do not trust user-mode)
+    int cpuInfo[4] = {0};
+    __cpuidex(cpuInfo, 1, 0);
+    vr->CpuidVmxSupported = (cpuInfo[2] >> 5) & 1;
+    vr->FeatureControlLocked = 0;
+    ULONGLONG vb = 0;
+    __try {
+        ULONGLONG fc = __readmsr(0x3A);
+        vr->FeatureControlLocked = (ULONG)(fc & 1);
+        vr->FeatureControlVmxOutsideSmx = (ULONG)((fc >> 2) & 1);
+    } __except(EXCEPTION_EXECUTE_HANDLER) {}
+    __try {
+        vb = __readmsr(0x480);
+        vr->VmxBasicReadable = 1;
+        vr->VmxRevisionId = (ULONG)(vb & 0x7FFFFFFF);
+        vr->VmxRegionSize = (ULONG)((vb >> 32) & 0x1FFF);
+        vr->VmxMemoryType = (ULONG)((vb >> 50) & 0xF);
+    } __except(EXCEPTION_EXECUTE_HANDLER) {
+        vr->VmxBasicReadable = 0;
+    }
+
+    vr->VmxAllowedForNextPhase =
+        (vr->CpuidVmxSupported == 1) &&
+        (vr->FeatureControlLocked == 1) &&
+        (vr->FeatureControlVmxOutsideSmx == 1) &&
+        (vr->VmxBasicReadable == 1) ? 1 : 0;
+
+    if (!vr->VmxAllowedForNextPhase) {
+        vr->ErrorStage = APPEXHYPER_VMXON_STAGE_CAPABILITY;
+        *bytesReturned = sizeof(*vr);
+        return STATUS_SUCCESS;
+    }
+
+    // Allocate VMXON region
+    ULONG regionSize = vr->VmxRegionSize > 0 ? vr->VmxRegionSize : 4096;
+    if (regionSize < 4096) regionSize = 4096;
+    vmxonRegion = ExAllocatePool2(POOL_FLAG_NON_PAGED, regionSize, ' VMX');
+    if (!vmxonRegion) {
+        vr->ErrorStage = APPEXHYPER_VMXON_STAGE_ALLOC;
+        *bytesReturned = sizeof(*vr);
+        return STATUS_INSUFFICIENT_RESOURCES;
+    }
+    RtlZeroMemory(vmxonRegion, regionSize);
+    vr->VmxonRegionAllocated = 1;
+
+    // Write revision ID
+    *(ULONG*)vmxonRegion = vr->VmxRevisionId & 0x7FFFFFFF;
+    vr->VmxonRevisionWritten = 1;
+
+    // Get physical address
+    PHYSICAL_ADDRESS pa = MmGetPhysicalAddress(vmxonRegion);
+    vmxonPhysical = pa.QuadPart;
+    vr->VmxonPhysicalAddress = vmxonPhysical;
+
+    // Set CR4.VMXE
+    cr4Original = __readcr4();
+    vr->Cr4Before = cr4Original;
+    vr->Cr4VmxeSetAttempted = 1;
+    __writecr4(cr4Original | (1ULL << 13));
+    vr->Cr4AfterSet = __readcr4();
+    if (__readcr4() & (1ULL << 13)) {
+        vr->Cr4VmxeSetSucceeded = 1;
+    }
+
+    // VMXON
+    vr->VmxonAttempted = 1;
+    UCHAR vmxonStatus = 0;
+    __try {
+        vmxonStatus = __vmx_on(&vmxonPhysical);
+        if (vmxonStatus == 0) {
+            vr->VmxonSucceeded = 1;
+        }
+    } __except(EXCEPTION_EXECUTE_HANDLER) {
+        vr->VmxonSucceeded = 0;
+        vr->NtStatus = (ULONG)STATUS_PRIVILEGED_INSTRUCTION;
+        vr->ErrorStage = APPEXHYPER_VMXON_STAGE_VMXON;
+    }
+
+    if (vr->VmxonSucceeded) {
+        // VMXOFF (void return — succeeds or throws SEH)
+        vr->VmxoffAttempted = 1;
+        __try {
+            __vmx_off();
+            vr->VmxoffSucceeded = 1;
+        } __except(EXCEPTION_EXECUTE_HANDLER) {
+            vr->VmxoffSucceeded = 0;
+        }
+    }
+
+    // Restore CR4
+    __writecr4(cr4Original);
+    vr->Cr4Restored = 1;
+    vr->Cr4AfterRestore = __readcr4();
+
+    // Free VMXON region
+    if (vmxonRegion) {
+        ExFreePoolWithTag(vmxonRegion, ' VMX');
+        vmxonRegion = NULL;
+        vr->VmxonRegionFreed = 1;
+    }
+
+    vr->VmxEnabledFinal = 0;
+    *bytesReturned = sizeof(*vr);
     return STATUS_SUCCESS;
 }
 
@@ -308,6 +466,7 @@ static NTSTATUS AppexHyperOfficialCleanDeviceControl(PDEVICE_OBJECT DeviceObject
                 abi->SafetyFlagsResultSize = (ULONG)sizeof(APPEXHYPER_SAFETY_FLAGS_RESULT);
                 abi->BuildInfoResultSize = (ULONG)sizeof(APPEXHYPER_BUILD_INFO_RESULT);
                 abi->VmxCapabilityResultSize = (ULONG)sizeof(APPEXHYPER_VMX_CAPABILITY_RESULT);
+                abi->VmxonOffResultSize = (ULONG)sizeof(APPEXHYPER_VMXON_OFF_RESULT);
                 abi->RuntimeAllowed = 0;
                 abi->FinalHardBlock = 1;
                 bytesReturned = sizeof(*abi);
@@ -318,6 +477,52 @@ static NTSTATUS AppexHyperOfficialCleanDeviceControl(PDEVICE_OBJECT DeviceObject
         case IOCTL_APPEXHYPER_OFFICIAL_GET_VMX_CAPABILITY:
             status = AppexHyperOfficialCleanHandleGetVmxCapability(
                 systemBuffer, outputLength, &bytesReturned);
+            break;
+
+        case IOCTL_APPEXHYPER_OFFICIAL_VMXON_OFF_BLOCKED_CHECK:
+            if (outputLength < sizeof(APPEXHYPER_VMXON_OFF_RESULT)) {
+                status = STATUS_BUFFER_TOO_SMALL;
+                break;
+            }
+            RtlZeroMemory(systemBuffer, sizeof(APPEXHYPER_VMXON_OFF_RESULT));
+            {
+                PAPPEXHYPER_VMXON_OFF_RESULT vr = (PAPPEXHYPER_VMXON_OFF_RESULT)systemBuffer;
+                vr->Size = (ULONG)sizeof(*vr);
+                vr->Version = APPEXHYPER_CONTRACT_VERSION;
+                vr->Magic = APPEXHYPER_CONTRACT_MAGIC;
+                vr->RuntimeAllowed = 0;
+                vr->FinalHardBlock = 1;
+                vr->BlockedByDefault = 1;
+                vr->VmxonAttempted = 0;
+                vr->VmxonSucceeded = 0;
+                vr->VmxoffAttempted = 0;
+                vr->VmxoffSucceeded = 0;
+                vr->VmxEnabledFinal = 0;
+                vr->VmcsAllocatedFinal = 0;
+                vr->VmlaunchAllowed = 0;
+                vr->AndroidBootAllowed = 0;
+                vr->ErrorStage = APPEXHYPER_VMXON_STAGE_BLOCKED;
+                bytesReturned = sizeof(*vr);
+                status = STATUS_SUCCESS;
+            }
+            break;
+
+        case IOCTL_APPEXHYPER_OFFICIAL_VMXON_OFF_ENABLED_ONCE:
+            // Guard: only execute once ever
+            if (InterlockedCompareExchange(&g_AppexHyperVmxonOffEnabledOnceUsed, 1, 0) != 0) {
+                status = STATUS_ACCESS_DENIED;
+                bytesReturned = 0;
+                break;
+            }
+            // Guard: only one operation at a time
+            if (InterlockedCompareExchange(&g_AppexHyperVmxOperationActive, 1, 0) != 0) {
+                status = STATUS_DEVICE_BUSY;
+                bytesReturned = 0;
+                break;
+            }
+            status = AppexHyperExecuteVmxonOffOnce(
+                systemBuffer, outputLength, &bytesReturned);
+            InterlockedExchange(&g_AppexHyperVmxOperationActive, 0);
             break;
 
         default:

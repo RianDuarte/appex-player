@@ -20,9 +20,12 @@
 | 0x906 | IOCTL_APPEXHYPER_GET_STATUS | Retorna estado do driver/device e flags VMX |
 | 0x907 | IOCTL_APPEXHYPER_GET_SAFETY_FLAGS | Retorna todas as flags de segurança |
 | 0x908 | IOCTL_APPEXHYPER_GET_BUILD_INFO | Retorna metadados completos do build |
-| 0x909 | IOCTL_APPEXHYPER_GET_ABI_SUMMARY | Retorna sumário ABI (novo nesta fase) |
+| 0x909 | IOCTL_APPEXHYPER_GET_ABI_SUMMARY | Retorna sumário ABI |
+| 0x90A | IOCTL_APPEXHYPER_GET_VMX_CAPABILITY | Retorna capacidade VMX (CPUID, MSR) |
+| 0x90B | IOCTL_APPEXHYPER_VMXON_OFF_BLOCKED_CHECK | Verificação bloqueada, não executa VMXON |
+| 0x90C | IOCTL_APPEXHYPER_VMXON_OFF_ENABLED_ONCE | VMXON/VMXOFF single cycle, uma vez |
 
-Proibidos: 0x903, 0x905, 0x904, 0x8F2, 0x8F3, 0x8F4, 0x8F5.
+Proibidos: 0x903, 0x904, 0x905, 0x8F2, 0x8F3, 0x8F4, 0x8F5.
 
 ## Regras
 
@@ -40,3 +43,6 @@ Proibidos: 0x903, 0x905, 0x904, 0x8F2, 0x8F3, 0x8F4, 0x8F5.
 | BOOTFAST-CORE-CLEAN-INTEGRATION1 | 2026-07-08 | Promote clean core to official APPEXHyper |
 | BOOTFAST-CORE-CLEAN-INTEGRATION-EXTENDED1 | 2026-07-08 | Add safe metadata IOCTLs |
 | BOOTFAST-CORE-CLEAN-DEVICE-CONTRACT1 | 2026-07-09 | Shared ABI contract, 0x909 GET_ABI_SUMMARY |
+| BOOTFAST-VMX-CLEAN-CAPABILITY1 | 2026-07-09 | VMX capability IOCTL 0x90A, ABI v2 |
+| BOOTFAST-VMX-CLEAN-CAPABILITY-RUNTIME1 | 2026-07-09 | Runtime validation of 0x90A |
+| BOOTFAST-VMX-CLEAN-VMXON-OFF1 | 2026-07-09 | VMXON/VMXOFF single cycle, 0x90B/0x90C, ABI v3 |

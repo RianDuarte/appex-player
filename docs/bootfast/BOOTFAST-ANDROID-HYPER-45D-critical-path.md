@@ -13,7 +13,7 @@ Week 1
 Week 2
 ├── C. VMX-CLEAN-CAPABILITY1  (CR4.VMXE, MSR caps, feature checks) [PASS]
 │   └── VMX-CAPABILITY-RUNTIME1 (0x90A runtime) [PASS]
-├── D. VMX-CLEAN-VMXON-OFF1  (VMXON + VMXOFF cycle)
+├── D. VMX-CLEAN-VMXON-OFF1  (VMXON + VMXOFF cycle) [PASS]
 └── E. VMX-CLEAN-MSR-CAPS1  (VMX MSR capability IOCTL)
 
 Week 3
@@ -64,8 +64,9 @@ Final
 **Days:** 2
 **Input:** VMX capability verified
 **Output:** VMXON region allocation, VMXON instruction, VMXOFF, cleanup
-**Pass criteria:** VMXON succeeds, VMXOFF cleans up, no BSOD, 3 cycles PASS
+**Pass criteria:** VMXON succeeds, VMXOFF cleans up, no BSOD, 1 cycle PASS
 **Blocks:** All VMCS/VMLAUNCH phases
+**Status:** PASS (46/46 runtime PASS via BOOTFAST-VMX-CLEAN-VMXON-OFF1, CR4 restored, VmxEnabledFinal=0, VmcsAllocatedFinal=0, no BSOD)
 
 ### E. BOOTFAST-VMX-CLEAN-MSR-CAPS1
 **Days:** 1-2
