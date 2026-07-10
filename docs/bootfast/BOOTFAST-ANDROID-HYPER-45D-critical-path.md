@@ -76,12 +76,13 @@ Final
 **Blocks:** VMCS setup needs capability MSRs
 **Status:** PASS (49/49 offline, 43/43 runtime, all MSRs readable, PlannedControlsValid=1, no VMXON, no VMCS, no VMLAUNCH)
 
-### F. BOOTFAST-VMCS-CLEAN-ALLOC1
+### F. BOOTFAST-VMCS-CLEAN-ALLOC1 (VMCS-CLEAN-ALLOC1)
 **Days:** 2
 **Input:** VMXON working, caps known
-**Output:** VMCS region allocation (aligned, nonpaged), per-CPU tracking
-**Pass criteria:** Allocation succeeds, no leak, multiple alloc-free cycles PASS
+**Output:** VMCS region allocation + VMCLEAR + VMPTRLD + VMXOFF + cleanup
+**Pass criteria:** 45/45 offline PASS, 70/70 runtime PASS, VMXON/VMCLEAR/VMPTRLD/VMXOFF succeeded, CR4 restored, regions freed, no BSOD
 **Blocks:** VMPTRLD, VMCLEAR, VMCS setup
+**Status:** PASS (VMCS-CLEAN-ALLOC1, 2026-07-10)
 
 ### G. BOOTFAST-VMCS-CLEAN-LOADCLEAR1
 **Days:** 1-2

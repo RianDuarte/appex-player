@@ -9,6 +9,8 @@ UNICODE_STRING g_AppexHyperSymbolicLinkName;
 volatile LONG64 g_AppexHyperPingCounter = 0;
 volatile LONG g_AppexHyperVmxonOffEnabledOnceUsed = 0;
 volatile LONG g_AppexHyperVmxOperationActive = 0;
+volatile LONG g_AppexHyperVmcsAllocLoadOnceUsed = 0;
+volatile LONG g_AppexHyperVmcsOperationActive = 0;
 
 static VOID AppexHyperOfficialCleanUnload(PDRIVER_OBJECT DriverObject);
 static NTSTATUS AppexHyperOfficialCleanCreateClose(PDEVICE_OBJECT DeviceObject, PIRP Irp);
@@ -248,6 +250,227 @@ static VOID AppexHyperReadControlMsr(ULONG msr, APPEXHYPER_VMX_CONTROL_MSR_PAIR*
         pair->Allowed0 = 0;
         pair->Allowed1 = 0;
     }
+}
+
+static NTSTATUS AppexHyperExecuteVmcsAllocLoadOnce(
+    PVOID systemBuffer, ULONG outputLength, PULONG bytesReturned
+) {
+    if (outputLength < sizeof(APPEXHYPER_VMCS_ALLOC_LOAD_RESULT)) {
+        return STATUS_BUFFER_TOO_SMALL;
+    }
+    RtlZeroMemory(systemBuffer, sizeof(APPEXHYPER_VMCS_ALLOC_LOAD_RESULT));
+    PAPPEXHYPER_VMCS_ALLOC_LOAD_RESULT vr = (PAPPEXHYPER_VMCS_ALLOC_LOAD_RESULT)systemBuffer;
+    vr->Size = (ULONG)sizeof(*vr);
+    vr->Version = APPEXHYPER_CONTRACT_VERSION;
+    vr->Magic = APPEXHYPER_CONTRACT_MAGIC;
+    vr->RuntimeAllowed = 0;
+    vr->FinalHardBlock = 1;
+    vr->VmlaunchAllowed = 0;
+    vr->AndroidBootAllowed = 0;
+    vr->VmxEnabledFinal = 0;
+    vr->VmcsAllocatedFinal = 0;
+    vr->VmcsLoadedFinal = 0;
+    vr->NtStatus = 0;
+
+    PVOID vmxonRegion = NULL;
+    PVOID vmcsRegion = NULL;
+    ULONG64 cr4Original = 0;
+    ULONG64 vmxonPhysical = 0;
+    ULONG64 vmcsPhysical = 0;
+    ULONG regionSize = 0;
+    UCHAR vmxStatus = 0;
+
+    // Stage 1: Capability validation
+    int cpuInfo[4] = {0};
+    __cpuidex(cpuInfo, 1, 0);
+    ULONG cpuidVmxSupported = (cpuInfo[2] >> 5) & 1;
+    ULONG featureControlLocked = 0;
+    ULONG featureControlVmxOutsideSmx = 0;
+    __try {
+        ULONGLONG fc = __readmsr(0x3A);
+        featureControlLocked = (ULONG)(fc & 1);
+        featureControlVmxOutsideSmx = (ULONG)((fc >> 2) & 1);
+    } __except(EXCEPTION_EXECUTE_HANDLER) {}
+    ULONG vmxBasicReadable = 0;
+    ULONGLONG vb = 0;
+    __try {
+        vb = __readmsr(0x480);
+        vmxBasicReadable = 1;
+    } __except(EXCEPTION_EXECUTE_HANDLER) {}
+    vr->VmxRevisionId = (ULONG)(vb & 0x7FFFFFFF);
+    vr->VmxRegionSize = (ULONG)((vb >> 32) & 0x1FFF);
+    vr->VmxMemoryType = (ULONG)((vb >> 50) & 0xF);
+    vr->VmxAllowedForNextPhase =
+        (cpuidVmxSupported == 1) &&
+        (featureControlLocked == 1) &&
+        (featureControlVmxOutsideSmx == 1) &&
+        (vmxBasicReadable == 1) ? 1 : 0;
+    if (!vr->VmxAllowedForNextPhase) {
+        vr->ErrorStage = APPEXHYPER_VMCS_STAGE_CAPABILITY;
+        *bytesReturned = sizeof(*vr);
+        return STATUS_SUCCESS;
+    }
+
+    // Stage 2: MSR caps validation
+    ULONG msrCapsValid = 1;
+    {
+        APPEXHYPER_VMX_CONTROL_MSR_PAIR pin, primary, exitC, entryC;
+        AppexHyperReadControlMsr(0x481, &pin);
+        AppexHyperReadControlMsr(0x482, &primary);
+        AppexHyperReadControlMsr(0x483, &exitC);
+        AppexHyperReadControlMsr(0x484, &entryC);
+        if (!pin.Readable || !primary.Readable || !exitC.Readable || !entryC.Readable) {
+            msrCapsValid = 0;
+        }
+    }
+
+    vr->MsrCapsValid = msrCapsValid;
+    if (!msrCapsValid) {
+        vr->ErrorStage = APPEXHYPER_VMCS_STAGE_MSR_CAPS;
+        *bytesReturned = sizeof(*vr);
+        return STATUS_SUCCESS;
+    }
+
+    // Stage 3: Allocate VMXON region
+    regionSize = vr->VmxRegionSize > 0 ? vr->VmxRegionSize : 4096;
+    if (regionSize < 4096) regionSize = 4096;
+    vmxonRegion = ExAllocatePool2(POOL_FLAG_NON_PAGED, regionSize, ' VMX');
+    if (!vmxonRegion) {
+        vr->ErrorStage = APPEXHYPER_VMCS_STAGE_VMXON_ALLOC;
+        *bytesReturned = sizeof(*vr);
+        return STATUS_INSUFFICIENT_RESOURCES;
+    }
+    RtlZeroMemory(vmxonRegion, regionSize);
+    vr->VmxonRegionAllocated = 1;
+    *(ULONG*)vmxonRegion = vr->VmxRevisionId & 0x7FFFFFFF;
+    vr->VmxonRevisionWritten = 1;
+    {
+        PHYSICAL_ADDRESS pa = MmGetPhysicalAddress(vmxonRegion);
+        vmxonPhysical = pa.QuadPart;
+        vr->VmxonPhysicalAddress = vmxonPhysical;
+    }
+
+    // Stage 4: Allocate VMCS region
+    vmcsRegion = ExAllocatePool2(POOL_FLAG_NON_PAGED, regionSize, ' VMX');
+    if (!vmcsRegion) {
+        vr->ErrorStage = APPEXHYPER_VMCS_STAGE_VMCS_ALLOC;
+        goto cleanup;
+    }
+    RtlZeroMemory(vmcsRegion, regionSize);
+    vr->VmcsRegionAllocated = 1;
+    *(ULONG*)vmcsRegion = vr->VmxRevisionId & 0x7FFFFFFF;
+    vr->VmcsRevisionWritten = 1;
+    {
+        PHYSICAL_ADDRESS pa = MmGetPhysicalAddress(vmcsRegion);
+        vmcsPhysical = pa.QuadPart;
+        vr->VmcsPhysicalAddress = vmcsPhysical;
+    }
+
+    // Stage 5: Set CR4.VMXE
+    cr4Original = __readcr4();
+    vr->Cr4Before = cr4Original;
+    vr->Cr4VmxeSetAttempted = 1;
+    __writecr4(cr4Original | (1ULL << 13));
+    vr->Cr4AfterSet = __readcr4();
+    if (__readcr4() & (1ULL << 13)) {
+        vr->Cr4VmxeSetSucceeded = 1;
+    }
+
+    // Stage 6: VMXON
+    vr->VmxonAttempted = 1;
+    __try {
+        vmxStatus = __vmx_on(&vmxonPhysical);
+        if (vmxStatus == 0) {
+            vr->VmxonSucceeded = 1;
+        }
+    } __except(EXCEPTION_EXECUTE_HANDLER) {
+        vr->VmxonSucceeded = 0;
+        vr->NtStatus = (ULONG)STATUS_PRIVILEGED_INSTRUCTION;
+        vr->ErrorStage = APPEXHYPER_VMCS_STAGE_VMXON;
+        goto cleanup_vmx;
+    }
+    if (!vr->VmxonSucceeded) {
+        vr->ErrorStage = APPEXHYPER_VMCS_STAGE_VMXON;
+        goto cleanup_vmx;
+    }
+
+    // Stage 7: VMCLEAR
+    vr->VmcsClearAttempted = 1;
+    __try {
+        vmxStatus = __vmx_vmclear(&vmcsPhysical);
+        if (vmxStatus == 0) {
+            vr->VmcsClearSucceeded = 1;
+        }
+    } __except(EXCEPTION_EXECUTE_HANDLER) {
+        vr->VmcsClearSucceeded = 0;
+        vr->ErrorStage = APPEXHYPER_VMCS_STAGE_VMCLEAR;
+        goto cleanup_vmx;
+    }
+    if (!vr->VmcsClearSucceeded) {
+        vr->ErrorStage = APPEXHYPER_VMCS_STAGE_VMCLEAR;
+        goto cleanup_vmx;
+    }
+
+    // Stage 8: VMPTRLD
+    vr->VmcsLoadAttempted = 1;
+    __try {
+        vmxStatus = __vmx_vmptrld(&vmcsPhysical);
+        if (vmxStatus == 0) {
+            vr->VmcsLoadSucceeded = 1;
+        }
+    } __except(EXCEPTION_EXECUTE_HANDLER) {
+        vr->VmcsLoadSucceeded = 0;
+        vr->ErrorStage = APPEXHYPER_VMCS_STAGE_VMPTRLD;
+        goto cleanup_vmx;
+    }
+    if (!vr->VmcsLoadSucceeded) {
+        vr->ErrorStage = APPEXHYPER_VMCS_STAGE_VMPTRLD;
+        goto cleanup_vmx;
+    }
+
+    // Stage 9: VMXOFF (no VMREAD, no VMWRITE, no VMLAUNCH, no VMRESUME)
+    vr->VmxoffAttempted = 1;
+    __try {
+        __vmx_off();
+        vr->VmxoffSucceeded = 1;
+    } __except(EXCEPTION_EXECUTE_HANDLER) {
+        vr->VmxoffSucceeded = 0;
+        vr->ErrorStage = APPEXHYPER_VMCS_STAGE_VMXOFF;
+    }
+
+cleanup_vmx:
+    if (vr->VmxonSucceeded && !vr->VmxoffAttempted) {
+        vr->VmxoffAttempted = 1;
+        __try {
+            __vmx_off();
+            vr->VmxoffSucceeded = 1;
+        } __except(EXCEPTION_EXECUTE_HANDLER) {
+            vr->VmxoffSucceeded = 0;
+        }
+    }
+    if (vr->Cr4VmxeSetSucceeded) {
+        __writecr4(cr4Original);
+        vr->Cr4Restored = 1;
+        vr->Cr4AfterRestore = __readcr4();
+    }
+
+cleanup:
+    if (vmcsRegion) {
+        ExFreePoolWithTag(vmcsRegion, ' VMX');
+        vmcsRegion = NULL;
+        vr->VmcsRegionFreed = 1;
+    }
+    if (vmxonRegion) {
+        ExFreePoolWithTag(vmxonRegion, ' VMX');
+        vmxonRegion = NULL;
+        vr->VmxonRegionFreed = 1;
+    }
+
+    vr->VmxEnabledFinal = 0;
+    vr->VmcsAllocatedFinal = 0;
+    vr->VmcsLoadedFinal = 0;
+    *bytesReturned = sizeof(*vr);
+    return STATUS_SUCCESS;
 }
 
 static NTSTATUS AppexHyperHandleGetVmxMsrCaps(
@@ -689,6 +912,7 @@ static NTSTATUS AppexHyperOfficialCleanDeviceControl(PDEVICE_OBJECT DeviceObject
                 abi->VmxCapabilityResultSize = (ULONG)sizeof(APPEXHYPER_VMX_CAPABILITY_RESULT);
                 abi->VmxonOffResultSize = (ULONG)sizeof(APPEXHYPER_VMXON_OFF_RESULT);
                 abi->VmxMsrCapsResultSize = (ULONG)sizeof(APPEXHYPER_VMX_MSR_CAPS_RESULT);
+                abi->VmcsAllocLoadResultSize = (ULONG)sizeof(APPEXHYPER_VMCS_ALLOC_LOAD_RESULT);
                 abi->RuntimeAllowed = 0;
                 abi->FinalHardBlock = 1;
                 bytesReturned = sizeof(*abi);
@@ -750,6 +974,24 @@ static NTSTATUS AppexHyperOfficialCleanDeviceControl(PDEVICE_OBJECT DeviceObject
             status = AppexHyperExecuteVmxonOffOnce(
                 systemBuffer, outputLength, &bytesReturned);
             InterlockedExchange(&g_AppexHyperVmxOperationActive, 0);
+            break;
+
+        case IOCTL_APPEXHYPER_OFFICIAL_VMCS_ALLOC_LOAD_ONCE:
+            // Guard: only execute once per driver load
+            if (InterlockedCompareExchange(&g_AppexHyperVmcsAllocLoadOnceUsed, 1, 0) != 0) {
+                status = STATUS_ACCESS_DENIED;
+                bytesReturned = 0;
+                break;
+            }
+            // Guard: only one operation at a time
+            if (InterlockedCompareExchange(&g_AppexHyperVmcsOperationActive, 1, 0) != 0) {
+                status = STATUS_DEVICE_BUSY;
+                bytesReturned = 0;
+                break;
+            }
+            status = AppexHyperExecuteVmcsAllocLoadOnce(
+                systemBuffer, outputLength, &bytesReturned);
+            InterlockedExchange(&g_AppexHyperVmcsOperationActive, 0);
             break;
 
         default:

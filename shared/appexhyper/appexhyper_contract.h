@@ -15,7 +15,7 @@ typedef char CHAR;
 
 #define APPEXHYPER_CONTRACT_MAGIC 'HCPA'
 #define APPEXHYPER_CONTRACT_VERSION 1
-#define APPEXHYPER_CONTRACT_ABI_VERSION 4
+#define APPEXHYPER_CONTRACT_ABI_VERSION 5
 
 #define APPEXHYPER_DEVICE_NAME_W L"\\Device\\APPEXHyper"
 #define APPEXHYPER_SYMBOLIC_LINK_W L"\\DosDevices\\APPEXHyper"
@@ -24,7 +24,7 @@ typedef char CHAR;
 #define APPEXHYPER_DRIVER_NAME_A "APPEXHyper"
 #define APPEXHYPER_SERVICE_NAME_A "APPEXHyper"
 
-#define APPEXHYPER_PHASE_NAME_A "BOOTFAST-VMX-CLEAN-MSR-CAPS1"
+#define APPEXHYPER_PHASE_NAME_A "BOOTFAST-VMCS-CLEAN-ALLOC1"
 
 #define APPEXHYPER_IOCTL_FUNC_BUILD_IDENTITY 0x900
 #define APPEXHYPER_IOCTL_FUNC_PING 0x901
@@ -37,6 +37,7 @@ typedef char CHAR;
 #define APPEXHYPER_IOCTL_FUNC_VMXON_OFF_BLOCKED_CHECK 0x90B
 #define APPEXHYPER_IOCTL_FUNC_VMXON_OFF_ENABLED_ONCE  0x90C
 #define APPEXHYPER_IOCTL_FUNC_GET_VMX_MSR_CAPS        0x90D
+#define APPEXHYPER_IOCTL_FUNC_VMCS_ALLOC_LOAD_ONCE    0x90E
 
 #ifndef CTL_CODE
 #define CTL_CODE(DeviceType, Function, Method, Access) \
@@ -87,6 +88,9 @@ typedef char CHAR;
 
 #define IOCTL_APPEXHYPER_GET_VMX_MSR_CAPS \
     CTL_CODE(FILE_DEVICE_UNKNOWN, APPEXHYPER_IOCTL_FUNC_GET_VMX_MSR_CAPS, METHOD_BUFFERED, FILE_ANY_ACCESS)
+
+#define IOCTL_APPEXHYPER_VMCS_ALLOC_LOAD_ONCE \
+    CTL_CODE(FILE_DEVICE_UNKNOWN, APPEXHYPER_IOCTL_FUNC_VMCS_ALLOC_LOAD_ONCE, METHOD_BUFFERED, FILE_ANY_ACCESS)
 
 typedef struct _APPEXHYPER_BUILD_IDENTITY {
     ULONG Size;
@@ -319,6 +323,74 @@ typedef struct _APPEXHYPER_VMX_MSR_CAPS_RESULT {
     ULONG NtStatus;
 } APPEXHYPER_VMX_MSR_CAPS_RESULT;
 
+#define APPEXHYPER_VMCS_STAGE_NONE             0
+#define APPEXHYPER_VMCS_STAGE_CAPABILITY       1
+#define APPEXHYPER_VMCS_STAGE_MSR_CAPS         2
+#define APPEXHYPER_VMCS_STAGE_VMXON_ALLOC      3
+#define APPEXHYPER_VMCS_STAGE_VMCS_ALLOC       4
+#define APPEXHYPER_VMCS_STAGE_REVISION         5
+#define APPEXHYPER_VMCS_STAGE_CR4_SET          6
+#define APPEXHYPER_VMCS_STAGE_VMXON            7
+#define APPEXHYPER_VMCS_STAGE_VMCLEAR          8
+#define APPEXHYPER_VMCS_STAGE_VMPTRLD          9
+#define APPEXHYPER_VMCS_STAGE_VMXOFF           10
+#define APPEXHYPER_VMCS_STAGE_CR4_RESTORE      11
+#define APPEXHYPER_VMCS_STAGE_CLEANUP          12
+
+typedef struct _APPEXHYPER_VMCS_ALLOC_LOAD_RESULT {
+    ULONG Size;
+    ULONG Version;
+    ULONG Magic;
+
+    ULONG RuntimeAllowed;
+    ULONG FinalHardBlock;
+
+    ULONG VmxAllowedForNextPhase;
+    ULONG MsrCapsValid;
+
+    ULONG VmxRevisionId;
+    ULONG VmxRegionSize;
+    ULONG VmxMemoryType;
+
+    ULONG VmxonRegionAllocated;
+    ULONG VmxonRevisionWritten;
+    ULONG VmxonAttempted;
+    ULONG VmxonSucceeded;
+
+    ULONG VmcsRegionAllocated;
+    ULONG VmcsRevisionWritten;
+    ULONG VmcsClearAttempted;
+    ULONG VmcsClearSucceeded;
+    ULONG VmcsLoadAttempted;
+    ULONG VmcsLoadSucceeded;
+
+    ULONG VmxoffAttempted;
+    ULONG VmxoffSucceeded;
+
+    ULONG Cr4VmxeSetAttempted;
+    ULONG Cr4VmxeSetSucceeded;
+    ULONG Cr4Restored;
+
+    ULONG VmxonRegionFreed;
+    ULONG VmcsRegionFreed;
+
+    ULONG VmxEnabledFinal;
+    ULONG VmcsAllocatedFinal;
+    ULONG VmcsLoadedFinal;
+    ULONG VmlaunchAllowed;
+    ULONG AndroidBootAllowed;
+
+    ULONG ErrorStage;
+    ULONG NtStatus;
+
+    ULONGLONG Cr4Before;
+    ULONGLONG Cr4AfterSet;
+    ULONGLONG Cr4AfterRestore;
+
+    ULONGLONG VmxonPhysicalAddress;
+    ULONGLONG VmcsPhysicalAddress;
+} APPEXHYPER_VMCS_ALLOC_LOAD_RESULT;
+
 typedef struct _APPEXHYPER_ABI_SUMMARY {
     ULONG Size;
     ULONG Version;
@@ -333,6 +405,7 @@ typedef struct _APPEXHYPER_ABI_SUMMARY {
     ULONG VmxCapabilityResultSize;
     ULONG VmxonOffResultSize;
     ULONG VmxMsrCapsResultSize;
+    ULONG VmcsAllocLoadResultSize;
     ULONG RuntimeAllowed;
     ULONG FinalHardBlock;
 } APPEXHYPER_ABI_SUMMARY;
@@ -347,6 +420,7 @@ typedef APPEXHYPER_VMX_CAPABILITY_RESULT *PAPPEXHYPER_VMX_CAPABILITY_RESULT;
 typedef APPEXHYPER_VMXON_OFF_RESULT *PAPPEXHYPER_VMXON_OFF_RESULT;
 typedef APPEXHYPER_VMX_CONTROL_MSR_PAIR *PAPPEXHYPER_VMX_CONTROL_MSR_PAIR;
 typedef APPEXHYPER_VMX_MSR_CAPS_RESULT *PAPPEXHYPER_VMX_MSR_CAPS_RESULT;
+typedef APPEXHYPER_VMCS_ALLOC_LOAD_RESULT *PAPPEXHYPER_VMCS_ALLOC_LOAD_RESULT;
 typedef APPEXHYPER_ABI_SUMMARY *PAPPEXHYPER_ABI_SUMMARY;
 
 #endif
