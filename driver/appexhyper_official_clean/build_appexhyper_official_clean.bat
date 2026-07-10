@@ -20,6 +20,7 @@ if exist "x64\Release\*.obj" del /Q "x64\Release\*.obj" 2>nul
 if exist "x64\Release\appexhyper.sys" del /Q "x64\Release\appexhyper.sys" 2>nul
 if exist "x64\Release\appexhyper.pdb" del /Q "x64\Release\appexhyper.pdb" 2>nul
 if exist "x64\Release\appexhyper.map" del /Q "x64\Release\appexhyper.map" 2>nul
+if exist "x64\Release\appexhyper_x64_asm.obj" del /Q "x64\Release\appexhyper_x64_asm.obj" 2>nul
 echo [0/5] Clean complete.
 echo.
 
@@ -59,9 +60,16 @@ move /Y appexhyper_official_clean.obj "%BLD%\" >nul 2>&1
 echo [1/5] Compilation OK.
 echo.
 
+REM Assemble x64 stubs
+echo [1b/5] Assembling appexhyper_x64_asm.asm...
+ml64.exe /nologo /c /Cx /W3 /Fo"%BLD%\appexhyper_x64_asm.obj" appexhyper_x64_asm.asm
+if errorlevel 1 pause && exit /b %errorlevel%
+echo [1b/5] Assembly OK.
+echo.
+
 REM Link
 echo [2/5] Linking appexhyper.sys...
-link.exe /OUT:"%BLD%\appexhyper.sys" /NOLOGO /SUBSYSTEM:NATIVE /DRIVER /ENTRY:DriverEntry /MACHINE:AMD64 /DEBUG /PDB:"%BLD%\appexhyper.pdb" /MAP:"%BLD%\appexhyper.map" "%BLD%\appexhyper_official_clean.obj" /LIBPATH:"%WLIB%" ntoskrnl.lib hal.lib wmilib.lib
+link.exe /OUT:"%BLD%\appexhyper.sys" /NOLOGO /SUBSYSTEM:NATIVE /DRIVER /ENTRY:DriverEntry /MACHINE:AMD64 /DEBUG /PDB:"%BLD%\appexhyper.pdb" /MAP:"%BLD%\appexhyper.map" "%BLD%\appexhyper_official_clean.obj" "%BLD%\appexhyper_x64_asm.obj" /LIBPATH:"%WLIB%" ntoskrnl.lib hal.lib wmilib.lib
 if errorlevel 1 pause && exit /b %errorlevel%
 echo [2/5] Link OK.
 echo.

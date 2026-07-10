@@ -17,6 +17,7 @@
 #define IOCTL_APPEXHYPER_OFFICIAL_VMXON_OFF_ENABLED_ONCE  IOCTL_APPEXHYPER_VMXON_OFF_ENABLED_ONCE
 #define IOCTL_APPEXHYPER_OFFICIAL_GET_VMX_MSR_CAPS        IOCTL_APPEXHYPER_GET_VMX_MSR_CAPS
 #define IOCTL_APPEXHYPER_OFFICIAL_VMCS_ALLOC_LOAD_ONCE    IOCTL_APPEXHYPER_VMCS_ALLOC_LOAD_ONCE
+#define IOCTL_APPEXHYPER_OFFICIAL_VMCS_WRITE_HLT_STATE_ONCE IOCTL_APPEXHYPER_VMCS_WRITE_HLT_STATE_ONCE
 
 #define APPEXHYPER_OFFICIAL_BUILD_IDENTITY    APPEXHYPER_BUILD_IDENTITY
 #define PAPPEXHYPER_OFFICIAL_BUILD_IDENTITY   PAPPEXHYPER_BUILD_IDENTITY
@@ -42,3 +43,125 @@
 #define PAPPEXHYPER_OFFICIAL_VMX_MSR_CAPS_RESULT        PAPPEXHYPER_VMX_MSR_CAPS_RESULT
 #define APPEXHYPER_OFFICIAL_VMCS_ALLOC_LOAD_RESULT      APPEXHYPER_VMCS_ALLOC_LOAD_RESULT
 #define PAPPEXHYPER_OFFICIAL_VMCS_ALLOC_LOAD_RESULT     PAPPEXHYPER_VMCS_ALLOC_LOAD_RESULT
+#define APPEXHYPER_OFFICIAL_VMCS_WRITE_HLT_STATE_RESULT      APPEXHYPER_VMCS_WRITE_HLT_STATE_RESULT
+#define PAPPEXHYPER_OFFICIAL_VMCS_WRITE_HLT_STATE_RESULT     PAPPEXHYPER_VMCS_WRITE_HLT_STATE_RESULT
+
+//
+// VMCS field encodings (32-bit: type|width|index|access)
+//
+#define VMCS_VIRTUAL_PROCESSOR_ID             0x00000000
+#define VMCS_POSTED_INTR_NOTIFICATION_VECTOR  0x00000002
+#define VMCS_EPT_POINTER                      0x0000001A
+#define VMCS_LINK_POINTER                     0x00002800
+
+#define VMCS_PIN_BASED_CTLS                   0x00004000
+#define VMCS_PRIMARY_PROCESSOR_BASED_CTLS     0x00004002
+#define VMCS_EXIT_CTLS                        0x00004004
+#define VMCS_ENTRY_CTLS                       0x00004006
+#define VMCS_SECONDARY_PROCESSOR_BASED_CTLS   0x0000400E
+
+#define VMCS_CR0_MASK                         0x00006000
+#define VMCS_CR4_MASK                         0x00006002
+#define VMCS_CR0_READ_SHADOW                  0x00006004
+#define VMCS_CR4_READ_SHADOW                  0x00006006
+
+#define VMCS_EXCEPTION_BITMAP                 0x00002004
+#define VMCS_IO_BITMAP_A                      0x00002006
+#define VMCS_IO_BITMAP_B                      0x00002008
+#define VMCS_MSR_BITMAP                       0x0000200C
+
+#define VMCS_CR3_TARGET_COUNT                 0x00002A02
+#define VMCS_CR3_TARGET_VALUES                0x00002A04
+#define VMCS_PML_ADDRESS                      0x0000200E
+#define VMCS_VMREAD_BITMAP                    0x00002010
+#define VMCS_VMWRITE_BITMAP                   0x00002012
+#define VMCS_VIRTUALIZATION_EXIT_INFO         0x00002014
+#define VMCS_XSS_EXIT_BITMAP                  0x00002016
+#define VMCS_TSC_OFFSET                       0x00002018
+#define VMCS_GUEST_INTERRUPTIBILITY_STATE     0x00004824
+#define VMCS_GUEST_ACTIVITY_STATE             0x00004826
+#define VMCS_GUEST_PHYSICAL_ADDRESS           0x00002400  // VM-exit info (read-only)
+
+#define VMCS_CTRL_ENTRY_INTERRUPTION_INFO     0x00004008
+#define VMCS_CTRL_ENTRY_EXCEPTION_EC          0x0000400A
+#define VMCS_CTRL_ENTRY_INSTRUCTION_LEN       0x0000400C
+#define VMCS_CTRL_TPR_THRESHOLD               0x0000280C
+#define VMCS_CTRL_VMEXIT_MSR_STORE_COUNT      0x0000200A
+#define VMCS_CTRL_VMEXIT_MSR_LOAD_COUNT       0x0000200C
+#define VMCS_CTRL_VMENTRY_MSR_LOAD_COUNT      0x0000200E
+
+#define VMCS_HOST_CR0                         0x00006C00
+#define VMCS_HOST_CR3                         0x00006C02
+#define VMCS_HOST_CR4                         0x00006C04
+#define VMCS_HOST_ES_SELECTOR                 0x00000C00
+#define VMCS_HOST_CS_SELECTOR                 0x00000C02
+#define VMCS_HOST_SS_SELECTOR                 0x00000C04
+#define VMCS_HOST_DS_SELECTOR                 0x00000C06
+#define VMCS_HOST_FS_SELECTOR                 0x00000C08
+#define VMCS_HOST_GS_SELECTOR                 0x00000C0A
+#define VMCS_HOST_TR_SELECTOR                 0x00000C0C
+#define VMCS_HOST_TR_BASE                     0x00006C0A
+#define VMCS_HOST_GDTR_BASE                   0x00006C06
+#define VMCS_HOST_IDTR_BASE                   0x00006C08
+#define VMCS_HOST_FS_BASE                     0x00006C0C
+#define VMCS_HOST_GS_BASE                     0x00006C0E
+#define VMCS_HOST_SYSENTER_CS                 0x00004C00
+#define VMCS_HOST_SYSENTER_ESP                0x00006C10
+#define VMCS_HOST_SYSENTER_EIP                0x00006C12
+#define VMCS_HOST_RIP                          0x00006C16
+#define VMCS_HOST_RSP                          0x00006C14
+#define VMCS_HOST_IA32_PERF_GLOBAL_CTRL       0x00002C02
+#define VMCS_HOST_IA32_PAT                    0x00002C04
+#define VMCS_HOST_IA32_EFER                   0x00002C06
+
+#define VMCS_GUEST_CR0                         0x00006800
+#define VMCS_GUEST_CR3                         0x00006802
+#define VMCS_GUEST_CR4                         0x00006804
+#define VMCS_GUEST_ES_SELECTOR                 0x00000800
+#define VMCS_GUEST_CS_SELECTOR                 0x00000802
+#define VMCS_GUEST_SS_SELECTOR                 0x00000804
+#define VMCS_GUEST_DS_SELECTOR                 0x00000806
+#define VMCS_GUEST_FS_SELECTOR                 0x00000808
+#define VMCS_GUEST_GS_SELECTOR                 0x0000080A
+#define VMCS_GUEST_LDTR_SELECTOR               0x0000080C
+#define VMCS_GUEST_TR_SELECTOR                 0x0000080E
+#define VMCS_GUEST_ES_LIMIT                    0x00004800
+#define VMCS_GUEST_CS_LIMIT                    0x00004802
+#define VMCS_GUEST_SS_LIMIT                    0x00004804
+#define VMCS_GUEST_DS_LIMIT                    0x00004806
+#define VMCS_GUEST_FS_LIMIT                    0x00004808
+#define VMCS_GUEST_GS_LIMIT                    0x0000480A
+#define VMCS_GUEST_LDTR_LIMIT                  0x0000480C
+#define VMCS_GUEST_TR_LIMIT                    0x0000480E
+#define VMCS_GUEST_ES_AR_BYTES                 0x00004810
+#define VMCS_GUEST_CS_AR_BYTES                 0x00004812
+#define VMCS_GUEST_SS_AR_BYTES                 0x00004814
+#define VMCS_GUEST_DS_AR_BYTES                 0x00004816
+#define VMCS_GUEST_FS_AR_BYTES                 0x00004818
+#define VMCS_GUEST_GS_AR_BYTES                 0x0000481A
+#define VMCS_GUEST_LDTR_AR_BYTES               0x0000481C
+#define VMCS_GUEST_TR_AR_BYTES                 0x0000481E
+#define VMCS_GUEST_ES_BASE                     0x00006806
+#define VMCS_GUEST_CS_BASE                     0x00006808
+#define VMCS_GUEST_SS_BASE                     0x0000680A
+#define VMCS_GUEST_DS_BASE                     0x0000680C
+#define VMCS_GUEST_FS_BASE                     0x0000680E
+#define VMCS_GUEST_GS_BASE                     0x00006810
+#define VMCS_GUEST_LDTR_BASE                   0x00006812
+#define VMCS_GUEST_TR_BASE                     0x00006814
+#define VMCS_GUEST_GDTR_BASE                   0x00006816
+#define VMCS_GUEST_IDTR_BASE                   0x00006818
+#define VMCS_GUEST_DR7                         0x0000681A
+#define VMCS_GUEST_RFLAGS                      0x00006820
+#define VMCS_GUEST_PENDING_DBG_EXCEPTIONS      0x00006822
+#define VMCS_GUEST_SYSENTER_CS                 0x0000482A
+#define VMCS_GUEST_SYSENTER_ESP                0x00006824
+#define VMCS_GUEST_SYSENTER_EIP                0x00006826
+#define VMCS_GUEST_RIP                          0x0000681E
+#define VMCS_GUEST_RSP                          0x0000681C
+#define VMCS_GUEST_IA32_PERF_GLOBAL_CTRL       0x00002C08
+#define VMCS_GUEST_IA32_PAT                    0x00002C0A
+#define VMCS_GUEST_IA32_EFER                   0x00002C0C
+#define VMCS_GUEST_IA32_DEBUGCTL               0x0000281E
+#define VMCS_GUEST_IA32_BNDCFGS                0x0000282A
+#define VMCS_GUEST_IA32_RTIT_CTL               0x00002814
