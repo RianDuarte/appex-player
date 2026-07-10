@@ -14,7 +14,7 @@ Week 2
 ├── C. VMX-CLEAN-CAPABILITY1  (CR4.VMXE, MSR caps, feature checks) [PASS]
 │   └── VMX-CAPABILITY-RUNTIME1 (0x90A runtime) [PASS]
 ├── D. VMX-CLEAN-VMXON-OFF1  (VMXON + VMXOFF cycle) [PASS]
-└── E. VMX-CLEAN-MSR-CAPS1  (VMX MSR capability IOCTL)
+└── E. VMX-CLEAN-MSR-CAPS1  (VMX MSR capability IOCTL) [PASS]
 
 Week 3
 ├── F. VMCS-CLEAN-ALLOC1  (VMCS region allocation)
@@ -74,6 +74,7 @@ Final
 **Output:** Expose VMX capability MSRs via GET_VMX_CAPS (VMX_TRUE_CTRL MSRs, etc.)
 **Pass criteria:** MSR values correct, no crash
 **Blocks:** VMCS setup needs capability MSRs
+**Status:** PASS (49/49 offline, 43/43 runtime, all MSRs readable, PlannedControlsValid=1, no VMXON, no VMCS, no VMLAUNCH)
 
 ### F. BOOTFAST-VMCS-CLEAN-ALLOC1
 **Days:** 2

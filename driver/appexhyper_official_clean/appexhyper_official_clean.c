@@ -223,6 +223,227 @@ static NTSTATUS AppexHyperExecuteVmxonOffOnce(
     return STATUS_SUCCESS;
 }
 
+static VOID AppexHyperDecodeControlMsrPair(PAPPEXHYPER_VMX_CONTROL_MSR_PAIR pair) {
+    pair->Allowed0 = (ULONG)(pair->Raw & 0xFFFFFFFF);
+    pair->Allowed1 = (ULONG)(pair->Raw >> 32);
+}
+
+static ULONG AppexHyperAdjustVmxControls(ULONG desired, PAPPEXHYPER_VMX_CONTROL_MSR_PAIR pair) {
+    ULONG adjusted = desired;
+    adjusted |= pair->Allowed0;
+    adjusted &= pair->Allowed1;
+    return adjusted;
+}
+
+static VOID AppexHyperReadControlMsr(ULONG msr, APPEXHYPER_VMX_CONTROL_MSR_PAIR* pair) {
+    pair->Msr = msr;
+    __try {
+        ULONGLONG raw = __readmsr(msr);
+        pair->Raw = raw;
+        pair->Readable = 1;
+        AppexHyperDecodeControlMsrPair(pair);
+    } __except(EXCEPTION_EXECUTE_HANDLER) {
+        pair->Readable = 0;
+        pair->Raw = 0;
+        pair->Allowed0 = 0;
+        pair->Allowed1 = 0;
+    }
+}
+
+static NTSTATUS AppexHyperHandleGetVmxMsrCaps(
+    PVOID systemBuffer, ULONG outputLength, PULONG bytesReturned
+) {
+    if (outputLength < sizeof(APPEXHYPER_VMX_MSR_CAPS_RESULT)) {
+        return STATUS_BUFFER_TOO_SMALL;
+    }
+    RtlZeroMemory(systemBuffer, sizeof(APPEXHYPER_VMX_MSR_CAPS_RESULT));
+    PAPPEXHYPER_VMX_MSR_CAPS_RESULT mc = (PAPPEXHYPER_VMX_MSR_CAPS_RESULT)systemBuffer;
+    mc->Size = (ULONG)sizeof(*mc);
+    mc->Version = APPEXHYPER_CONTRACT_VERSION;
+    mc->Magic = APPEXHYPER_CONTRACT_MAGIC;
+    mc->RuntimeAllowed = 0;
+    mc->FinalHardBlock = 1;
+    mc->VmxEnabled = 0;
+    mc->VmcsAllocated = 0;
+    mc->VmlaunchAllowed = 0;
+    mc->AndroidBootAllowed = 0;
+    mc->NtStatus = 0;
+
+    // Re-validate capability
+    int cpuInfo[4] = {0};
+    __cpuidex(cpuInfo, 1, 0);
+    ULONG cpuidVmxSupported = (cpuInfo[2] >> 5) & 1;
+    ULONG featureControlLocked = 0;
+    ULONG featureControlVmxOutsideSmx = 0;
+    __try {
+        ULONGLONG fc = __readmsr(0x3A);
+        featureControlLocked = (ULONG)(fc & 1);
+        featureControlVmxOutsideSmx = (ULONG)((fc >> 2) & 1);
+    } __except(EXCEPTION_EXECUTE_HANDLER) {}
+
+    ULONG vmxBasicReadable = 0;
+    ULONG vmxTrueControlsSupported = 0;
+    __try {
+        ULONGLONG vb = __readmsr(0x480);
+        vmxBasicReadable = 1;
+        vmxTrueControlsSupported = (ULONG)((vb >> 55) & 1);
+    } __except(EXCEPTION_EXECUTE_HANDLER) {}
+
+    mc->VmxAllowedForNextPhase =
+        (cpuidVmxSupported == 1) &&
+        (featureControlLocked == 1) &&
+        (featureControlVmxOutsideSmx == 1) &&
+        (vmxBasicReadable == 1) ? 1 : 0;
+
+    if (!mc->VmxAllowedForNextPhase) {
+        mc->ErrorStage = APPEXHYPER_MSR_CAPS_STAGE_CAPABILITY;
+        *bytesReturned = sizeof(*mc);
+        return STATUS_SUCCESS;
+    }
+
+    mc->VmxBasicTrueControlsSupported = vmxTrueControlsSupported;
+
+    // Read legacy controls (always readable if VMX_BASIC is readable)
+    AppexHyperReadControlMsr(0x481, &mc->PinBased);
+    AppexHyperReadControlMsr(0x482, &mc->PrimaryProcessorBased);
+    AppexHyperReadControlMsr(0x483, &mc->ExitControls);
+    AppexHyperReadControlMsr(0x484, &mc->EntryControls);
+
+    // Read true controls if supported
+    if (vmxTrueControlsSupported) {
+        AppexHyperReadControlMsr(0x48D, &mc->TruePinBased);
+        AppexHyperReadControlMsr(0x48E, &mc->TruePrimaryProcessorBased);
+        AppexHyperReadControlMsr(0x48F, &mc->TrueExitControls);
+        AppexHyperReadControlMsr(0x490, &mc->TrueEntryControls);
+    }
+
+    // Use true controls as basis if supported
+    PAPPEXHYPER_VMX_CONTROL_MSR_PAIR pinRef;
+    PAPPEXHYPER_VMX_CONTROL_MSR_PAIR primaryRef;
+    PAPPEXHYPER_VMX_CONTROL_MSR_PAIR exitRef;
+    PAPPEXHYPER_VMX_CONTROL_MSR_PAIR entryRef;
+
+    if (vmxTrueControlsSupported && mc->TruePinBased.Readable) {
+        pinRef = &mc->TruePinBased;
+        primaryRef = &mc->TruePrimaryProcessorBased;
+        exitRef = &mc->TrueExitControls;
+        entryRef = &mc->TrueEntryControls;
+    } else {
+        pinRef = &mc->PinBased;
+        primaryRef = &mc->PrimaryProcessorBased;
+        exitRef = &mc->ExitControls;
+        entryRef = &mc->EntryControls;
+    }
+
+    // Read secondary controls if allowed by primary processor controls
+    if ((primaryRef->Allowed1 & (1 << 31)) != 0) {
+        AppexHyperReadControlMsr(0x48B, &mc->SecondaryProcessorBased);
+        mc->SecondaryControlsAvailable = mc->SecondaryProcessorBased.Readable;
+    }
+
+    // Read EPT/VPID cap if secondary controls available
+    if (mc->SecondaryControlsAvailable) {
+        __try {
+            mc->EptVpidCapRaw = __readmsr(0x48C);
+            mc->EptVpidCapReadable = 1;
+        } __except(EXCEPTION_EXECUTE_HANDLER) {
+            mc->EptVpidCapReadable = 0;
+            mc->EptVpidCapRaw = 0;
+        }
+    }
+
+    // Read CR fixed MSRs
+    __try {
+        mc->Cr0Fixed0Raw = __readmsr(0x486);
+        mc->Cr0Fixed0Readable = 1;
+    } __except(EXCEPTION_EXECUTE_HANDLER) {
+        mc->Cr0Fixed0Readable = 0;
+    }
+    __try {
+        mc->Cr0Fixed1Raw = __readmsr(0x487);
+        mc->Cr0Fixed1Readable = 1;
+    } __except(EXCEPTION_EXECUTE_HANDLER) {
+        mc->Cr0Fixed1Readable = 0;
+    }
+    __try {
+        mc->Cr4Fixed0Raw = __readmsr(0x488);
+        mc->Cr4Fixed0Readable = 1;
+    } __except(EXCEPTION_EXECUTE_HANDLER) {
+        mc->Cr4Fixed0Readable = 0;
+    }
+    __try {
+        mc->Cr4Fixed1Raw = __readmsr(0x489);
+        mc->Cr4Fixed1Readable = 1;
+    } __except(EXCEPTION_EXECUTE_HANDLER) {
+        mc->Cr4Fixed1Readable = 0;
+    }
+
+    // Plan minimal controls
+    ULONG desiredPin = 0;
+    ULONG desiredPrimary = 0;
+    ULONG desiredExit = 0;
+    ULONG desiredEntry = 0;
+    ULONG desiredSecondary = 0;
+
+    // Exit: set host address-space size on x64
+#if defined(_M_AMD64) || defined(_WIN64)
+    desiredExit = (1 << 9); // VM_EXIT_HOST_ADDR_SPACE_SIZE
+#endif
+
+    mc->PlannedPinBasedControls = AppexHyperAdjustVmxControls(desiredPin, pinRef);
+    mc->PlannedPrimaryProcessorControls = AppexHyperAdjustVmxControls(desiredPrimary, primaryRef);
+
+    if (mc->SecondaryControlsAvailable && mc->SecondaryProcessorBased.Readable) {
+        mc->PlannedSecondaryProcessorControls = AppexHyperAdjustVmxControls(desiredSecondary, &mc->SecondaryProcessorBased);
+        // If secondary controls are planned, activate them in primary
+        if (mc->PlannedSecondaryProcessorControls != 0) {
+            mc->PlannedPrimaryProcessorControls |= (1 << 31); // activate secondary controls
+            mc->PlannedPrimaryProcessorControls = AppexHyperAdjustVmxControls(mc->PlannedPrimaryProcessorControls, primaryRef);
+        }
+    }
+
+    mc->PlannedExitControls = AppexHyperAdjustVmxControls(desiredExit, exitRef);
+    mc->PlannedEntryControls = AppexHyperAdjustVmxControls(desiredEntry, entryRef);
+
+    // Validate all planned controls
+    mc->PlannedControlsValid = 1;
+    {
+        ULONG adj;
+        adj = mc->PlannedPinBasedControls;
+        if ((adj & pinRef->Allowed0) != pinRef->Allowed0 ||
+            (adj & ~pinRef->Allowed1) != 0) {
+            mc->PlannedControlsValid = 0;
+        }
+        adj = mc->PlannedPrimaryProcessorControls;
+        if ((adj & primaryRef->Allowed0) != primaryRef->Allowed0 ||
+            (adj & ~primaryRef->Allowed1) != 0) {
+            mc->PlannedControlsValid = 0;
+        }
+        adj = mc->PlannedExitControls;
+        if ((adj & exitRef->Allowed0) != exitRef->Allowed0 ||
+            (adj & ~exitRef->Allowed1) != 0) {
+            mc->PlannedControlsValid = 0;
+        }
+        adj = mc->PlannedEntryControls;
+        if ((adj & entryRef->Allowed0) != entryRef->Allowed0 ||
+            (adj & ~entryRef->Allowed1) != 0) {
+            mc->PlannedControlsValid = 0;
+        }
+        if (mc->SecondaryControlsAvailable && mc->SecondaryProcessorBased.Readable) {
+            adj = mc->PlannedSecondaryProcessorControls;
+            PAPPEXHYPER_VMX_CONTROL_MSR_PAIR secRef = &mc->SecondaryProcessorBased;
+            if ((adj & secRef->Allowed0) != secRef->Allowed0 ||
+                (adj & ~secRef->Allowed1) != 0) {
+                mc->PlannedControlsValid = 0;
+            }
+        }
+    }
+
+    mc->ErrorStage = APPEXHYPER_MSR_CAPS_STAGE_NONE;
+    *bytesReturned = sizeof(*mc);
+    return STATUS_SUCCESS;
+}
+
 static NTSTATUS AppexHyperOfficialCleanHandleGetVmxCapability(
     PVOID systemBuffer, ULONG outputLength, PULONG bytesReturned
 ) {
@@ -467,6 +688,7 @@ static NTSTATUS AppexHyperOfficialCleanDeviceControl(PDEVICE_OBJECT DeviceObject
                 abi->BuildInfoResultSize = (ULONG)sizeof(APPEXHYPER_BUILD_INFO_RESULT);
                 abi->VmxCapabilityResultSize = (ULONG)sizeof(APPEXHYPER_VMX_CAPABILITY_RESULT);
                 abi->VmxonOffResultSize = (ULONG)sizeof(APPEXHYPER_VMXON_OFF_RESULT);
+                abi->VmxMsrCapsResultSize = (ULONG)sizeof(APPEXHYPER_VMX_MSR_CAPS_RESULT);
                 abi->RuntimeAllowed = 0;
                 abi->FinalHardBlock = 1;
                 bytesReturned = sizeof(*abi);
@@ -476,6 +698,11 @@ static NTSTATUS AppexHyperOfficialCleanDeviceControl(PDEVICE_OBJECT DeviceObject
 
         case IOCTL_APPEXHYPER_OFFICIAL_GET_VMX_CAPABILITY:
             status = AppexHyperOfficialCleanHandleGetVmxCapability(
+                systemBuffer, outputLength, &bytesReturned);
+            break;
+
+        case IOCTL_APPEXHYPER_OFFICIAL_GET_VMX_MSR_CAPS:
+            status = AppexHyperHandleGetVmxMsrCaps(
                 systemBuffer, outputLength, &bytesReturned);
             break;
 
