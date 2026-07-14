@@ -1970,7 +1970,7 @@ static NTSTATUS AppexEptBuildDryRunNoLaunchWrapper(
     return STATUS_SUCCESS;
 }
 
-static NTSTATUS AppexVmxonSmokeNoLaunchWrapper(
+__declspec(noinline) static NTSTATUS AppexVmxonSmokeNoLaunchWrapper(
     APPEX_DEVICE_EXTENSION* DevExt,
     PAPPEX_VMXON_SMOKE_TEST_RESULT Result)
 {
@@ -2005,7 +2005,7 @@ static NTSTATUS AppexVmxonSmokeNoLaunchWrapper(
     return status;
 }
 
-static NTSTATUS AppexVmcsSmokeNoLaunchWrapper(
+__declspec(noinline) static NTSTATUS AppexVmcsSmokeNoLaunchWrapper(
     APPEX_DEVICE_EXTENSION* DevExt,
     PAPPEX_VMCS_SMOKE_TEST_RESULT Result)
 {
@@ -2038,7 +2038,7 @@ static NTSTATUS AppexVmcsSmokeNoLaunchWrapper(
     return status;
 }
 
-static NTSTATUS AppexFullVmcsSetupSmokeNoLaunchWrapper(
+__declspec(noinline) static NTSTATUS AppexFullVmcsSetupSmokeNoLaunchWrapper(
     APPEX_DEVICE_EXTENSION* DevExt,
     PAPPEX_FULL_VMCS_SETUP_SMOKE_RESULT Result)
 {
@@ -2076,7 +2076,7 @@ static NTSTATUS AppexFullVmcsSetupSmokeNoLaunchWrapper(
     return status;
 }
 
-static NTSTATUS AppexEptpInveptSmokeNoLaunchWrapper(
+__declspec(noinline) static NTSTATUS AppexEptpInveptSmokeNoLaunchWrapper(
     APPEX_DEVICE_EXTENSION* DevExt,
     PAPPEX_EPTP_INVEPT_SMOKE_RESULT Result)
 {
@@ -2111,7 +2111,7 @@ static NTSTATUS AppexEptpInveptSmokeNoLaunchWrapper(
     return status;
 }
 
-static NTSTATUS AppexFinalPrelaunchVmcsEptNoLaunchWrapper(
+__declspec(noinline) static NTSTATUS AppexFinalPrelaunchVmcsEptNoLaunchWrapper(
     APPEX_DEVICE_EXTENSION* DevExt,
     PAPPEX_FINAL_PRELAUNCH_VMCS_EPT_RESULT Result)
 {
@@ -2146,7 +2146,7 @@ static NTSTATUS AppexFinalPrelaunchVmcsEptNoLaunchWrapper(
     return status;
 }
 
-static NTSTATUS AppexFirstVmlaunchCpuidExitWrapper(
+__declspec(noinline) static NTSTATUS AppexFirstVmlaunchCpuidExitWrapper(
     APPEX_DEVICE_EXTENSION* DevExt,
     PAPPEX_FIRST_VMLAUNCH_CPUID_EXIT_RESULT Result)
 {
@@ -2189,7 +2189,7 @@ static NTSTATUS AppexQuery48aGuestStatePrelaunchAuditNoLaunchWrapper(
     return AppexQuery48aGuestStatePrelaunchAuditNoLaunch(Result);
 }
 
-static NTSTATUS Appex48cOpenSourceGuidedVmcsAuditNoLaunchWrapper(
+__declspec(noinline) static NTSTATUS Appex48cOpenSourceGuidedVmcsAuditNoLaunchWrapper(
     APPEX_DEVICE_EXTENSION* DevExt,
     PAPPEX_48C_OPEN_SOURCE_GUIDED_VMCS_RESULT Result)
 {
@@ -2213,7 +2213,7 @@ static NTSTATUS Appex48cOpenSourceGuidedVmcsAuditNoLaunchWrapper(
     return status;
 }
 
-static NTSTATUS Appex48cOpenSourceGuidedFirstVmlaunchWrapper(
+__declspec(noinline) static NTSTATUS Appex48cOpenSourceGuidedFirstVmlaunchWrapper(
     APPEX_DEVICE_EXTENSION* DevExt,
     PAPPEX_48C_OPEN_SOURCE_GUIDED_VMCS_RESULT Result)
 {
@@ -2237,7 +2237,7 @@ static NTSTATUS Appex48cOpenSourceGuidedFirstVmlaunchWrapper(
     return status;
 }
 
-static NTSTATUS Appex48dFirstVmresumeCpuidHltWrapper(
+__declspec(noinline) static NTSTATUS Appex48dFirstVmresumeCpuidHltWrapper(
     APPEX_DEVICE_EXTENSION* DevExt,
     PAPPEX_48D_FIRST_VMRESUME_CPUID_HLT_RESULT Result)
 {
@@ -2261,7 +2261,7 @@ static NTSTATUS Appex48dFirstVmresumeCpuidHltWrapper(
     return status;
 }
 
-static NTSTATUS Appex48eLimitedVmexitLoopCpuidCpuidHltWrapper(
+__declspec(noinline) static NTSTATUS Appex48eLimitedVmexitLoopCpuidCpuidHltWrapper(
     APPEX_DEVICE_EXTENSION* DevExt,
     PAPPEX_48E_LIMITED_VMEXIT_LOOP_RESULT Result)
 {
@@ -10395,6 +10395,7 @@ static NTSTATUS AppexHandle51hFirstLinuxVmlaunch(
     PAPPEX_51H_FIRST_LINUX_VMLAUNCH_RESULT r;
     PVOID guestRamVa, eptPml4Va, eptPdptVa, pdVa;
     PVOID *pdVas;
+    PAPPEX_51H_SPARSE_REGION regions;
     PHYSICAL_ADDRESS guestRamPa, eptPml4Pa, eptPdptPa, pdPa;
     SIZE_T allocBytes, cmdlineLen;
     PUCHAR bootParamsVa, cmdlineVa, payloadSrc, kernelVa;
@@ -10447,7 +10448,7 @@ static NTSTATUS AppexHandle51hFirstLinuxVmlaunch(
     executeVmlaunch = FALSE; dryRunOnly = TRUE;
     inputCopy = NULL; bzData = NULL; inp = NULL; r = NULL;
     guestRamVa = NULL; eptPml4Va = NULL; eptPdptVa = NULL; pdVa = NULL;
-    pdVas = NULL; guestRamPa.QuadPart = 0; eptPml4Pa.QuadPart = 0;
+    pdVas = NULL; regions = NULL; guestRamPa.QuadPart = 0; eptPml4Pa.QuadPart = 0;
     eptPdptPa.QuadPart = 0; pdPa.QuadPart = 0;
     allocBytes = 0; cmdlineLen = 0;
     bootParamsVa = NULL; cmdlineVa = NULL; payloadSrc = NULL; kernelVa = NULL;
@@ -10760,14 +10761,22 @@ static NTSTATUS AppexHandle51hFirstLinuxVmlaunch(
             }
 
             // --- Sparse region definitions ---
-            APPEX_51H_SPARSE_REGION regions[APPEX_51H_SPARSE_MAX_REGIONS];
+            regions = (PAPPEX_51H_SPARSE_REGION)ExAllocatePoolWithTag(NonPagedPoolNx,
+                sizeof(APPEX_51H_SPARSE_REGION) * APPEX_51H_SPARSE_MAX_REGIONS, '51HR');
+            if (regions == NULL) {
+                r->FailureMask |= APPEX_51H_FAIL_SPARSE_ALLOC_FAILED | APPEX_51H_FAIL_SAFE_ABORT;
+                r->SafeRuntime = 1; r->SafeAbort = 1;
+                r->PreflightNoLargeAllocation = 1;
+                r->PreflightNoVmlaunch = 1;
+                goto cleanup;
+            }
             UINT32 regionCount = 0;
             UINT64 totalBytes = 0;
             BOOLEAN sparseOk = TRUE;
             UINT64 eptPagesCount = 0;
             BOOLEAN sparseEptBuilt = TRUE;
 
-            RtlZeroMemory(regions, sizeof(regions));
+            RtlZeroMemory(regions, sizeof(APPEX_51H_SPARSE_REGION) * APPEX_51H_SPARSE_MAX_REGIONS);
 
             // Region 0: Stack at GPA 0x4000, 16 KiB
             regions[regionCount].RegionId = APPEX_51H_SPARSE_STACK_REGION_ID;
@@ -11948,6 +11957,10 @@ ept_fail:
     // CLEANUP
     // ============================================================
 cleanup:
+    if (regions) {
+        ExFreePoolWithTag(regions, '51HR');
+        regions = NULL;
+    }
     // 5.1I-CRASH9: VMCS Host State Logical Validation (no VMXON)
     // Runs on every 0x8BA call regardless of blocked state or exit path.
     {

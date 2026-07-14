@@ -1,0 +1,235 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<Project DefaultTargets="Build" ToolsVersion="Current" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+
+  <ItemGroup Label="ProjectConfigurations">
+    <ProjectConfiguration Include="Debug|x64">
+      <Configuration>Debug</Configuration>
+      <Platform>x64</Platform>
+    </ProjectConfiguration>
+    <ProjectConfiguration Include="Release|x64">
+      <Configuration>Release</Configuration>
+      <Platform>x64</Platform>
+    </ProjectConfiguration>
+  </ItemGroup>
+
+  <PropertyGroup Label="Globals">
+    <ProjectGuid>{A1B2C3D4-E5F6-7890-ABCD-EF1234567890}</ProjectGuid>
+    <RootNamespace>appexhyper</RootNamespace>
+    <WindowsTargetPlatformVersion>10.0.26100.0</WindowsTargetPlatformVersion>
+    <PlatformToolset>WindowsKernelModeDriver10.0</PlatformToolset>
+    <ConfigurationType>Driver</ConfigurationType>
+    <DriverType>WDM</DriverType>
+    <VCTargetsPath Condition="'$(VCTargetsPath)'==''">C:\Program Files\Microsoft Visual Studio\18\Community\MSBuild\Microsoft\VC\v180\</VCTargetsPath>
+  </PropertyGroup>
+
+  <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'">
+    <OutDir>$(ProjectDir)$(Platform)\$(Configuration)\</OutDir>
+    <IntDir>$(ProjectDir)$(Platform)\$(Configuration)\</IntDir>
+    <TargetName>$(ProjectName)</TargetName>
+    <TargetExt>.sys</TargetExt>
+  </PropertyGroup>
+
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.Default.props" />
+
+  <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'" Label="Configuration">
+    <ConfigurationType>Driver</ConfigurationType>
+    <UseDebugLibraries>false</UseDebugLibraries>
+    <PlatformToolset>WindowsKernelModeDriver10.0</PlatformToolset>
+    <DriverType>WDM</DriverType>
+    <CharacterSet>Unicode</CharacterSet>
+  </PropertyGroup>
+
+  <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Debug|x64'" Label="Configuration">
+    <ConfigurationType>Driver</ConfigurationType>
+    <UseDebugLibraries>true</UseDebugLibraries>
+    <PlatformToolset>WindowsKernelModeDriver10.0</PlatformToolset>
+    <DriverType>WDM</DriverType>
+    <CharacterSet>Unicode</CharacterSet>
+  </PropertyGroup>
+
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.props" />
+
+  <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'">
+    <ClCompile>
+      <WarningLevel>Level4</WarningLevel>
+      <TreatWarningAsError>false</TreatWarningAsError>
+      <PreprocessorDefinitions>_AMD64_;AMD64;_WIN64;WIN64;_KERNEL_MODE;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <AdditionalIncludeDirectories>$(ProjectDir)inc;C:\Program Files (x86)\Windows Kits\10\Include\10.0.28000.0\km;C:\Program Files (x86)\Windows Kits\10\Include\10.0.28000.0\shared;C:\Program Files (x86)\Windows Kits\10\Include\10.0.28000.0\um;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <BufferSecurityCheck>false</BufferSecurityCheck>
+    </ClCompile>
+    <Link>
+      <SubSystem>Native</SubSystem>
+      <Driver>Driver</Driver>
+      <EntryPointSymbol>DriverEntry</EntryPointSymbol>
+      <AdditionalDependencies>$(IntDir)vmx_helpers.obj;%(AdditionalDependencies)</AdditionalDependencies>
+    </Link>
+  </ItemDefinitionGroup>
+
+  <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">
+    <ClCompile>
+      <WarningLevel>Level4</WarningLevel>
+      <TreatWarningAsError>false</TreatWarningAsError>
+      <PreprocessorDefinitions>_AMD64_;AMD64;_WIN64;WIN64;_KERNEL_MODE;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <AdditionalIncludeDirectories>$(ProjectDir)inc;C:\Program Files (x86)\Windows Kits\10\Include\10.0.28000.0\km;C:\Program Files (x86)\Windows Kits\10\Include\10.0.28000.0\shared;C:\Program Files (x86)\Windows Kits\10\Include\10.0.28000.0\um;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <BufferSecurityCheck>false</BufferSecurityCheck>
+    </ClCompile>
+    <Link>
+      <SubSystem>Native</SubSystem>
+      <Driver>Driver</Driver>
+      <EntryPointSymbol>DriverEntry</EntryPointSymbol>
+    </Link>
+  </ItemDefinitionGroup>
+
+  <ItemGroup>
+    <ClCompile Include="driver.c" />
+    <ClCompile Include="cpuid.c" />
+    <ClCompile Include="appex_vcpu.c" />
+    <ClCompile Include="appex_vmcs.c" />
+    <ClCompile Include="appex_vmexit.c" />
+    <ClCompile Include="appex_stage0.c" />
+    <ClCompile Include="appex_aehd_adapter.c" />
+    <ClCompile Include="appex_cpuid.c" />
+    <ClCompile Include="appex_msr.c" />
+    <ClCompile Include="appex_guest_memory.c" />
+    <ClCompile Include="appex_ept.c" />
+    <ClCompile Include="appex_vmxon.c" />
+    <ClCompile Include="appex_vmcs_smoke.c" />
+    <ClCompile Include="appex_full_vmcs_smoke.c" />
+    <ClCompile Include="appex_eptp_invept_smoke.c" />
+    <ClCompile Include="appex_final_prelaunch_vmcs_ept.c" />
+    <ClCompile Include="appex_first_vmlaunch_cpuid_exit.c" />
+    <ClCompile Include="appex_48c_open_source_guided.c" />
+    <ClCompile Include="appex_vmx_engine.c" />
+    <ClCompile Include="appex_build_identity.c" />
+    <ClCompile Include="appex_51k_vm_lifecycle.c" />
+    <ClCompile Include="appex_51l_vmcs_state_audit.c" />
+    <ClCompile Include="appex_51m_per_cpu_state.c" />
+    <ClCompile Include="appex_51n_ept_builder.c" />
+    <ClCompile Include="appex_51r_vmcs3.c" />
+    <ClCompile Include="appex_51s_vmcs4.c" />
+    <ClCompile Include="appex_51t_guest0.c" />
+    <ClCompile Include="appex_51u_guest1.c" />
+    <ClCompile Include="appex_51v_entry0.c" />
+    <ClCompile Include="appex_54_asm_contract.c" />
+    <ClCompile Include="appex_54_asm_wrapper_prep.c" />
+    <ClCompile Include="appex_54_integration_preflight.c" />
+    <ClCompile Include="appex_54_runtime_plan.c" />
+    <ClCompile Include="appex_54_stub4.c" />
+    <ClCompile Include="appex_54_transition_context.c" />
+    <ClCompile Include="appex_5a_vmxonoff.c" />
+    <ClCompile Include="appex_5b_vmxon_state.c" />
+    <ClCompile Include="appex_5c_vmxon_controls.c" />
+    <ClCompile Include="appex_5e_vmcs_alloc.c" />
+    <ClCompile Include="appex_5e2_vmcs_alloc.c" />
+    <ClCompile Include="appex_bootfast_3b2_identity_paging.c" />
+    <ClCompile Include="appex_bootfast_3b2_runtime.c" />
+    <ClCompile Include="appex_bootfast_3b2_vmcs_audit.c" />
+    <ClCompile Include="appex_bootfast_3b3_vmcs_audit.c" />
+    <ClCompile Include="appex_bootfast_3b2_vmcs_plan.c" />
+    <ClCompile Include="appex_bootfast_3b2_vmentry_diag.c" />
+    <ClCompile Include="appex_bootfast_3c_minimal_vmcs.c" />
+    <ClCompile Include="appex_bootfast_3c_runtime_preflight.c" />
+    <ClCompile Include="appex_bootfast_guest_contract.c" />
+    <ClCompile Include="appex_bootfast_vmx.c" />
+    <ClCompile Include="appex_host_stack.c" />
+    <ClCompile Include="appex_ref_controls.c" />
+    <ClCompile Include="appex_ref_cpu.c" />
+    <ClCompile Include="appex_ref_ept.c" />
+    <ClCompile Include="appex_ref_vmcs.c" />
+    <ClCompile Include="appex_ref_vmx.c" />
+    <ClCompile Include="appex_ref_vmx_lifecycle.c" />
+    <ClCompile Include="appex_vcpu_lifecycle.c" />
+    <ClCompile Include="appex_vmx_metadata.c" />
+    <ClCompile Include="oss\hyperplatform_adapter\appex_hyperplatform_adapter.c" />
+    <ClCompile Include="oss\hyperplatform_adapter\appex_hyperplatform_bridge.c" />
+    <ClCompile Include="oss\hyperplatform_subset\appex_hyperplatform_subset.c" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ClInclude Include="inc\appexhyper.h" />
+    <ClInclude Include="inc\appex_build_identity.h" />
+    <ClInclude Include="inc\appex_vcpu.h" />
+    <ClInclude Include="inc\appex_vmcs.h" />
+    <ClInclude Include="inc\appex_vmexit.h" />
+    <ClInclude Include="inc\appex_stage0.h" />
+    <ClInclude Include="inc\appex_aehd_adapter.h" />
+    <ClInclude Include="inc\appex_cpuid.h" />
+    <ClInclude Include="inc\appex_msr.h" />
+    <ClInclude Include="inc\appex_guest_memory.h" />
+    <ClInclude Include="inc\appex_ept.h" />
+    <ClInclude Include="inc\appex_device.h" />
+    <ClInclude Include="inc\appex_vmxon.h" />
+    <ClInclude Include="inc\appex_vmcs_smoke.h" />
+    <ClInclude Include="inc\appex_full_vmcs_smoke.h" />
+    <ClInclude Include="inc\appex_eptp_invept_smoke.h" />
+    <ClInclude Include="inc\appex_final_prelaunch_vmcs_ept.h" />
+    <ClInclude Include="inc\appex_first_vmlaunch_cpuid_exit.h" />
+    <ClInclude Include="inc\appex_48c_open_source_guided.h" />
+    <ClInclude Include="inc\appex_vmx_engine.h" />
+    <ClInclude Include="inc\appex_51k_vm_lifecycle.h" />
+    <ClInclude Include="inc\appex_51l_vmcs_state_audit.h" />
+    <ClInclude Include="inc\appex_51m_per_cpu_state.h" />
+    <ClInclude Include="inc\appex_51n_ept_builder.h" />
+    <ClInclude Include="inc\appex_54_asm_contract.h" />
+    <ClInclude Include="inc\appex_54_asm_wrapper_prep.h" />
+    <ClInclude Include="inc\appex_54_integration_preflight.h" />
+    <ClInclude Include="inc\appex_54_runtime_plan.h" />
+    <ClInclude Include="inc\appex_54_stub4.h" />
+    <ClInclude Include="inc\appex_54_transition_context.h" />
+    <ClInclude Include="inc\appex_5a_vmxonoff.h" />
+    <ClInclude Include="inc\appex_5b_vmxon_state.h" />
+    <ClInclude Include="inc\appex_5c_vmxon_controls.h" />
+    <ClInclude Include="inc\appex_5e_vmcs_alloc.h" />
+    <ClInclude Include="inc\appex_bootfast_3b2_identity_paging.h" />
+    <ClInclude Include="inc\appex_bootfast_3b2_runtime_result.h" />
+    <ClInclude Include="inc\appex_bootfast_3b2_vmcs_audit.h" />
+    <ClInclude Include="inc\appex_bootfast_3b2_vmcs_plan.h" />
+    <ClInclude Include="inc\appex_bootfast_3b2_vmentry_diag.h" />
+    <ClInclude Include="inc\appex_bootfast_3c_minimal_vmcs.h" />
+    <ClInclude Include="inc\appex_bootfast_3c_runtime_preflight.h" />
+    <ClInclude Include="inc\appex_bootfast_3c_runtime_preflight_result.h" />
+    <ClInclude Include="inc\appex_bootfast_guest_contract.h" />
+    <ClInclude Include="inc\appex_bootfast_vmx.h" />
+    <ClInclude Include="inc\appex_legacy_runtime_guard.h" />
+    <ClInclude Include="inc\appex_host_stack.h" />
+    <ClInclude Include="inc\appex_ref_controls.h" />
+    <ClInclude Include="inc\appex_ref_cpu.h" />
+    <ClInclude Include="inc\appex_ref_ept.h" />
+    <ClInclude Include="inc\appex_ref_vmcs.h" />
+    <ClInclude Include="inc\appex_ref_vmx.h" />
+    <ClInclude Include="inc\appex_vcpu_lifecycle.h" />
+    <ClInclude Include="inc\appex_vmx_metadata.h" />
+    <ClInclude Include="inc\appex_hyperplatform_adapter.h" />
+    <ClInclude Include="inc\appex_hyperplatform_bridge.h" />
+    <ClInclude Include="oss\hyperplatform_subset\include\hp_common_subset.h" />
+    <ClInclude Include="oss\hyperplatform_subset\include\hp_ia32_type_subset.h" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Inf Include="appexhyper.inf" />
+  </ItemGroup>
+
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
+
+  <Target Name="PreBuildAssemble" BeforeTargets="ClCompile">
+    <Exec Command="ml64.exe /Fo &quot;$(IntDir)vmx_helpers.obj&quot; /c &quot;$(ProjectDir)vmx_helpers.asm&quot;" />
+    <Exec Command="ml64.exe /Fo &quot;$(IntDir)appex_54_vmx_entry_stub.obj&quot; /c &quot;$(ProjectDir)appex_54_vmx_entry_stub.asm&quot;" />
+    <Exec Command="ml64.exe /Fo &quot;$(IntDir)vmx_asm.obj&quot; /c &quot;$(ProjectDir)vmx_asm.asm&quot;" />
+  </Target>
+
+  <!-- BOOTFAST-5E-BUILD-LINK-FIX2: Manual link step for WDK environments where
+       the built-in WindowsKernelModeDriver10.0 toolset Link target does not fire.
+       This runs link.exe directly after all compilations are complete. -->
+  <Target Name="ManualLink" AfterTargets="ClCompile">
+    <PropertyGroup>
+      <_KmLibPath>C:\Program Files (x86)\Windows Kits\10\Lib\10.0.28000.0\km\x64</_KmLibPath>
+      <_ObjList>@(ClCompile->'$(IntDir)%(Filename).obj', ' ')</_ObjList>
+    </PropertyGroup>
+    <Exec Command="link.exe /nologo /driver /subsystem:native /entry:DriverEntry /out:&quot;$(OutDir)$(TargetName).sys&quot; /pdb:&quot;$(OutDir)$(ProjectName).pdb&quot; &quot;$(_KmLibPath)\ntoskrnl.lib&quot; &quot;$(_KmLibPath)\hal.lib&quot; &quot;$(_KmLibPath)\wmilib.lib&quot; $(_ObjList) $(IntDir)vmx_helpers.obj $(IntDir)appex_54_vmx_entry_stub.obj $(IntDir)vmx_asm.obj" />
+  </Target>
+
+  <Target Name="CleanManualLink" AfterTargets="Clean">
+    <Exec Command="if exist &quot;$(OutDir)$(TargetName).sys&quot; del /f &quot;$(OutDir)$(TargetName).sys&quot;" />
+  </Target>
+
+</Project>
