@@ -2,6 +2,7 @@
 #include "vm-manager/VirtualMemory.hpp"
 #include "vm-manager/VirtualCpu.hpp"
 #include "engine-core/Logger.hpp"
+#include "engine-core/BootTracer.hpp"
 #include <algorithm>
 
 namespace appex {
@@ -447,6 +448,10 @@ bool VmExitHandler::HandleCpuid(VirtualCpu* cpu, const WHpRunVpExitContext& ctx)
             eax = 0; ebx = 0; ecx = 0; edx = 0;
             break;
     }
+
+    BOOT_TRACE(BootEventType::CPUID, ctx.VpContext.rip, ctx.VpContext.rsp, 0, 0, 0, 0, 0,
+               leaf, subleaf, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+               ctx.VpContext.cs, ctx.VpContext.ds, ctx.VpContext.ss);
 
     // [DIAG] Log CPUID results for first 20
     if (m_cpuidCount <= 20) {

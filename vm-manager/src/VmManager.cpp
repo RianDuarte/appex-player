@@ -6,6 +6,7 @@
 #include "vm-manager/VirtioBlock.hpp"
 #include "vm-manager/VirtioSerial.hpp"
 #include "vm-manager/VirtioNet.hpp"
+#include "engine-core/BootTracer.hpp"
 #include "engine-core/Logger.hpp"
 #include <format>
 
@@ -334,6 +335,7 @@ bool VmManager::Boot() {
     }
 
     LOG_INFO("[AUDIT] PASS: All registers configured");
+    BOOT_TRACE_SIMPLE(BootEventType::FIRST_RIP);
     EmitVmEvent(SystemEvent::VM_BOOT_PROGRESS);
 
     // [DIAG] Full CPU state dump before first VMLAUNCH
@@ -380,6 +382,7 @@ bool VmManager::Boot() {
     }
 
     // [AUDIT] STEP 9: Run VCPU
+    BOOT_TRACE_SIMPLE(BootEventType::VMLAUNCH);
     LOG_INFO("[AUDIT] Step 9: m_hypervisor->RunVcpu(0)");
     LOG_INFO("[AUDIT] ===== ENTERING WHPX EXECUTION LOOP =====");
     TransitionTo(VmState::RUNNING);

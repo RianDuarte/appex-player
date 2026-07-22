@@ -1,7 +1,7 @@
 #include "hypervisor-manager/WhpxBackend.hpp"
 #include "engine-core/Logger.hpp"
+#include "engine-core/BootTracer.hpp"
 #include <cstring>
-#include <algorithm>
 #include <format>
 
 #pragma comment(lib, "whpx.lib")
@@ -214,6 +214,31 @@ bool WhpxBackend::RunVcpu(uint32_t index) {
 
         exitCount++;
         uint64_t currentRip = whpCtx.VpContext.rip;
+
+        // Record VMEXIT in BootTracer (first 10000 exits only to save buffer)
+        if (exitCount <= 10000) {
+            BootEventType type = BootEventType::VMEXIT;
+            switch (whpCtx.ExitReason) {
+            case WHpRunVpExitReasonX64Cpuid:  type = BootEventType::CPUID; break;
+            case WHpRunVpExitReasonX64Rdmsr:  type = BootEventType::RDMSR; break;
+            case WHpRunVpExitReasonX64Wrmsr:  type = BootEventType::WRMSR; break;
+            case WHpRunVpExitReasonX64Hlt:    type = BootEventType::HLT;   break;
+            case WHpRunVpExitReasonX64IoPort: type = (whpCtx.IoPort.Direction == WHpIoPortAccessDirectionRead)
+                                                      ? BootEventType::IO_READ : BootEventType::IO_WRITE; break;
+            case WHpRunVpExitReasonMemoryAccess: type = BootEventType::MMIO_READ; break;
+            case WHpRunVpExitReasonException: type = BootEventType::EXCEPTION; break;
+            default: break;
+            }
+            if (exitCount <= 10 || (exitCount % 1000) == 0 || type == BootEventType::HLT) {
+                BOOT_TRACE(type, currentRip, whpCtx.VpContext.rsp, whpCtx.VpContext.rflags,
+                           whpCtx.VpContext.cr0, whpCtx.VpContext.cr3, whpCtx.VpContext.cr4, 0,
+                           whpCtx.VpContext.rax, whpCtx.VpContext.rcx, whpCtx.VpContext.rdx, whpCtx.VpContext.rbx,
+                           static_cast<uint64_t>(whpCtx.ExitReason), whpCtx.VpContext.exitQualification,
+                           0, 0, 0, whpCtx.VpContext.cr2, 0,
+                           whpCtx.VpContext.cs, whpCtx.VpContext.ds, whpCtx.VpContext.ss,
+                           0, 0, 0, whpCtx.VpContext.instructionCount);
+            }
+        }
 
         // [DIAG] First exit: full dump
         if (firstExit) {

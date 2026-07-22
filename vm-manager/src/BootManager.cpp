@@ -1,6 +1,7 @@
 #include "vm-manager/BootManager.hpp"
 #include "vm-manager/VirtualMemory.hpp"
 #include "engine-core/Logger.hpp"
+#include "engine-core/BootTracer.hpp"
 #include <fstream>
 #include <cstring>
 #include <bit>
@@ -158,6 +159,7 @@ bool BootManager::PrepareBoot(VirtualMemory* memory) {
 }
 
 bool BootManager::LoadBzImage(VirtualMemory* memory, const uint8_t* data, size_t size) {
+    BOOT_TRACE_SIMPLE(BootEventType::KERNEL_READ);
     LOG_INFO("[AUDIT] BootManager::LoadBzImage: {} bytes", size);
 
     // Validate bzImage signature

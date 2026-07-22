@@ -2,6 +2,7 @@
 #include <windows.h>
 #include "engine-core/Engine.hpp"
 #include "engine-core/Logger.hpp"
+#include "engine-core/BootTracer.hpp"
 #include "vm-manager/VmManager.hpp"
 #include <cstdio>
 #include <cstring>
@@ -437,6 +438,13 @@ int main() {
     }
 
     PrintSummary();
+
+    // Dump boot trace
+    {
+        appex::BootTracer::Instance().DumpAll(stdout);
+        FILE* tf = fopen("boot_trace.log", "w");
+        if (tf) { appex::BootTracer::Instance().DumpAll(tf); fclose(tf); }
+    }
 
     g_shared.exitRequested.store(true);
     vmThread.join();
