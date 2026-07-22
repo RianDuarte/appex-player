@@ -41,6 +41,7 @@ typedef struct _APPEX_BOOTFAST_3B2_DTR {
 extern VOID AppexAsmReadGdtr(APPEX_BOOTFAST_3B2_DTR* Dtr);
 extern VOID AppexAsmReadIdtr(APPEX_BOOTFAST_3B2_DTR* Dtr);
 extern VOID AppexAsmReadTr(PUSHORT Selector);
+extern VOID AppexVmcsDumpAll(VOID);
 
 volatile LONG g_Bootfast3b2AllowVmlaunch1Hlt = 0;
 volatile LONG g_Bootfast3b2HardBlockAfterFailure = 1;
@@ -150,12 +151,13 @@ AppexBootfast3b2RunVmlaunch1HltOnce(
     UINT32 procA0, procA1;
     UINT32 exitA0, exitA1;
     UINT32 entryA0, entryA1;
+    UINT32 secA0, secA1;
     UINT64 hostCr0, hostCr3, hostCr4;
     UINT64 hostRsp, hostRip;
     UINT64 hostTrBase;
     APPEX_BOOTFAST_3B2_DTR hostGdtr, hostIdtr;
     USHORT hostTrSelector;
-    UINT32 pinCtrl, procCtrl, exitCtrl, entryCtrl;
+    UINT32 pinCtrl, procCtrl, exitCtrl, entryCtrl, secCtrl;
     UCHAR launchStatus;
     UINT64 tssGpa;
 
@@ -312,7 +314,6 @@ AppexBootfast3b2RunVmlaunch1HltOnce(
         guestContract.IdtrLimit = 0xFFFF;
         guestContract.TrSelector = gdtPlan.TssSelector;
         guestContract.GuestCr0 = AppexRefAdjustCr0(0x80000021ULL);
-        guestContract.GuestCr3 = 0;
         guestContract.GuestCr4 = AppexRefAdjustCr4(0x20);
         guestContract.UsesHostCr3 = 0;
         guestContract.UsesHostGdtr = 0;
@@ -336,6 +337,7 @@ AppexBootfast3b2RunVmlaunch1HltOnce(
                 useTrue ? IA32_VMX_TRUE_EXIT_CTLS : 0x483, &exitA0, &exitA1);
             AppexBootfast3b2ReadControlMsr(
                 useTrue ? IA32_VMX_TRUE_ENTRY_CTLS : 0x484, &entryA0, &entryA1);
+            AppexBootfast3b2ReadControlMsr(0x48B, &secA0, &secA1);
         }
 
         contractStatus = AppexBootfast3b2BuildControlPlanOffline(
@@ -363,6 +365,7 @@ AppexBootfast3b2RunVmlaunch1HltOnce(
             Result->HostStateReuseBlocked = vmcsPlan.HostStateReuseBlocked;
             Result->VmcsPreflightValid = vmcsPlan.SafeFor3B2Vmlaunch;
 
+            Result->VmInstructionError = vmcsPlan.BlockedReason;
             if (!AppexBootfast3b2IsSafeForVmlaunchOffline(&vmcsPlan)) {
                 Result->AbortReason = APPEX_BOOTFAST_ABORT_BAD_STATE;
                 status = STATUS_UNSUCCESSFUL;
@@ -496,10 +499,11 @@ AppexBootfast3b2RunVmlaunch1HltOnce(
     hostRsp = (((UINT64)(ULONG_PTR)hostStack + APPEX_BOOTFAST_HOST_STACK_SIZE - 0x20) & ~0xFULL);
     hostRip = (UINT64)(ULONG_PTR)Appex51vEntry0VmexitStubAsm;
 
-    pinCtrl = (pinA0) | (0 & pinA1);
-    procCtrl = ((UINT32)APPEX_REF_PROC_HLT_EXITING & procA1) | procA0;
-    exitCtrl = exitA0;
-    entryCtrl = entryA0;
+    pinCtrl = pinA0 & ((UINT32)0 | ~pinA1);
+    procCtrl = procA0 & ((UINT32)APPEX_REF_PROC_HLT_EXITING | ~procA1);
+    exitCtrl = exitA0 & ((UINT32)0 | ~exitA1);
+    entryCtrl = entryA0 & ((UINT32)0 | ~entryA1);
+    secCtrl = secA0 & ((UINT32)0 | ~secA1);
 
     {
         const UINT64 hostFields[] = {
@@ -510,10 +514,6 @@ AppexBootfast3b2RunVmlaunch1HltOnce(
             APPEX_REF_VMCS_HOST_RIP, hostRip,
             APPEX_REF_VMCS_HOST_CS_SEL, (UINT64)(AppexAsmReadCs() & ~7),
             APPEX_REF_VMCS_HOST_SS_SEL, (UINT64)(AppexAsmReadSs() & ~7),
-            APPEX_REF_VMCS_HOST_DS_SEL, (UINT64)(AppexAsmReadDs() & ~7),
-            APPEX_REF_VMCS_HOST_ES_SEL, (UINT64)(AppexAsmReadEs() & ~7),
-            APPEX_REF_VMCS_HOST_FS_SEL, (UINT64)(AppexAsmReadFs() & ~7),
-            APPEX_REF_VMCS_HOST_GS_SEL, (UINT64)(AppexAsmReadGs() & ~7),
             APPEX_REF_VMCS_HOST_TR_SEL, (UINT64)(hostTrSelector & ~7),
             APPEX_REF_VMCS_HOST_GDTR_BASE, hostGdtr.Base,
             APPEX_REF_VMCS_HOST_IDTR_BASE, hostIdtr.Base,
@@ -542,14 +542,6 @@ AppexBootfast3b2RunVmlaunch1HltOnce(
             APPEX_REF_VMCS_GUEST_RFLAGS, guestContract.GuestRflags,
             APPEX_REF_VMCS_GUEST_ACTIVITY, 0,
             APPEX_REF_VMCS_GUEST_INTERRUPTIBILITY, 0,
-            APPEX_REF_VMCS_GUEST_PENDING_DBG, 0,
-            APPEX_REF_VMCS_GUEST_DR7, 0x400ULL,
-            APPEX_REF_VMCS_GUEST_DEBUGCTL, 0,
-            APPEX_REF_VMCS_GUEST_PAT, 0x0007040600070406ULL,
-            APPEX_REF_VMCS_GUEST_EFER, 0,
-            APPEX_REF_VMCS_GUEST_SYSENTER_CS, (UINT32)0,
-            APPEX_REF_VMCS_GUEST_SYSENTER_ESP, (UINT64)0,
-            APPEX_REF_VMCS_GUEST_SYSENTER_EIP, (UINT64)0,
             APPEX_REF_VMCS_GUEST_CS_SEL, (UINT64)guestContract.CsSelector,
             APPEX_REF_VMCS_GUEST_CS_BASE, 0,
             APPEX_REF_VMCS_GUEST_CS_LIMIT, 0xFFFFFFFFULL,
@@ -566,26 +558,14 @@ AppexBootfast3b2RunVmlaunch1HltOnce(
             APPEX_REF_VMCS_GUEST_ES_BASE, 0,
             APPEX_REF_VMCS_GUEST_ES_LIMIT, 0xFFFFFFFFULL,
             APPEX_REF_VMCS_GUEST_ES_ACCESS, 0xC093ULL,
-            APPEX_REF_VMCS_GUEST_FS_SEL, 0,
-            APPEX_REF_VMCS_GUEST_FS_BASE, 0,
-            APPEX_REF_VMCS_GUEST_FS_LIMIT, 0,
-            APPEX_REF_VMCS_GUEST_FS_ACCESS, 0x10000ULL,
-            APPEX_REF_VMCS_GUEST_GS_SEL, 0,
-            APPEX_REF_VMCS_GUEST_GS_BASE, 0,
-            APPEX_REF_VMCS_GUEST_GS_LIMIT, 0,
-            APPEX_REF_VMCS_GUEST_GS_ACCESS, 0x10000ULL,
             APPEX_REF_VMCS_GUEST_TR_SEL, (UINT64)guestContract.TrSelector,
             APPEX_REF_VMCS_GUEST_TR_BASE, tssGpa,
             APPEX_REF_VMCS_GUEST_TR_LIMIT, 0x67ULL,
             APPEX_REF_VMCS_GUEST_TR_ACCESS, 0x8BULL,
-            APPEX_REF_VMCS_GUEST_LDTR_SEL, 0,
-            APPEX_REF_VMCS_GUEST_LDTR_BASE, 0,
-            APPEX_REF_VMCS_GUEST_LDTR_LIMIT, 0,
-            APPEX_REF_VMCS_GUEST_LDTR_ACCESS, 0x10000ULL,
             APPEX_REF_VMCS_GUEST_GDTR_BASE, guestContract.GdtrBase,
             APPEX_REF_VMCS_GUEST_GDTR_LIMIT, (UINT64)guestContract.GdtrLimit,
-            APPEX_REF_VMCS_GUEST_IDTR_BASE, 0,
-            APPEX_REF_VMCS_GUEST_IDTR_LIMIT, 0xFFFFULL,
+            APPEX_REF_VMCS_GUEST_IDTR_BASE, guestContract.IdtrBase,
+            APPEX_REF_VMCS_GUEST_IDTR_LIMIT, (UINT64)guestContract.IdtrLimit,
             APPEX_REF_VMCS_GUEST_VMCS_LINK_PTR, ~0ULL,
         };
         status = AppexBootfast3b2WriteVmcsFields(Result, guestFields,
@@ -600,14 +580,9 @@ AppexBootfast3b2RunVmlaunch1HltOnce(
         const UINT64 ctrlFields[] = {
             APPEX_REF_VMCS_PIN_BASED_CTLS, (UINT64)pinCtrl,
             APPEX_REF_VMCS_PROC_BASED_CTLS, (UINT64)procCtrl,
-            APPEX_REF_VMCS_SECONDARY_PROC_CTLS, (UINT64)0,
+            APPEX_REF_VMCS_SECONDARY_PROC_CTLS, (UINT64)secCtrl,
             APPEX_REF_VMCS_EXIT_CTLS, (UINT64)exitCtrl,
             APPEX_REF_VMCS_ENTRY_CTLS, (UINT64)entryCtrl,
-            APPEX_REF_VMCS_EXCEPTION_BITMAP, (UINT64)0,
-            APPEX_REF_VMCS_CR3_TARGET_COUNT, (UINT64)0,
-            APPEX_REF_VMCS_EXIT_MSR_STORE_COUNT, (UINT64)0,
-            APPEX_REF_VMCS_EXIT_MSR_LOAD_COUNT, (UINT64)0,
-            APPEX_REF_VMCS_ENTRY_MSR_LOAD_COUNT, (UINT64)0,
         };
         status = AppexBootfast3b2WriteVmcsFields(Result, ctrlFields,
             sizeof(ctrlFields) / sizeof(ctrlFields[0]));
@@ -623,6 +598,20 @@ AppexBootfast3b2RunVmlaunch1HltOnce(
     g_51vGuestRspOnExit = 0;
     g_51vVmreadStatus = 0;
     g_51vVmexitPhase = 0;
+
+    {
+        UINT64 rv;
+        if (AppexRefVmread(APPEX_REF_VMCS_PIN_BASED_CTLS, &rv, NULL) == 0)
+            Result->Cr0Fixed0 = rv;
+        if (AppexRefVmread(APPEX_REF_VMCS_PROC_BASED_CTLS, &rv, NULL) == 0)
+            Result->Cr0Fixed1 = rv;
+        if (AppexRefVmread(APPEX_REF_VMCS_EXIT_CTLS, &rv, NULL) == 0)
+            Result->Cr4Fixed0 = rv;
+        if (AppexRefVmread(APPEX_REF_VMCS_ENTRY_CTLS, &rv, NULL) == 0)
+            Result->Cr4Fixed1 = rv;
+    }
+
+    AppexVmcsDumpAll();
 
     Result->VmlaunchAttempted = 1;
     launchStatus = AppexVmlaunchSafeEnterAsm();

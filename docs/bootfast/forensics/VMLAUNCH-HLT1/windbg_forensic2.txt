@@ -1,0 +1,352 @@
+Opened log file 'C:\Users\Rian\Desktop\appex player\docs\bootfast\forensics\VMLAUNCH-HLT1\windbg_forensic2.txt'
+
+************* Preparing the environment for Debugger Extensions Gallery repositories **************
+   ExtensionRepository : Implicit
+   UseExperimentalFeatureForNugetShare : true
+   AllowNugetExeUpdate : true
+   NonInteractiveNuget : true
+   AllowNugetMSCredentialProviderInstall : true
+   AllowParallelInitializationOfLocalRepositories : true
+   EnableRedirectToChakraJsProvider : false
+
+   -- Configuring repositories
+      ----> Repository : LocalInstalled, Enabled: true
+      ----> Repository : UserExtensions, Enabled: true
+
+>>>>>>>>>>>>> Preparing the environment for Debugger Extensions Gallery repositories completed, duration 0.000 seconds
+
+************* Waiting for Debugger Extensions Gallery to Initialize **************
+
+>>>>>>>>>>>>> Waiting for Debugger Extensions Gallery to Initialize completed, duration 0.015 seconds
+   ----> Repository : UserExtensions, Enabled: true, Packages count: 0
+   ----> Repository : LocalInstalled, Enabled: true, Packages count: 30
+
+Microsoft (R) Windows Debugger Version 10.0.28000.1839 AMD64
+Copyright (c) Microsoft Corporation. All rights reserved.
+
+
+Loading Dump File [C:\Users\Rian\Desktop\appex player\docs\bootfast\forensics\VMLAUNCH-HLT1\071026-9703-01.dmp]
+Mini Kernel Dump File: Only registers and stack trace are available
+
+
+************* Path validation summary **************
+Response                         Time (ms)     Location
+Deferred                                       srv*
+OK                                             C:\Users\Rian\Desktop\appex player\driver\appexhyper_official_clean\build
+Symbol search path is: srv*;C:\Users\Rian\Desktop\appex player\driver\appexhyper_official_clean\build
+Executable search path is: 
+NatVis script successfully loaded from 'C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\Visualizers\atlmfc.natvis'
+NatVis script successfully loaded from 'C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\Visualizers\concurrency.natvis'
+NatVis script successfully loaded from 'C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\Visualizers\cpp_rest.natvis'
+NatVis script successfully loaded from 'C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\Visualizers\Kernel.natvis'
+NatVis script successfully loaded from 'C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\Visualizers\ObjectiveC.natvis'
+NatVis script successfully loaded from 'C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\Visualizers\stl.natvis'
+NatVis script successfully loaded from 'C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\Visualizers\Usb4Kd.natvis'
+NatVis script successfully loaded from 'C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\Visualizers\Windows.Data.Json.natvis'
+NatVis script successfully loaded from 'C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\Visualizers\Windows.Devices.Geolocation.natvis'
+NatVis script successfully loaded from 'C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\Visualizers\Windows.Devices.Sensors.natvis'
+NatVis script successfully loaded from 'C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\Visualizers\Windows.Media.natvis'
+NatVis script successfully loaded from 'C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\Visualizers\windows.natvis'
+NatVis script successfully loaded from 'C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\Visualizers\winrt.natvis'
+Windows 10 Kernel Version 22621 MP (20 procs) Free x64
+Product: WinNt, suite: TerminalServer SingleUserTS
+Kernel base = 0xfffff803`60a00000 PsLoadedModuleList = 0xfffff803`616134a0
+Debug session time: Fri Jul 10 02:59:36.629 2026 (UTC - 3:00)
+System Uptime: 0 days 1:19:22.230
+Loading Kernel Symbols
+..
+
+Press ctrl-c (cdb, kd, ntsd) or ctrl-break (windbg) to abort symbol loads that take too long.
+Run !sym noisy before .reload to track down problems loading symbols.
+
+.............................................................
+................................................................
+................................................................
+.................................
+Loading User Symbols
+PEB is paged out (Peb.Ldr = 00000019`5d2a2018).  Type ".hh dbgerr001" for details
+Loading unloaded module list
+......................
+For analysis of this file, run !analyze -v
+2: kd> .reload /f appexhyper.sys; ln fffff803c01a2d44; u fffff803c01a2d44-20 L60; r; kv; .cxr 0xfffffb0f61dceac0; u fffff803c01a2d44-30 L80; q
+Browse module
+Set bu breakpoint
+
+(fffff803`c01a4be0)   appexhyper!DriverEntry+0xffffffff`ffffe164   |  (fffff803`c01a4cd0)   appexhyper!IoGetCurrentIrpStackLocation
+appexhyper!DriverEntry+0xffffffff`ffffe144:
+fffff803`c01a2d24 8d14c500000000  lea     edx,[rax*8]
+fffff803`c01a2d2b 8d4a10          lea     ecx,[rdx+10h]
+fffff803`c01a2d2e 0fb7442478      movzx   eax,word ptr [rsp+78h]
+fffff803`c01a2d33 3bc8            cmp     ecx,eax
+fffff803`c01a2d35 7605            jbe     appexhyper!DriverEntry+0xffffffff`ffffe15c (fffff803`c01a2d3c)
+fffff803`c01a2d37 4d8bef          mov     r13,r15
+fffff803`c01a2d3a eb40            jmp     appexhyper!DriverEntry+0xffffffff`ffffe19c (fffff803`c01a2d7c)
+fffff803`c01a2d3c 488b8c2480000000 mov     rcx,qword ptr [rsp+80h]
+fffff803`c01a2d44 488b040a        mov     rax,qword ptr [rdx+rcx]
+fffff803`c01a2d48 4c8be8          mov     r13,rax
+fffff803`c01a2d4b 49c1ed10        shr     r13,10h
+fffff803`c01a2d4f 48bb0000000000ff0000 mov rbx,0FF0000000000h
+fffff803`c01a2d59 4c23eb          and     r13,rbx
+fffff803`c01a2d5c 48bb0000ffffff000000 mov rbx,0FFFFFF0000h
+fffff803`c01a2d66 4823c3          and     rax,rbx
+fffff803`c01a2d69 4c0be8          or      r13,rax
+fffff803`c01a2d6c 49c1ed10        shr     r13,10h
+fffff803`c01a2d70 488b440a08      mov     rax,qword ptr [rdx+rcx+8]
+fffff803`c01a2d75 48c1e020        shl     rax,20h
+fffff803`c01a2d79 4c0be8          or      r13,rax
+fffff803`c01a2d7c 4d8bc6          mov     r8,r14
+fffff803`c01a2d7f 488b9424b0000000 mov     rdx,qword ptr [rsp+0B0h]
+fffff803`c01a2d87 b9006c0000      mov     ecx,6C00h
+fffff803`c01a2d8c e8bf1d0000      call    appexhyper!DriverEntry+0xffffffff`ffffff70 (fffff803`c01a4b50)
+fffff803`c01a2d91 4d8bc6          mov     r8,r14
+fffff803`c01a2d94 488b9424b8000000 mov     rdx,qword ptr [rsp+0B8h]
+fffff803`c01a2d9c b9026c0000      mov     ecx,6C02h
+fffff803`c01a2da1 e8aa1d0000      call    appexhyper!DriverEntry+0xffffffff`ffffff70 (fffff803`c01a4b50)
+fffff803`c01a2da6 4d8bc6          mov     r8,r14
+fffff803`c01a2da9 488b9424c0000000 mov     rdx,qword ptr [rsp+0C0h]
+fffff803`c01a2db1 b9046c0000      mov     ecx,6C04h
+fffff803`c01a2db6 e8951d0000      call    appexhyper!DriverEntry+0xffffffff`ffffff70 (fffff803`c01a4b50)
+fffff803`c01a2dbb 4d8bc6          mov     r8,r14
+fffff803`c01a2dbe ba10000000      mov     edx,10h
+fffff803`c01a2dc3 b9020c0000      mov     ecx,0C02h
+fffff803`c01a2dc8 e8831d0000      call    appexhyper!DriverEntry+0xffffffff`ffffff70 (fffff803`c01a4b50)
+fffff803`c01a2dcd 4d8bc6          mov     r8,r14
+fffff803`c01a2dd0 ba08000000      mov     edx,8
+fffff803`c01a2dd5 b9040c0000      mov     ecx,0C04h
+fffff803`c01a2dda e8711d0000      call    appexhyper!DriverEntry+0xffffffff`ffffff70 (fffff803`c01a4b50)
+fffff803`c01a2ddf 4d8bc6          mov     r8,r14
+fffff803`c01a2de2 33d2            xor     edx,edx
+fffff803`c01a2de4 b9060c0000      mov     ecx,0C06h
+fffff803`c01a2de9 e8621d0000      call    appexhyper!DriverEntry+0xffffffff`ffffff70 (fffff803`c01a4b50)
+fffff803`c01a2dee 4d8bc6          mov     r8,r14
+fffff803`c01a2df1 33d2            xor     edx,edx
+fffff803`c01a2df3 b9000c0000      mov     ecx,0C00h
+fffff803`c01a2df8 e8531d0000      call    appexhyper!DriverEntry+0xffffffff`ffffff70 (fffff803`c01a4b50)
+fffff803`c01a2dfd 4d8bc6          mov     r8,r14
+fffff803`c01a2e00 33d2            xor     edx,edx
+fffff803`c01a2e02 b9080c0000      mov     ecx,0C08h
+fffff803`c01a2e07 e8441d0000      call    appexhyper!DriverEntry+0xffffffff`ffffff70 (fffff803`c01a4b50)
+fffff803`c01a2e0c 4d8bc6          mov     r8,r14
+fffff803`c01a2e0f 33d2            xor     edx,edx
+fffff803`c01a2e11 b90a0c0000      mov     ecx,0C0Ah
+fffff803`c01a2e16 e8351d0000      call    appexhyper!DriverEntry+0xffffffff`ffffff70 (fffff803`c01a4b50)
+fffff803`c01a2e1b 0fb7942448010000 movzx   edx,word ptr [rsp+148h]
+fffff803`c01a2e23 4d8bc6          mov     r8,r14
+fffff803`c01a2e26 b90c0c0000      mov     ecx,0C0Ch
+fffff803`c01a2e2b e8201d0000      call    appexhyper!DriverEntry+0xffffffff`ffffff70 (fffff803`c01a4b50)
+fffff803`c01a2e30 4d8bc6          mov     r8,r14
+fffff803`c01a2e33 488b9424ca000000 mov     rdx,qword ptr [rsp+0CAh]
+fffff803`c01a2e3b b9066c0000      mov     ecx,6C06h
+fffff803`c01a2e40 e80b1d0000      call    appexhyper!DriverEntry+0xffffffff`ffffff70 (fffff803`c01a4b50)
+fffff803`c01a2e45 4d8bc6          mov     r8,r14
+fffff803`c01a2e48 488b9424da000000 mov     rdx,qword ptr [rsp+0DAh]
+fffff803`c01a2e50 b9086c0000      mov     ecx,6C08h
+fffff803`c01a2e55 e8f61c0000      call    appexhyper!DriverEntry+0xffffffff`ffffff70 (fffff803`c01a4b50)
+fffff803`c01a2e5a 4d8bc6          mov     r8,r14
+fffff803`c01a2e5d 498bd5          mov     rdx,r13
+fffff803`c01a2e60 b90a6c0000      mov     ecx,6C0Ah
+fffff803`c01a2e65 e8e61c0000      call    appexhyper!DriverEntry+0xffffffff`ffffff70 (fffff803`c01a4b50)
+fffff803`c01a2e6a 4d8bc6          mov     r8,r14
+fffff803`c01a2e6d 488bbc2498000000 mov     rdi,qword ptr [rsp+98h]
+fffff803`c01a2e75 488bd7          mov     rdx,rdi
+fffff803`c01a2e78 b90c6c0000      mov     ecx,6C0Ch
+fffff803`c01a2e7d e8ce1c0000      call    appexhyper!DriverEntry+0xffffffff`ffffff70 (fffff803`c01a4b50)
+fffff803`c01a2e82 4d8bc6          mov     r8,r14
+fffff803`c01a2e85 488b9c24a0000000 mov     rbx,qword ptr [rsp+0A0h]
+fffff803`c01a2e8d 488bd3          mov     rdx,rbx
+fffff803`c01a2e90 b90e6c0000      mov     ecx,6C0Eh
+fffff803`c01a2e95 e8b61c0000      call    appexhyper!DriverEntry+0xffffffff`ffffff70 (fffff803`c01a4b50)
+fffff803`c01a2e9a 4d8bc6          mov     r8,r14
+fffff803`c01a2e9d 488bb424a8000000 mov     rsi,qword ptr [rsp+0A8h]
+fffff803`c01a2ea5 488bd6          mov     rdx,rsi
+fffff803`c01a2ea8 b9004c0000      mov     ecx,4C00h
+fffff803`c01a2ead e89e1c0000      call    appexhyper!DriverEntry+0xffffffff`ffffff70 (fffff803`c01a4b50)
+fffff803`c01a2eb2 4d8bc6          mov     r8,r14
+fffff803`c01a2eb5 488b542458      mov     rdx,qword ptr [rsp+58h]
+fffff803`c01a2eba b9106c0000      mov     ecx,6C10h
+fffff803`c01a2ebf e88c1c0000      call    appexhyper!DriverEntry+0xffffffff`ffffff70 (fffff803`c01a4b50)
+fffff803`c01a2ec4 4d8bc6          mov     r8,r14
+fffff803`c01a2ec7 488b542460      mov     rdx,qword ptr [rsp+60h]
+fffff803`c01a2ecc b9126c0000      mov     ecx,6C12h
+fffff803`c01a2ed1 e87a1c0000      call    appexhyper!DriverEntry+0xffffffff`ffffff70 (fffff803`c01a4b50)
+fffff803`c01a2ed6 4d8bc6          mov     r8,r14
+rax=fffffb0f61dce270 rbx=fffffb0f61dcf2a8 rcx=000000000000003b
+rdx=00000000c0000005 rsi=fffffb0f61dcf200 rdi=0000000000000000
+rip=fffff80360e16b00 rsp=fffffb0f61dce168 rbp=fffffb0f61dce880
+ r8=fffff803c01a2d44  r9=fffffb0f61dceac0 r10=0000000000000000
+r11=fffffb0f61dce2f0 r12=fffff80360e2bbe5 r13=fffff80360a00000
+r14=fffffb0f61dce380 r15=0000000000000000
+iopl=0         nv up ei ng nz na pe nc
+cs=0010  ss=0018  ds=002b  es=002b  fs=0053  gs=002b             efl=00040282
+nt!KeBugCheckEx:
+fffff803`60e16b00 48894c2408      mov     qword ptr [rsp+8],rcx ss:0018:fffffb0f`61dce170=000000000000003b
+ # Child-SP          RetAddr               : Args to Child                                                           : Call Site
+00 fffffb0f`61dce168 fffff803`60e2c4e9     : 00000000`0000003b 00000000`c0000005 fffff803`c01a2d44 fffffb0f`61dceac0 : nt!KeBugCheckEx
+01 fffffb0f`61dce170 fffff803`60e2b5fc     : fffffb0f`00000001 fffff803`00000001 fffff803`00000000 fffffb0f`61dcf2a8 : nt!KiBugCheckDispatch+0x69
+02 fffffb0f`61dce2b0 fffff803`60e21f4f     : fffffb0f`61dceac0 fffffb0f`61dce380 fffff803`60a00000 fffff803`60e2bbe5 : nt!KiSystemServiceHandler+0x7c
+03 fffffb0f`61dce2f0 fffff803`60caf3b3     : fffffb0f`61dcf940 fffffb0f`61dcf2a8 fffff803`60e2bbe5 fffff803`60aee13c : nt!RtlpExecuteHandlerForException+0xf
+04 fffffb0f`61dce320 fffff803`60d0982e     : ffffffff`ffffffff fffffb0f`61dcf350 fffffb0f`61dcf350 fffffb0f`61dceac0 : nt!RtlDispatchException+0x2f3
+05 fffffb0f`61dcea90 fffff803`60e2c63c     : fffffb0f`61dcf430 00000000`00000000 00000000`00000000 00000000`00000000 : nt!KiDispatchException+0x1ae
+06 fffffb0f`61dcf170 fffff803`60e27583     : 00000000`00000000 00000000`00000000 00000000`00000000 ffffd401`107792d0 : nt!KiExceptionDispatch+0x13c
+07 fffffb0f`61dcf350 fffff803`c01a2d44     : 00000000`00002004 00000000`ffffffff ffffd401`0ea9a540 00000000`0000060c : nt!KiGeneralProtectionFault+0x343 (TrapFrame @ fffffb0f`61dcf350)
+08 fffffb0f`61dcf4e0 fffff803`c01a43f2     : ffffd401`0ea9a540 00000000`00000040 fffffb0f`61dcf668 ffffd401`00000040 : appexhyper!DriverEntry+0xffffffff`ffffe164
+09 fffffb0f`61dcf620 fffff803`60cebef5     : ffffd401`42536f49 fffff803`00000000 00000000`00000002 ffffd401`0dcace10 : appexhyper!DriverEntry+0xffffffff`fffff812
+0a fffffb0f`61dcf660 fffff803`61140060     : ffffd401`0a3fad90 fffffb0f`61dcf701 ffffd401`10779230 ffffd401`10779230 : nt!IofCallDriver+0x55
+0b fffffb0f`61dcf6a0 fffff803`61141a90     : ffffd401`0a3fad90 00000000`00000180 fffffb0f`61dcfa05 ffffd401`10779230 : nt!IopSynchronousServiceTail+0x1d0
+0c fffffb0f`61dcf750 fffff803`61141376     : 00007ffa`05d42770 00000000`00000014 00000000`00000000 00000000`00000000 : nt!IopXxxControlFile+0x700
+0d fffffb0f`61dcf940 fffff803`60e2bbe5     : 00000000`00000000 00000000`00000000 00000000`00000000 00000019`5d4ff988 : nt!NtDeviceIoControlFile+0x56
+0e fffffb0f`61dcf9b0 00007ffa`0602f454     : 00000000`00000000 00000000`00000000 00000000`00000000 00000000`00000000 : nt!KiSystemServiceCopyEnd+0x25 (TrapFrame @ fffffb0f`61dcfa20)
+0f 00000019`5d4ff4e8 00000000`00000000     : 00000000`00000000 00000000`00000000 00000000`00000000 00000000`00000000 : 0x00007ffa`0602f454
+rax=0000000000000057 rbx=000000000401e1f2 rcx=fffbfffe0401ffff
+rdx=0000000000000040 rsi=0000000000001000 rdi=ffffd4010d6fd000
+rip=fffff803c01a2d44 rsp=fffffb0f61dcf4e0 rbp=fffffb0f61dcf701
+ r8=ffffd4010ea9a540  r9=ffffd4010d534001 r10=ffffd40105d93d00
+r11=0000000000001001 r12=ffffd4010b9f9000 r13=0000000000001000
+r14=ffffd4010ea9a540 r15=0000000000000000
+iopl=0         nv up ei ng nz ac po cy
+cs=0010  ss=0018  ds=002b  es=002b  fs=0053  gs=002b             efl=00050297
+appexhyper!DriverEntry+0xffffffff`ffffe164:
+fffff803`c01a2d44 488b040a        mov     rax,qword ptr [rdx+rcx] ds:002b:fffbfffe`0402003f=????????????????
+appexhyper!DriverEntry+0xffffffff`ffffe134:
+fffff803`c01a2d14 00e8            add     al,ch
+fffff803`c01a2d16 fe              ???
+fffff803`c01a2d17 2100            and     dword ptr [rax],eax
+fffff803`c01a2d19 008b84245801    add     byte ptr [rbx+1582484h],cl
+fffff803`c01a2d1f 0000            add     byte ptr [rax],al
+fffff803`c01a2d21 c1e803          shr     eax,3
+fffff803`c01a2d24 8d14c500000000  lea     edx,[rax*8]
+fffff803`c01a2d2b 8d4a10          lea     ecx,[rdx+10h]
+fffff803`c01a2d2e 0fb7442478      movzx   eax,word ptr [rsp+78h]
+fffff803`c01a2d33 3bc8            cmp     ecx,eax
+fffff803`c01a2d35 7605            jbe     appexhyper!DriverEntry+0xffffffff`ffffe15c (fffff803`c01a2d3c)
+fffff803`c01a2d37 4d8bef          mov     r13,r15
+fffff803`c01a2d3a eb40            jmp     appexhyper!DriverEntry+0xffffffff`ffffe19c (fffff803`c01a2d7c)
+fffff803`c01a2d3c 488b8c2480000000 mov     rcx,qword ptr [rsp+80h]
+fffff803`c01a2d44 488b040a        mov     rax,qword ptr [rdx+rcx]
+fffff803`c01a2d48 4c8be8          mov     r13,rax
+fffff803`c01a2d4b 49c1ed10        shr     r13,10h
+fffff803`c01a2d4f 48bb0000000000ff0000 mov rbx,0FF0000000000h
+fffff803`c01a2d59 4c23eb          and     r13,rbx
+fffff803`c01a2d5c 48bb0000ffffff000000 mov rbx,0FFFFFF0000h
+fffff803`c01a2d66 4823c3          and     rax,rbx
+fffff803`c01a2d69 4c0be8          or      r13,rax
+fffff803`c01a2d6c 49c1ed10        shr     r13,10h
+fffff803`c01a2d70 488b440a08      mov     rax,qword ptr [rdx+rcx+8]
+fffff803`c01a2d75 48c1e020        shl     rax,20h
+fffff803`c01a2d79 4c0be8          or      r13,rax
+fffff803`c01a2d7c 4d8bc6          mov     r8,r14
+fffff803`c01a2d7f 488b9424b0000000 mov     rdx,qword ptr [rsp+0B0h]
+fffff803`c01a2d87 b9006c0000      mov     ecx,6C00h
+fffff803`c01a2d8c e8bf1d0000      call    appexhyper!DriverEntry+0xffffffff`ffffff70 (fffff803`c01a4b50)
+fffff803`c01a2d91 4d8bc6          mov     r8,r14
+fffff803`c01a2d94 488b9424b8000000 mov     rdx,qword ptr [rsp+0B8h]
+fffff803`c01a2d9c b9026c0000      mov     ecx,6C02h
+fffff803`c01a2da1 e8aa1d0000      call    appexhyper!DriverEntry+0xffffffff`ffffff70 (fffff803`c01a4b50)
+fffff803`c01a2da6 4d8bc6          mov     r8,r14
+fffff803`c01a2da9 488b9424c0000000 mov     rdx,qword ptr [rsp+0C0h]
+fffff803`c01a2db1 b9046c0000      mov     ecx,6C04h
+fffff803`c01a2db6 e8951d0000      call    appexhyper!DriverEntry+0xffffffff`ffffff70 (fffff803`c01a4b50)
+fffff803`c01a2dbb 4d8bc6          mov     r8,r14
+fffff803`c01a2dbe ba10000000      mov     edx,10h
+fffff803`c01a2dc3 b9020c0000      mov     ecx,0C02h
+fffff803`c01a2dc8 e8831d0000      call    appexhyper!DriverEntry+0xffffffff`ffffff70 (fffff803`c01a4b50)
+fffff803`c01a2dcd 4d8bc6          mov     r8,r14
+fffff803`c01a2dd0 ba08000000      mov     edx,8
+fffff803`c01a2dd5 b9040c0000      mov     ecx,0C04h
+fffff803`c01a2dda e8711d0000      call    appexhyper!DriverEntry+0xffffffff`ffffff70 (fffff803`c01a4b50)
+fffff803`c01a2ddf 4d8bc6          mov     r8,r14
+fffff803`c01a2de2 33d2            xor     edx,edx
+fffff803`c01a2de4 b9060c0000      mov     ecx,0C06h
+fffff803`c01a2de9 e8621d0000      call    appexhyper!DriverEntry+0xffffffff`ffffff70 (fffff803`c01a4b50)
+fffff803`c01a2dee 4d8bc6          mov     r8,r14
+fffff803`c01a2df1 33d2            xor     edx,edx
+fffff803`c01a2df3 b9000c0000      mov     ecx,0C00h
+fffff803`c01a2df8 e8531d0000      call    appexhyper!DriverEntry+0xffffffff`ffffff70 (fffff803`c01a4b50)
+fffff803`c01a2dfd 4d8bc6          mov     r8,r14
+fffff803`c01a2e00 33d2            xor     edx,edx
+fffff803`c01a2e02 b9080c0000      mov     ecx,0C08h
+fffff803`c01a2e07 e8441d0000      call    appexhyper!DriverEntry+0xffffffff`ffffff70 (fffff803`c01a4b50)
+fffff803`c01a2e0c 4d8bc6          mov     r8,r14
+fffff803`c01a2e0f 33d2            xor     edx,edx
+fffff803`c01a2e11 b90a0c0000      mov     ecx,0C0Ah
+fffff803`c01a2e16 e8351d0000      call    appexhyper!DriverEntry+0xffffffff`ffffff70 (fffff803`c01a4b50)
+fffff803`c01a2e1b 0fb7942448010000 movzx   edx,word ptr [rsp+148h]
+fffff803`c01a2e23 4d8bc6          mov     r8,r14
+fffff803`c01a2e26 b90c0c0000      mov     ecx,0C0Ch
+fffff803`c01a2e2b e8201d0000      call    appexhyper!DriverEntry+0xffffffff`ffffff70 (fffff803`c01a4b50)
+fffff803`c01a2e30 4d8bc6          mov     r8,r14
+fffff803`c01a2e33 488b9424ca000000 mov     rdx,qword ptr [rsp+0CAh]
+fffff803`c01a2e3b b9066c0000      mov     ecx,6C06h
+fffff803`c01a2e40 e80b1d0000      call    appexhyper!DriverEntry+0xffffffff`ffffff70 (fffff803`c01a4b50)
+fffff803`c01a2e45 4d8bc6          mov     r8,r14
+fffff803`c01a2e48 488b9424da000000 mov     rdx,qword ptr [rsp+0DAh]
+fffff803`c01a2e50 b9086c0000      mov     ecx,6C08h
+fffff803`c01a2e55 e8f61c0000      call    appexhyper!DriverEntry+0xffffffff`ffffff70 (fffff803`c01a4b50)
+fffff803`c01a2e5a 4d8bc6          mov     r8,r14
+fffff803`c01a2e5d 498bd5          mov     rdx,r13
+fffff803`c01a2e60 b90a6c0000      mov     ecx,6C0Ah
+fffff803`c01a2e65 e8e61c0000      call    appexhyper!DriverEntry+0xffffffff`ffffff70 (fffff803`c01a4b50)
+fffff803`c01a2e6a 4d8bc6          mov     r8,r14
+fffff803`c01a2e6d 488bbc2498000000 mov     rdi,qword ptr [rsp+98h]
+fffff803`c01a2e75 488bd7          mov     rdx,rdi
+fffff803`c01a2e78 b90c6c0000      mov     ecx,6C0Ch
+fffff803`c01a2e7d e8ce1c0000      call    appexhyper!DriverEntry+0xffffffff`ffffff70 (fffff803`c01a4b50)
+fffff803`c01a2e82 4d8bc6          mov     r8,r14
+fffff803`c01a2e85 488b9c24a0000000 mov     rbx,qword ptr [rsp+0A0h]
+fffff803`c01a2e8d 488bd3          mov     rdx,rbx
+fffff803`c01a2e90 b90e6c0000      mov     ecx,6C0Eh
+fffff803`c01a2e95 e8b61c0000      call    appexhyper!DriverEntry+0xffffffff`ffffff70 (fffff803`c01a4b50)
+fffff803`c01a2e9a 4d8bc6          mov     r8,r14
+fffff803`c01a2e9d 488bb424a8000000 mov     rsi,qword ptr [rsp+0A8h]
+fffff803`c01a2ea5 488bd6          mov     rdx,rsi
+fffff803`c01a2ea8 b9004c0000      mov     ecx,4C00h
+fffff803`c01a2ead e89e1c0000      call    appexhyper!DriverEntry+0xffffffff`ffffff70 (fffff803`c01a4b50)
+fffff803`c01a2eb2 4d8bc6          mov     r8,r14
+fffff803`c01a2eb5 488b542458      mov     rdx,qword ptr [rsp+58h]
+fffff803`c01a2eba b9106c0000      mov     ecx,6C10h
+fffff803`c01a2ebf e88c1c0000      call    appexhyper!DriverEntry+0xffffffff`ffffff70 (fffff803`c01a4b50)
+fffff803`c01a2ec4 4d8bc6          mov     r8,r14
+fffff803`c01a2ec7 488b542460      mov     rdx,qword ptr [rsp+60h]
+fffff803`c01a2ecc b9126c0000      mov     ecx,6C12h
+fffff803`c01a2ed1 e87a1c0000      call    appexhyper!DriverEntry+0xffffffff`ffffff70 (fffff803`c01a4b50)
+fffff803`c01a2ed6 4d8bc6          mov     r8,r14
+fffff803`c01a2ed9 488b9424b0000000 mov     rdx,qword ptr [rsp+0B0h]
+fffff803`c01a2ee1 b900680000      mov     ecx,6800h
+fffff803`c01a2ee6 e8651c0000      call    appexhyper!DriverEntry+0xffffffff`ffffff70 (fffff803`c01a4b50)
+fffff803`c01a2eeb 4d8bc6          mov     r8,r14
+fffff803`c01a2eee 488b9424b8000000 mov     rdx,qword ptr [rsp+0B8h]
+fffff803`c01a2ef6 b902680000      mov     ecx,6802h
+fffff803`c01a2efb e8501c0000      call    appexhyper!DriverEntry+0xffffffff`ffffff70 (fffff803`c01a4b50)
+fffff803`c01a2f00 4d8bc6          mov     r8,r14
+fffff803`c01a2f03 488b9424c0000000 mov     rdx,qword ptr [rsp+0C0h]
+fffff803`c01a2f0b b904680000      mov     ecx,6804h
+fffff803`c01a2f10 e83b1c0000      call    appexhyper!DriverEntry+0xffffffff`ffffff70 (fffff803`c01a4b50)
+fffff803`c01a2f15 4d8bc6          mov     r8,r14
+fffff803`c01a2f18 ba10000000      mov     edx,10h
+fffff803`c01a2f1d b902080000      mov     ecx,802h
+fffff803`c01a2f22 e8291c0000      call    appexhyper!DriverEntry+0xffffffff`ffffff70 (fffff803`c01a4b50)
+fffff803`c01a2f27 4d8bc6          mov     r8,r14
+fffff803`c01a2f2a ba08000000      mov     edx,8
+fffff803`c01a2f2f b904080000      mov     ecx,804h
+fffff803`c01a2f34 e8171c0000      call    appexhyper!DriverEntry+0xffffffff`ffffff70 (fffff803`c01a4b50)
+fffff803`c01a2f39 4d8bc6          mov     r8,r14
+fffff803`c01a2f3c 33d2            xor     edx,edx
+fffff803`c01a2f3e b906080000      mov     ecx,806h
+fffff803`c01a2f43 e8081c0000      call    appexhyper!DriverEntry+0xffffffff`ffffff70 (fffff803`c01a4b50)
+fffff803`c01a2f48 4d8bc6          mov     r8,r14
+fffff803`c01a2f4b 33d2            xor     edx,edx
+fffff803`c01a2f4d b900080000      mov     ecx,800h
+quit:
+NatVis script unloaded from 'C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\Visualizers\atlmfc.natvis'
+NatVis script unloaded from 'C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\Visualizers\concurrency.natvis'
+NatVis script unloaded from 'C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\Visualizers\cpp_rest.natvis'
+NatVis script unloaded from 'C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\Visualizers\Kernel.natvis'
+NatVis script unloaded from 'C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\Visualizers\ObjectiveC.natvis'
+NatVis script unloaded from 'C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\Visualizers\stl.natvis'
+NatVis script unloaded from 'C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\Visualizers\Usb4Kd.natvis'
+NatVis script unloaded from 'C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\Visualizers\Windows.Data.Json.natvis'
+NatVis script unloaded from 'C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\Visualizers\Windows.Devices.Geolocation.natvis'
+NatVis script unloaded from 'C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\Visualizers\Windows.Devices.Sensors.natvis'
+NatVis script unloaded from 'C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\Visualizers\Windows.Media.natvis'
+NatVis script unloaded from 'C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\Visualizers\windows.natvis'
+NatVis script unloaded from 'C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\Visualizers\winrt.natvis'

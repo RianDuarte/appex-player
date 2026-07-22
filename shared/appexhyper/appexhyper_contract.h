@@ -39,6 +39,7 @@ typedef char CHAR;
 #define APPEXHYPER_IOCTL_FUNC_GET_VMX_MSR_CAPS        0x90D
 #define APPEXHYPER_IOCTL_FUNC_VMCS_ALLOC_LOAD_ONCE        0x90E
 #define APPEXHYPER_IOCTL_FUNC_VMCS_WRITE_HLT_STATE_ONCE   0x90F
+#define APPEXHYPER_IOCTL_FUNC_VMLAUNCH_HLT_ONCE           0x910
 
 #ifndef CTL_CODE
 #define CTL_CODE(DeviceType, Function, Method, Access) \
@@ -95,6 +96,9 @@ typedef char CHAR;
 
 #define IOCTL_APPEXHYPER_VMCS_WRITE_HLT_STATE_ONCE \
     CTL_CODE(FILE_DEVICE_UNKNOWN, APPEXHYPER_IOCTL_FUNC_VMCS_WRITE_HLT_STATE_ONCE, METHOD_BUFFERED, FILE_ANY_ACCESS)
+
+#define IOCTL_APPEXHYPER_VMLAUNCH_HLT_ONCE \
+    CTL_CODE(FILE_DEVICE_UNKNOWN, APPEXHYPER_IOCTL_FUNC_VMLAUNCH_HLT_ONCE, METHOD_BUFFERED, FILE_ANY_ACCESS)
 
 typedef struct _APPEXHYPER_BUILD_IDENTITY {
     ULONG Size;
@@ -512,6 +516,107 @@ typedef struct _APPEXHYPER_ABI_SUMMARY {
     ULONG RuntimeAllowed;
     ULONG FinalHardBlock;
 } APPEXHYPER_ABI_SUMMARY;
+
+typedef struct _APPEXHYPER_VMLAUNCH_HLT_RESULT {
+    ULONG Size;
+    ULONG Version;
+    ULONG Magic;
+
+    ULONG RuntimeAllowed;
+    ULONG FinalHardBlock;
+
+    ULONG VmxAllowedForNextPhase;
+    ULONG MsrCapsValid;
+
+    ULONG VmxRevisionId;
+    ULONG VmxRegionSize;
+    ULONG VmxMemoryType;
+
+    ULONG VmxonRegionAllocated;
+    ULONG VmxonRevisionWritten;
+    ULONG VmxonAttempted;
+    ULONG VmxonSucceeded;
+
+    ULONG VmcsRegionAllocated;
+    ULONG VmcsRevisionWritten;
+    ULONG VmcsClearAttempted;
+    ULONG VmcsClearSucceeded;
+    ULONG VmcsLoadAttempted;
+    ULONG VmcsLoadSucceeded;
+
+    ULONG GuestPageAllocated;
+    ULONG GuestHltWritten;
+
+    ULONG ControlsWritten;
+    ULONG HostStateWritten;
+    ULONG GuestStateWritten;
+
+    ULONG VmwriteAttempted;
+    ULONG VmwriteSucceededCount;
+    ULONG VmwriteFailedCount;
+    ULONG VmwriteFailedField;
+    ULONG VmwriteFailedStatus;
+    ULONGLONG VmwriteFailedValue;
+
+    ULONG VmreadAttempted;
+    ULONG VmreadSucceededCount;
+    ULONG VmreadFailedCount;
+
+    ULONG VmlaunchAttempted;
+    ULONG VmlaunchSucceeded;
+    ULONG VmexitOccurred;
+    ULONG VmexitReason;
+    ULONG VmexitReasonBasic;
+    ULONG VmexitReasonValid;
+    ULONG VmexitReasonExpectedHlt;
+
+    ULONG VmInstructionErrorReadable;
+    ULONG VmInstructionError;
+
+    ULONG HltExitingRequested;
+    ULONG HltExitingEnabled;
+    ULONG PrimaryProcessorControlsFinal;
+
+    ULONGLONG GuestRipAfterExit;
+    ULONGLONG GuestRspAfterExit;
+    ULONGLONG GuestRflagsAfterExit;
+
+    ULONG VmxoffSucceeded;
+    ULONG Cr4Restored;
+
+    ULONG GuestPageFreed;
+    ULONG VmxonRegionFreed;
+    ULONG VmcsRegionFreed;
+
+    ULONG ErrorStage;
+    ULONG NtStatus;
+
+    ULONGLONG GuestPhysicalAddress;
+    ULONGLONG GuestVirtualAddress;
+    ULONGLONG GuestRip;
+    ULONGLONG GuestRsp;
+    ULONGLONG HostRip;
+    ULONGLONG HostRsp;
+
+    ULONG PinBasedReadback;
+    ULONG ExitControlsReadback;
+    ULONG EntryControlsReadback;
+    ULONG SecondaryProcessorReadback;
+    ULONG ExceptionBitmapReadback;
+    ULONG CR3TargetCountReadback;
+    ULONGLONG GuestLinkPointerReadback;
+    ULONG EntryIntrInfoReadback;
+
+    ULONG PinBasedAdjusted;
+    ULONG ExitControlsAdjusted;
+    ULONG EntryControlsAdjusted;
+
+    ULONG TertiarySupported;
+    ULONG TertiaryRawLow;
+    ULONG TertiaryRawHigh;
+    ULONG TertiaryAdjusted;
+    ULONG TertiaryReadback;
+} APPEXHYPER_VMLAUNCH_HLT_RESULT;
 
 typedef APPEXHYPER_BUILD_IDENTITY *PAPPEXHYPER_BUILD_IDENTITY;
 typedef APPEXHYPER_PING_RESULT *PAPPEXHYPER_PING_RESULT;

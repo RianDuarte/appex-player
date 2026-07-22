@@ -233,7 +233,9 @@ AppexBootfast3b2ValidateProtectedModeFlatGuestOffline(
         return FALSE;
     }
 
-    if (Guest->GuestCr3 != 0) {
+    // CR3 must be non-zero for PAE paging (hardware loads PDPTEs from CR3 on VM entry).
+    // The identity paging code sets CR3 to the GPA of the PDPT table.
+    if (Guest->GuestCr3 == 0) {
         return FALSE;
     }
 

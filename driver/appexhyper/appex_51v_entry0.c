@@ -159,7 +159,11 @@ Appex51vGetOutput(PIRP Irp, PIO_STACK_LOCATION IrpSp, PVOID* OutBuffer)
     }
 
     *OutBuffer = NULL;
+    DbgPrint("APPEX: 51V_GETOUTPUT bufLen=%lu sizeofResult=%llu\n",
+        IrpSp->Parameters.DeviceIoControl.OutputBufferLength, (ULONG64)sizeof(APPEX_51V_ENTRY0_RESULT));
     if (IrpSp->Parameters.DeviceIoControl.OutputBufferLength < sizeof(APPEX_51V_ENTRY0_RESULT)) {
+        DbgPrint("APPEX: 51V_GETOUTPUT FAILED: bufLen=%lu < sizeof=%llu\n",
+            IrpSp->Parameters.DeviceIoControl.OutputBufferLength, (ULONG64)sizeof(APPEX_51V_ENTRY0_RESULT));
         return STATUS_BUFFER_TOO_SMALL;
     }
     if (!Irp->AssociatedIrp.SystemBuffer) {
@@ -359,7 +363,20 @@ Appex51vPrepareGuestStub(
     UINT64 SharedPageVa,
     UINT32 StubPatchVariant)
 {
-    static const UCHAR code[] = { 0xFA, 0xF4, 0xEB, 0xFE };
+    // BOOTFAST-GUEST1: 32-bit protected mode guest loop (100k iterations then HLT)
+    // call $+5; pop ebx; lea edi,[ebx+0xFEB]; mov eax,100000; loop: dec eax; mov [edi],eax; jne loop; cli; hlt; jmp $-2
+    static const UCHAR code[] = {
+        0xE8,0x00,0x00,0x00,0x00,   // call $+5
+        0x5B,                         // pop ebx   (ebx = code_base + 5)
+        0x8D,0xBB,0xEB,0x0F,0x00,0x00, // lea edi,[ebx+0xFEB]  (edi = code_base + 0xFF0)
+        0xB8,0xA0,0x86,0x01,0x00,    // mov eax,100000
+        0x48,                         // dec eax
+        0x89,0x07,                    // mov [edi],eax
+        0x75,0xFB,                    // jne $-5 (loop back to dec)
+        0xFA,                         // cli
+        0xF4,                         // hlt
+        0xEB,0xFE                     // jmp $-2 (infinite loop)
+    };
     PHYSICAL_ADDRESS pa;
     UINT64 guestCodePa;
     UINT64 guestStackPa;
@@ -374,6 +391,8 @@ Appex51vPrepareGuestStub(
         Appex51vMarkValidationFailure(Result, Cpu, APPEX_51V_STEP_GUEST_CODE, 1);
         return FALSE;
     }
+    // Initialize counter storage at offset 0xFF0 within code page
+    *(volatile UINT32*)((PUCHAR)GuestCode + 0xFF0) = 0;
 
     if (SharedPageVa != 0) {
         PAPPEX_GUEST_SHARED_PAGE shm = (PAPPEX_GUEST_SHARED_PAGE)(ULONG_PTR)SharedPageVa;
@@ -1430,6 +1449,14 @@ Appex51vEntry0RunOnCurrentCpu(
             r->SharedMemoryPreparedBeforeCleanup =
                 ResourceContext->SharedMemoryResource.Prepared ? 1 : 0;
             r->SharedMemoryCaptured = 1;
+        }
+
+        if (r->VmlaunchSucceededCount == 1 && r->GuestCodeVa != 0) {
+            UINT32 guestCounter = *(volatile UINT32*)((PUCHAR)(ULONG_PTR)r->GuestCodeVa + 0xFF0);
+            UINT32 guestExpected = 0;
+            DbgPrint("APPEX: GUEST1 iterations=%lu finalCounter=%lu RIP=0x%llX RSP=0x%llX Reason=0x%llX\n",
+                100000UL - guestCounter, guestCounter,
+                r->GuestRipOnExit, r->GuestRspOnExit, r->ExitReason);
         }
 
 cleanup:

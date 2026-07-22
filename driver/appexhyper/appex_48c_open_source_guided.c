@@ -1395,7 +1395,7 @@ static NTSTATUS Appex48cRun(
     BOOLEAN Launch)
 {
     ULONG_PTR previousAffinity;
-    APPEX_48C_PAGES pages;
+    PAPPEX_48C_PAGES pages;
     BOOLEAN vmxon = FALSE;
     UINT64 cr4Original = 0;
     UINT64 revisionId;
@@ -1414,11 +1414,16 @@ static NTSTATUS Appex48cRun(
     Result->NoLaunchExecuted = Launch ? 0 : 1;
     Result->RuntimeExecuted = Launch ? 1 : 0;
 
-    RtlZeroMemory(&pages, sizeof(pages));
+    pages = (PAPPEX_48C_PAGES)ExAllocatePool2(POOL_FLAG_NON_PAGED, sizeof(APPEX_48C_PAGES), 'c84A');
+    if (!pages) {
+        Result->FailureMask |= APPEX_48C_FAIL_ALLOC;
+        return STATUS_INSUFFICIENT_RESOURCES;
+    }
+    RtlZeroMemory(pages, sizeof(*pages));
     previousAffinity = KeSetSystemAffinityThreadEx((KAFFINITY)(1ULL << KeGetCurrentProcessorNumber()));
 
     __try {
-        if (!Appex48cAllocatePages(&pages)) {
+        if (!Appex48cAllocatePages(pages)) {
             Result->FailureMask |= APPEX_48C_FAIL_ALLOC;
             status = STATUS_INSUFFICIENT_RESOURCES;
             __leave;
@@ -1428,17 +1433,17 @@ static NTSTATUS Appex48cRun(
         Result->Cr4Original = cr4Original;
         revisionId = Appex48cReadMsr(IA32_VMX_BASIC) & 0x7FFFFFFFULL;
 
-        *(UINT32 *)Appex48cAligned(pages.Vmxon) = (UINT32)revisionId;
-        *(UINT32 *)Appex48cAligned(pages.Vmcs) = (UINT32)revisionId;
-        pages.VmxonPa = Appex48cPa(Appex48cAligned(pages.Vmxon));
-        pages.VmcsPa = Appex48cPa(Appex48cAligned(pages.Vmcs));
-        Result->VmxonRegionPa = pages.VmxonPa;
-        Result->VmcsRegionPa = pages.VmcsPa;
+        *(UINT32 *)Appex48cAligned(pages->Vmxon) = (UINT32)revisionId;
+        *(UINT32 *)Appex48cAligned(pages->Vmcs) = (UINT32)revisionId;
+        pages->VmxonPa = Appex48cPa(Appex48cAligned(pages->Vmxon));
+        pages->VmcsPa = Appex48cPa(Appex48cAligned(pages->Vmcs));
+        Result->VmxonRegionPa = pages->VmxonPa;
+        Result->VmcsRegionPa = pages->VmcsPa;
 
         __writecr4(cr4Original | CR4_VMXE);
 
         Result->VmxonExecuted = 1;
-        if (__vmx_on(&pages.VmxonPa) != 0) {
+        if (__vmx_on(&pages->VmxonPa) != 0) {
             Result->FailureMask |= APPEX_48C_FAIL_VMXON;
             status = STATUS_UNSUCCESSFUL;
             __leave;
@@ -1447,7 +1452,7 @@ static NTSTATUS Appex48cRun(
         Result->VmxonSucceeded = 1;
 
         Result->VmclearExecuted = 1;
-        if (__vmx_vmclear(&pages.VmcsPa) != 0) {
+        if (__vmx_vmclear(&pages->VmcsPa) != 0) {
             Result->FailureMask |= APPEX_48C_FAIL_VMCLEAR;
             Result->VmInstructionError = Appex48cReadVmInstructionError();
             status = STATUS_UNSUCCESSFUL;
@@ -1456,7 +1461,7 @@ static NTSTATUS Appex48cRun(
         Result->VmclearSucceeded = 1;
 
         Result->VmptrldExecuted = 1;
-        if (__vmx_vmptrld(&pages.VmcsPa) != 0) {
+        if (__vmx_vmptrld(&pages->VmcsPa) != 0) {
             Result->FailureMask |= APPEX_48C_FAIL_VMPTRLD;
             Result->VmInstructionError = Appex48cReadVmInstructionError();
             status = STATUS_UNSUCCESSFUL;
@@ -1548,7 +1553,7 @@ static NTSTATUS Appex48cRun(
     }
 
     if (vmxon) {
-        (VOID)__vmx_vmclear(&pages.VmcsPa);
+        (VOID)__vmx_vmclear(&pages->VmcsPa);
         __vmx_off();
         Result->VmxoffExecuted = 1;
         Result->VmxoffSucceeded = 1;
@@ -1580,7 +1585,8 @@ static NTSTATUS Appex48cRun(
         }
     }
 
-    Appex48cFreePages(&pages);
+    Appex48cFreePages(pages);
+    ExFreePoolWithTag(pages, 'c84A');
     KeRevertToUserAffinityThreadEx(previousAffinity);
     return status;
 }

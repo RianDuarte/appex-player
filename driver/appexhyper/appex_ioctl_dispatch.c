@@ -42,6 +42,11 @@
 #include "inc/appex_bootfast_vmx.h"
 #include "inc/appex_bootfast_3c_runtime_preflight.h"
 #include "inc/appex_build_identity.h"
+#include "inc/appex_0x90c_vmxon_off.h"
+#include "inc/appex_0x90e_vmcs_alloc.h"
+#include "inc/appex_0x90f_vmcs_write_hlt.h"
+#include "inc/appex_0x910_vmlaunch_hlt.h"
+#include "..\..\shared\appexhyper\appexhyper_contract.h"
 #include "inc/appex_legacy_runtime_guard.h"
 
 // ===========================================================================
@@ -572,6 +577,8 @@ extern void Appex5cSetRuntimeEnabled(int enabled);
 // ===========================================================================
 // IOCTL handler functions (extracted from AppexDeviceControl in driver.c)
 // ===========================================================================
+
+#pragma auto_inline(off)
 
 // ----- IOCTL_APPEX_PING -----
 static NTSTATUS Handle_PING(
@@ -4817,16 +4824,24 @@ static NTSTATUS Handle_BOOTFAST_3B2_VMLAUNCH_1HLT(
     ULONG inputLength, ULONG outputLength, ULONG* bytesReturned)
 {
     NTSTATUS status;
+    PAPPEX_BOOTFAST_3B2_INPUT inputCopy = NULL;
+    APPEX_BOOTFAST_3B2_INPUT stackInput;
     PAPPEX_BOOTFAST_3B2_RUNTIME_RESULT r;
+    PVOID inputBuffer = Irp->AssociatedIrp.SystemBuffer;
     PVOID outputBuffer = Irp->AssociatedIrp.SystemBuffer;
     UNREFERENCED_PARAMETER(DeviceObject);
     UNREFERENCED_PARAMETER(ioctlCode);
-    UNREFERENCED_PARAMETER(inputLength);
     UNREFERENCED_PARAMETER(outputLength);
+
+    RtlZeroMemory(&stackInput, sizeof(stackInput));
+    if (inputBuffer != NULL && inputLength >= sizeof(stackInput)) {
+        RtlCopyMemory(&stackInput, inputBuffer, sizeof(stackInput));
+        inputCopy = &stackInput;
+    }
 
     status = AppexGetBufferedOutput(Irp, IrpSp, sizeof(APPEX_BOOTFAST_3B2_RUNTIME_RESULT), (PVOID*)&r);
     if (NT_SUCCESS(status)) {
-        AppexFill3b2LegacyBlocked(r);
+        status = AppexBootfast3b2HandleIoctl(inputCopy, inputLength, r);
         *bytesReturned = sizeof(APPEX_BOOTFAST_3B2_RUNTIME_RESULT);
     }
     return status;
@@ -5043,6 +5058,8 @@ NTSTATUS AppexDispatchIoctl(
     PIO_STACK_LOCATION IrpSp, ULONG ioctlCode,
     ULONG inputLength, ULONG outputLength, ULONG* bytesReturned)
 {
+    DbgPrint("APPEX: DISPATCH IOCTL=0x%08lX inLen=%lu outLen=%lu\n",
+        ioctlCode, inputLength, outputLength);
     switch (ioctlCode) {
         case IOCTL_APPEX_PING:
             return Handle_PING(DeviceObject, Irp, IrpSp, ioctlCode, inputLength, outputLength, bytesReturned);
@@ -5460,8 +5477,18 @@ NTSTATUS AppexDispatchIoctl(
             return Handle_5E_VMCS_ALLOC(DeviceObject, Irp, IrpSp, ioctlCode, inputLength, outputLength, bytesReturned);
         case IOCTL_APPEX_5E2_VMCS_ALLOC:
             return Handle_5E2_VMCS_ALLOC(DeviceObject, Irp, IrpSp, ioctlCode, inputLength, outputLength, bytesReturned);
+        case IOCTL_APPEXHYPER_VMXON_OFF_ENABLED_ONCE:
+            return HandleAppexHyperVmxonOffEnabledOnce(DeviceObject, Irp, IrpSp, ioctlCode, inputLength, outputLength, bytesReturned);
+        case IOCTL_APPEXHYPER_VMCS_ALLOC_LOAD_ONCE:
+            return HandleAppexHyperVmcsAllocLoadOnce(DeviceObject, Irp, IrpSp, ioctlCode, inputLength, outputLength, bytesReturned);
+        case IOCTL_APPEXHYPER_VMCS_WRITE_HLT_STATE_ONCE:
+            return HandleAppexHyperVmcsWriteHltStateOnce(DeviceObject, Irp, IrpSp, ioctlCode, inputLength, outputLength, bytesReturned);
+        case IOCTL_APPEXHYPER_VMLAUNCH_HLT_ONCE:
+            return HandleAppexHyperVmlaunchHltOnce(DeviceObject, Irp, IrpSp, ioctlCode, inputLength, outputLength, bytesReturned);
         default:
             *bytesReturned = 0;
             return STATUS_INVALID_DEVICE_REQUEST;
     }
 }
+
+#pragma auto_inline(on)

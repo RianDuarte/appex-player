@@ -1,0 +1,86 @@
+#include <cstdio>
+#include <cstdint>
+#pragma pack(push, 4)
+typedef struct _APPEX_BOOTFAST_3B2_RUNTIME_RESULT {
+    uint32_t Version;
+    uint32_t Size;
+    uint32_t GateInitial;
+    uint32_t HardBlockInitial;
+    uint32_t CpuIndex;
+    uint32_t PassiveLevelObserved;
+    uint32_t AffinityPinned;
+    uint32_t GuestContractValid;
+    uint32_t VmcsPreflightValid;
+    uint32_t HostVaRipRspBlocked;
+    uint32_t HostStateReuseBlocked;
+    uint32_t VmxonAttempted;
+    uint32_t VmxonSucceeded;
+    uint32_t VmcsAllocated;
+    uint32_t VmclearAttempted;
+    uint32_t VmclearSucceeded;
+    uint32_t VmptrldAttempted;
+    uint32_t VmptrldSucceeded;
+    uint32_t GuestMemoryAllocated;
+    uint32_t GuestGdtInstalled;
+    uint32_t GuestTssInstalled;
+    uint32_t Guest1HltInstalled;
+    uint32_t VmwriteAttempted;
+    uint32_t VmwriteSucceeded;
+    uint32_t VmwriteFailedCount;
+    uint32_t VmlaunchAttempted;
+    uint32_t VmlaunchSucceeded;
+    uint32_t VmexitObserved;
+    uint32_t VmexitReason;
+    uint32_t HltExitObserved;
+    uint32_t VmresumeAttempted;
+    uint32_t LoopEntered;
+    uint32_t FourHltUsed;
+    uint32_t VmxoffAttempted;
+    uint32_t VmxoffSucceeded;
+    uint32_t CleanupStarted;
+    uint32_t CleanupCompleted;
+    uint32_t ResourcesFreed;
+    uint32_t GateFinal;
+    uint32_t HardBlockFinal;
+    int32_t Status;
+    uint32_t AbortReason;
+    uint64_t VmInstructionError;
+    uint64_t ExitQualification;
+    uint64_t GuestRip;
+    uint64_t GuestRsp;
+    uint64_t GuestCr0;
+    uint64_t GuestCr3;
+    uint64_t GuestCr4;
+    uint64_t GuestEfer;
+    uint64_t Cr0Fixed0;
+    uint64_t Cr0Fixed1;
+    uint64_t Cr4Fixed0;
+    uint64_t Cr4Fixed1;
+    uint64_t GuestCr0Raw;
+    uint64_t GuestCr0Fixed;
+    uint64_t GuestCr4Raw;
+    uint64_t GuestCr4Fixed;
+    uint32_t GuestCsAccessRights;
+    uint32_t GuestDsAccessRights;
+    uint32_t GuestEsAccessRights;
+    uint32_t GuestSsAccessRights;
+    uint32_t GuestTrAccessRights;
+    uint32_t GuestLdtrAccessRights;
+    uint64_t GuestGdtrBase;
+    uint64_t GuestIdtrBase;
+    uint16_t GuestGdtrLimit;
+    uint16_t GuestIdtrLimit;
+    uint32_t GuestStateDiagValid;
+    uint32_t GuestStateDiagBlockedReason;
+    uint32_t IdentityPagingInstalled;
+    uint32_t IdentityPagingValid;
+    uint64_t Pml4Gpa;
+    uint64_t PdptGpa;
+    uint64_t PdGpa;
+    uint64_t IdentitySize;
+} APPEX_BOOTFAST_3B2_RUNTIME_RESULT;
+#pragma pack(pop)
+int main() {
+    printf("sizeof=%llu\n", (unsigned long long)sizeof(APPEX_BOOTFAST_3B2_RUNTIME_RESULT));
+    return 0;
+}

@@ -54,14 +54,14 @@
       <WarningLevel>Level4</WarningLevel>
       <TreatWarningAsError>false</TreatWarningAsError>
       <PreprocessorDefinitions>_AMD64_;AMD64;_WIN64;WIN64;_KERNEL_MODE;%(PreprocessorDefinitions)</PreprocessorDefinitions>
-      <AdditionalIncludeDirectories>$(ProjectDir)inc;C:\Program Files (x86)\Windows Kits\10\Include\10.0.28000.0\km;C:\Program Files (x86)\Windows Kits\10\Include\10.0.28000.0\shared;C:\Program Files (x86)\Windows Kits\10\Include\10.0.28000.0\um;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>$(ProjectDir)inc;$(ProjectDir)backend;$(ProjectDir)backend\hyperplatform\inc;C:\Program Files (x86)\Windows Kits\10\Include\10.0.28000.0\km;C:\Program Files (x86)\Windows Kits\10\Include\10.0.28000.0\shared;C:\Program Files (x86)\Windows Kits\10\Include\10.0.28000.0\um;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
       <BufferSecurityCheck>false</BufferSecurityCheck>
     </ClCompile>
     <Link>
       <SubSystem>Native</SubSystem>
       <Driver>Driver</Driver>
       <EntryPointSymbol>DriverEntry</EntryPointSymbol>
-      <AdditionalDependencies>$(IntDir)vmx_helpers.obj;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalDependencies>$(IntDir)vmx_helpers.obj;$(IntDir)hp_x64.obj;%(AdditionalDependencies)</AdditionalDependencies>
     </Link>
   </ItemDefinitionGroup>
 
@@ -70,13 +70,14 @@
       <WarningLevel>Level4</WarningLevel>
       <TreatWarningAsError>false</TreatWarningAsError>
       <PreprocessorDefinitions>_AMD64_;AMD64;_WIN64;WIN64;_KERNEL_MODE;%(PreprocessorDefinitions)</PreprocessorDefinitions>
-      <AdditionalIncludeDirectories>$(ProjectDir)inc;C:\Program Files (x86)\Windows Kits\10\Include\10.0.28000.0\km;C:\Program Files (x86)\Windows Kits\10\Include\10.0.28000.0\shared;C:\Program Files (x86)\Windows Kits\10\Include\10.0.28000.0\um;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>$(ProjectDir)inc;$(ProjectDir)backend;$(ProjectDir)backend\hyperplatform\inc;C:\Program Files (x86)\Windows Kits\10\Include\10.0.28000.0\km;C:\Program Files (x86)\Windows Kits\10\Include\10.0.28000.0\shared;C:\Program Files (x86)\Windows Kits\10\Include\10.0.28000.0\um;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
       <BufferSecurityCheck>false</BufferSecurityCheck>
     </ClCompile>
     <Link>
       <SubSystem>Native</SubSystem>
       <Driver>Driver</Driver>
       <EntryPointSymbol>DriverEntry</EntryPointSymbol>
+      <AdditionalDependencies>$(IntDir)hp_x64.obj;%(AdditionalDependencies)</AdditionalDependencies>
     </Link>
   </ItemDefinitionGroup>
 
@@ -124,7 +125,7 @@
     <ClCompile Include="appex_bootfast_3b2_identity_paging.c" />
     <ClCompile Include="appex_bootfast_3b2_runtime.c" />
     <ClCompile Include="appex_bootfast_3b2_vmcs_audit.c" />
-    <ClCompile Include="appex_bootfast_3b3_vmcs_audit.c" />
+    <!-- <ClCompile Include="appex_bootfast_3b3_vmcs_audit.c" /> -->
     <ClCompile Include="appex_bootfast_3b2_vmcs_plan.c" />
     <ClCompile Include="appex_bootfast_3b2_vmentry_diag.c" />
     <ClCompile Include="appex_bootfast_3c_minimal_vmcs.c" />
@@ -137,12 +138,20 @@
     <ClCompile Include="appex_ref_ept.c" />
     <ClCompile Include="appex_ref_vmcs.c" />
     <ClCompile Include="appex_ref_vmx.c" />
+    <ClCompile Include="appex_vmcs_dump.c" />
     <ClCompile Include="appex_ref_vmx_lifecycle.c" />
     <ClCompile Include="appex_vcpu_lifecycle.c" />
     <ClCompile Include="appex_vmx_metadata.c" />
     <ClCompile Include="oss\hyperplatform_adapter\appex_hyperplatform_adapter.c" />
     <ClCompile Include="oss\hyperplatform_adapter\appex_hyperplatform_bridge.c" />
     <ClCompile Include="oss\hyperplatform_subset\appex_hyperplatform_subset.c" />
+    <ClCompile Include="appex_0x90c_vmxon_off.c" />
+    <ClCompile Include="appex_0x90e_vmcs_alloc.c" />
+    <ClCompile Include="appex_0x90f_vmcs_write_hlt.c" />
+    <ClCompile Include="appex_0x910_vmlaunch_hlt.c" />
+    <ClCompile Include="backend\hyperplatform_backend.cpp" />
+    <ClCompile Include="backend\hyperplatform\hp_core.cpp" />
+    <ClCompile Include="backend\hyperplatform\hp_ept.cpp" />
   </ItemGroup>
 
   <ItemGroup>
@@ -203,6 +212,10 @@
     <ClInclude Include="inc\appex_hyperplatform_bridge.h" />
     <ClInclude Include="oss\hyperplatform_subset\include\hp_common_subset.h" />
     <ClInclude Include="oss\hyperplatform_subset\include\hp_ia32_type_subset.h" />
+    <ClInclude Include="inc\appex_0x90c_vmxon_off.h" />
+    <ClInclude Include="inc\appex_0x90e_vmcs_alloc.h" />
+    <ClInclude Include="inc\appex_0x90f_vmcs_write_hlt.h" />
+    <ClInclude Include="inc\appex_0x910_vmlaunch_hlt.h" />
   </ItemGroup>
 
   <ItemGroup>
@@ -215,6 +228,7 @@
     <Exec Command="ml64.exe /Fo &quot;$(IntDir)vmx_helpers.obj&quot; /c &quot;$(ProjectDir)vmx_helpers.asm&quot;" />
     <Exec Command="ml64.exe /Fo &quot;$(IntDir)appex_54_vmx_entry_stub.obj&quot; /c &quot;$(ProjectDir)appex_54_vmx_entry_stub.asm&quot;" />
     <Exec Command="ml64.exe /Fo &quot;$(IntDir)vmx_asm.obj&quot; /c &quot;$(ProjectDir)vmx_asm.asm&quot;" />
+    <Exec Command="ml64.exe /Fo &quot;$(IntDir)hp_x64.obj&quot; /c &quot;$(ProjectDir)backend\hyperplatform\hp_x64.asm&quot;" />
   </Target>
 
   <!-- BOOTFAST-5E-BUILD-LINK-FIX2: Manual link step for WDK environments where
@@ -225,7 +239,7 @@
       <_KmLibPath>C:\Program Files (x86)\Windows Kits\10\Lib\10.0.28000.0\km\x64</_KmLibPath>
       <_ObjList>@(ClCompile->'$(IntDir)%(Filename).obj', ' ')</_ObjList>
     </PropertyGroup>
-    <Exec Command="link.exe /nologo /driver /subsystem:native /entry:DriverEntry /out:&quot;$(OutDir)$(TargetName).sys&quot; /pdb:&quot;$(OutDir)$(ProjectName).pdb&quot; &quot;$(_KmLibPath)\ntoskrnl.lib&quot; &quot;$(_KmLibPath)\hal.lib&quot; &quot;$(_KmLibPath)\wmilib.lib&quot; $(_ObjList) $(IntDir)vmx_helpers.obj $(IntDir)appex_54_vmx_entry_stub.obj $(IntDir)vmx_asm.obj" />
+    <Exec Command="link.exe /nologo /driver /subsystem:native /entry:DriverEntry /out:&quot;$(OutDir)$(TargetName).sys&quot; /pdb:&quot;$(OutDir)$(ProjectName).pdb&quot; &quot;$(_KmLibPath)\ntoskrnl.lib&quot; &quot;$(_KmLibPath)\hal.lib&quot; &quot;$(_KmLibPath)\wmilib.lib&quot; $(_ObjList) $(IntDir)vmx_helpers.obj $(IntDir)appex_54_vmx_entry_stub.obj $(IntDir)vmx_asm.obj $(IntDir)hp_x64.obj" />
   </Target>
 
   <Target Name="CleanManualLink" AfterTargets="Clean">

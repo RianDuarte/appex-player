@@ -77,8 +77,6 @@ AppexBootfast3b2InstallIdentityPagingTables(
     _In_ UINT64 GuestMemoryBaseGpa
 )
 {
-    UINT64 pml4Entry;
-    UINT64 pdptEntry;
     UINT64 pdEntry;
     PUCHAR pml4Dest, pdptDest, pdDest;
     UINT64 pml4Offset, pdptOffset, pdOffset;
@@ -114,24 +112,24 @@ AppexBootfast3b2InstallIdentityPagingTables(
     AppexBootfastZeroMemory(pdDest, APPEX_BOOTFAST_3B2_PAGE_SIZE);
 
     // Compute page table indices for identity mapping based on GuestPhysicalBase.
-    // PML4 index = (PhysBase >> 39) & 0x1FF
-    // PDPT index = (PhysBase >> 30) & 0x1FF
-    // PD index   = (PhysBase >> 21) & 0x1FF
+    // The guest runs in PAE mode (CR4.PAE=1, EFER.LME=0), which uses a 3-level
+    // hierarchy: PDPT (4 entries at CR3) -> PD (512 entries) -> 2MB pages.
+    // No PML4 level in PAE mode. We write all 4 PDPT entries (indices 0-3) to
+    // ensure VM-entry PDPTE validation passes (all must be Present).
     {
         UINT64 physBase = Layout->GuestPhysicalBase;
-        UINT64 pml4Idx = (physBase >> 39) & 0x1FF;
-        UINT64 pdptIdx = (physBase >> 30) & 0x1FF;
         UINT64 pdIdx   = (physBase >> 21) & 0x1FF;
         UINT64 pdBase  = physBase & ~(UINT64)(APPEX_BOOTFAST_3B2_PAGE_2MB - 1);
+        UINT64 i;
 
-        pml4Entry = Layout->PdptGpa | APPEX_BOOTFAST_3B2_PML4_ENTRY_FLAGS;
-        *((UINT64*)pml4Dest + pml4Idx) = pml4Entry;
-        Layout->EntriesWritten++;
+        // Write all 4 PDPT entries (indices 0-3) pointing to the same PD.
+        // In PAE mode, CR3 points to a 32-byte PDPT; entries are indexed by VA[31:30].
+        for (i = 0; i < 4; i++) {
+            *((UINT64*)pml4Dest + i) = Layout->PdGpa | APPEX_BOOTFAST_3B2_PML4_ENTRY_FLAGS;
+            Layout->EntriesWritten++;
+        }
 
-        pdptEntry = Layout->PdGpa | APPEX_BOOTFAST_3B2_PDPT_ENTRY_FLAGS;
-        *((UINT64*)pdptDest + pdptIdx) = pdptEntry;
-        Layout->EntriesWritten++;
-
+        // Write PDE with PS=1 for 2MB identity page.
         pdEntry = pdBase | APPEX_BOOTFAST_3B2_PD_2MB_FLAGS;
         *((UINT64*)pdDest + pdIdx) = pdEntry;
         Layout->EntriesWritten++;

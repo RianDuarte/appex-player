@@ -1,0 +1,303 @@
+Opened log file 'C:\Users\Rian\Desktop\appex player\docs\bootfast\forensics\VMLAUNCH-HLT1\windbg_analysis.txt'
+
+************* Preparing the environment for Debugger Extensions Gallery repositories **************
+   ExtensionRepository : Implicit
+   UseExperimentalFeatureForNugetShare : true
+   AllowNugetExeUpdate : true
+   NonInteractiveNuget : true
+   AllowNugetMSCredentialProviderInstall : true
+   AllowParallelInitializationOfLocalRepositories : true
+   EnableRedirectToChakraJsProvider : false
+
+   -- Configuring repositories
+      ----> Repository : LocalInstalled, Enabled: true
+      ----> Repository : UserExtensions, Enabled: true
+
+>>>>>>>>>>>>> Preparing the environment for Debugger Extensions Gallery repositories completed, duration 0.000 seconds
+
+************* Waiting for Debugger Extensions Gallery to Initialize **************
+
+>>>>>>>>>>>>> Waiting for Debugger Extensions Gallery to Initialize completed, duration 0.016 seconds
+   ----> Repository : UserExtensions, Enabled: true, Packages count: 0
+   ----> Repository : LocalInstalled, Enabled: true, Packages count: 30
+
+Microsoft (R) Windows Debugger Version 10.0.28000.1839 AMD64
+Copyright (c) Microsoft Corporation. All rights reserved.
+
+
+Loading Dump File [C:\Users\Rian\Desktop\appex player\docs\bootfast\forensics\VMLAUNCH-HLT1\071026-9703-01.dmp]
+Mini Kernel Dump File: Only registers and stack trace are available
+
+Symbol search path is: srv*
+Executable search path is: 
+NatVis script successfully loaded from 'C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\Visualizers\atlmfc.natvis'
+NatVis script successfully loaded from 'C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\Visualizers\concurrency.natvis'
+NatVis script successfully loaded from 'C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\Visualizers\cpp_rest.natvis'
+NatVis script successfully loaded from 'C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\Visualizers\Kernel.natvis'
+NatVis script successfully loaded from 'C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\Visualizers\ObjectiveC.natvis'
+NatVis script successfully loaded from 'C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\Visualizers\stl.natvis'
+NatVis script successfully loaded from 'C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\Visualizers\Usb4Kd.natvis'
+NatVis script successfully loaded from 'C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\Visualizers\Windows.Data.Json.natvis'
+NatVis script successfully loaded from 'C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\Visualizers\Windows.Devices.Geolocation.natvis'
+NatVis script successfully loaded from 'C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\Visualizers\Windows.Devices.Sensors.natvis'
+NatVis script successfully loaded from 'C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\Visualizers\Windows.Media.natvis'
+NatVis script successfully loaded from 'C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\Visualizers\windows.natvis'
+NatVis script successfully loaded from 'C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\Visualizers\winrt.natvis'
+Windows 10 Kernel Version 22621 MP (20 procs) Free x64
+Product: WinNt, suite: TerminalServer SingleUserTS
+Kernel base = 0xfffff803`60a00000 PsLoadedModuleList = 0xfffff803`616134a0
+Debug session time: Fri Jul 10 02:59:36.629 2026 (UTC - 3:00)
+System Uptime: 0 days 1:19:22.230
+Loading Kernel Symbols
+..
+
+Press ctrl-c (cdb, kd, ntsd) or ctrl-break (windbg) to abort symbol loads that take too long.
+Run !sym noisy before .reload to track down problems loading symbols.
+
+.............................................................
+................................................................
+................................................................
+.................................
+Loading User Symbols
+PEB is paged out (Peb.Ldr = 00000019`5d2a2018).  Type ".hh dbgerr001" for details
+Loading unloaded module list
+......................
+For analysis of this file, run !analyze -v
+2: kd> !analyze -v; kb; lmvm appexhyper; q
+Loading Kernel Symbols
+...............................................................
+................................................................
+................................................................
+.................................
+Loading User Symbols
+PEB is paged out (Peb.Ldr = 00000019`5d2a2018).  Type ".hh dbgerr001" for details
+Loading unloaded module list
+......................
+*******************************************************************************
+*                                                                             *
+*                        Bugcheck Analysis                                    *
+*                                                                             *
+*******************************************************************************
+
+SYSTEM_SERVICE_EXCEPTION (3b)
+An exception happened while executing a system service routine.
+Arguments:
+Arg1: 00000000c0000005, Exception code that caused the BugCheck
+Arg2: fffff803c01a2d44, Address of the instruction which caused the BugCheck
+Arg3: fffffb0f61dceac0, Address of the context record for the exception that caused the BugCheck
+Arg4: 0000000000000000, zero.
+
+Debugging Details:
+------------------
+
+*** WARNING: Unable to verify timestamp for appexhyper.sys
+
+KEY_VALUES_STRING: 1
+
+    Key  : Analysis.CPU.mSec
+    Value: 109
+
+    Key  : Analysis.Elapsed.mSec
+    Value: 3577
+
+    Key  : Analysis.IO.Other.Mb
+    Value: 0
+
+    Key  : Analysis.IO.Read.Mb
+    Value: 1
+
+    Key  : Analysis.IO.Write.Mb
+    Value: 0
+
+    Key  : Analysis.Init.CPU.mSec
+    Value: 93
+
+    Key  : Analysis.Init.Elapsed.mSec
+    Value: 6579
+
+    Key  : Analysis.Memory.CommitPeak.Mb
+    Value: 79
+
+    Key  : Analysis.Version.DbgEng
+    Value: 10.0.28000.1839
+
+    Key  : Analysis.Version.Description
+    Value: 10.2506.23.01 amd64fre
+
+    Key  : Analysis.Version.Ext
+    Value: 1.2506.23.1
+
+    Key  : Bugcheck.Code.LegacyAPI
+    Value: 0x3b
+
+    Key  : Bugcheck.Code.TargetModel
+    Value: 0x3b
+
+    Key  : Dump.Attributes.AsUlong
+    Value: 0x1008
+
+    Key  : Dump.Attributes.DiagDataWrittenToHeader
+    Value: 1
+
+    Key  : Dump.Attributes.ErrorCode
+    Value: 0x0
+
+    Key  : Dump.Attributes.KernelGeneratedTriageDump
+    Value: 1
+
+    Key  : Dump.Attributes.LastLine
+    Value: Dump completed successfully.
+
+    Key  : Dump.Attributes.ProgressPercentage
+    Value: 0
+
+    Key  : Failure.Bucket
+    Value: AV_appexhyper!unknown_function
+
+    Key  : Failure.Exception.IP.Address
+    Value: 0xfffff803c01a2d44
+
+    Key  : Failure.Exception.IP.Module
+    Value: appexhyper
+
+    Key  : Failure.Exception.IP.Offset
+    Value: 0x2d44
+
+    Key  : Failure.Hash
+    Value: {052897f0-323d-94d4-d764-0532bc7c7af9}
+
+    Key  : WER.System.BIOSRevision
+    Value: 1.33.0.0
+
+
+BUGCHECK_CODE:  3b
+
+BUGCHECK_P1: c0000005
+
+BUGCHECK_P2: fffff803c01a2d44
+
+BUGCHECK_P3: fffffb0f61dceac0
+
+BUGCHECK_P4: 0
+
+FILE_IN_CAB:  071026-9703-01.dmp
+
+DUMP_FILE_ATTRIBUTES: 0x1008
+  Kernel Generated Triage Dump
+
+FAULTING_THREAD:  ffffd4010a4a0080
+
+CONTEXT:  fffffb0f61dceac0 -- (.cxr 0xfffffb0f61dceac0)
+.cxr 0xfffffb0f61dceac0
+rax=0000000000000057 rbx=000000000401e1f2 rcx=fffbfffe0401ffff
+rdx=0000000000000040 rsi=0000000000001000 rdi=ffffd4010d6fd000
+rip=fffff803c01a2d44 rsp=fffffb0f61dcf4e0 rbp=fffffb0f61dcf701
+ r8=ffffd4010ea9a540  r9=ffffd4010d534001 r10=ffffd40105d93d00
+r11=0000000000001001 r12=ffffd4010b9f9000 r13=0000000000001000
+r14=ffffd4010ea9a540 r15=0000000000000000
+iopl=0         nv up ei ng nz ac po cy
+cs=0010  ss=0018  ds=002b  es=002b  fs=0053  gs=002b             efl=00050297
+appexhyper+0x2d44:
+fffff803`c01a2d44 488b040a        mov     rax,qword ptr [rdx+rcx] ds:002b:fffbfffe`0402003f=????????????????
+.cxr
+Resetting default scope
+
+BLACKBOXBSD: 1 (!blackboxbsd)
+
+
+BLACKBOXNTFS: 1 (!blackboxntfs)
+
+
+BLACKBOXPNP: 1 (!blackboxpnp)
+
+
+BLACKBOXWINLOGON: 1 (!blackboxwinlogon)
+
+
+CUSTOMER_CRASH_COUNT:  1
+
+PROCESS_NAME:  test_vmlaunch_
+
+STACK_TEXT:  
+fffffb0f`61dcf4e0 00000000`00002004     : 00000000`ffffffff ffffd401`0ea9a540 00000000`0000060c 00000001`00000001 : appexhyper+0x2d44
+fffffb0f`61dcf4e8 00000000`ffffffff     : ffffd401`0ea9a540 00000000`0000060c 00000001`00000001 00000000`00000001 : 0x2004
+fffffb0f`61dcf4f0 ffffd401`0ea9a540     : 00000000`0000060c 00000001`00000001 00000000`00000001 00000000`00b50ef8 : 0xffffffff
+fffffb0f`61dcf4f8 00000000`0000060c     : 00000001`00000001 00000000`00000001 00000000`00b50ef8 bfebfbff`7ffafbbf : 0xffffd401`0ea9a540
+fffffb0f`61dcf500 00000001`00000001     : 00000000`00000001 00000000`00b50ef8 bfebfbff`7ffafbbf ffffd401`0d534000 : 0x60c
+fffffb0f`61dcf508 00000000`00000001     : 00000000`00b50ef8 bfebfbff`7ffafbbf ffffd401`0d534000 ffffd401`0b9f9000 : 0x00000001`00000001
+fffffb0f`61dcf510 00000000`00b50ef8     : bfebfbff`7ffafbbf ffffd401`0d534000 ffffd401`0b9f9000 00000003`8befd000 : 0x1
+fffffb0f`61dcf518 bfebfbff`7ffafbbf     : ffffd401`0d534000 ffffd401`0b9f9000 00000003`8befd000 00000000`00000000 : 0xb50ef8
+fffffb0f`61dcf520 ffffd401`0d534000     : ffffd401`0b9f9000 00000003`8befd000 00000000`00000000 00000000`00000000 : 0xbfebfbff`7ffafbbf
+fffffb0f`61dcf528 ffffd401`0b9f9000     : 00000003`8befd000 00000000`00000000 00000000`00000000 ffffd401`0d6fd000 : 0xffffd401`0d534000
+fffffb0f`61dcf530 00000003`8befd000     : 00000000`00000000 00000000`00000000 ffffd401`0d6fd000 ffffd401`0a244000 : 0xffffd401`0b9f9000
+fffffb0f`61dcf538 00000000`00000000     : 00000000`00000000 ffffd401`0d6fd000 ffffd401`0a244000 e601a32f`9fb00057 : 0x00000003`8befd000
+
+
+SYMBOL_NAME:  appexhyper+2d44
+
+MODULE_NAME: appexhyper
+
+IMAGE_NAME:  appexhyper.sys
+
+STACK_COMMAND: .cxr 0xfffffb0f61dceac0 ; kb
+
+BUCKET_ID_FUNC_OFFSET:  2d44
+
+FAILURE_BUCKET_ID:  AV_appexhyper!unknown_function
+
+OSPLATFORM_TYPE:  x64
+
+OSNAME:  Windows 10
+
+FAILURE_ID_HASH:  {052897f0-323d-94d4-d764-0532bc7c7af9}
+
+Followup:     MachineOwner
+---------
+
+ # RetAddr               : Args to Child                                                           : Call Site
+00 fffff803`60e2c4e9     : 00000000`0000003b 00000000`c0000005 fffff803`c01a2d44 fffffb0f`61dceac0 : nt!KeBugCheckEx
+01 fffff803`60e2b5fc     : fffffb0f`00000001 fffff803`00000001 fffff803`00000000 fffffb0f`61dcf2a8 : nt!KiBugCheckDispatch+0x69
+02 fffff803`60e21f4f     : fffffb0f`61dceac0 fffffb0f`61dce380 fffff803`60a00000 fffff803`60e2bbe5 : nt!KiSystemServiceHandler+0x7c
+03 fffff803`60caf3b3     : fffffb0f`61dcf940 fffffb0f`61dcf2a8 fffff803`60e2bbe5 fffff803`60aee13c : nt!RtlpExecuteHandlerForException+0xf
+04 fffff803`60d0982e     : ffffffff`ffffffff fffffb0f`61dcf350 fffffb0f`61dcf350 fffffb0f`61dceac0 : nt!RtlDispatchException+0x2f3
+05 fffff803`60e2c63c     : fffffb0f`61dcf430 00000000`00000000 00000000`00000000 00000000`00000000 : nt!KiDispatchException+0x1ae
+06 fffff803`60e27583     : 00000000`00000000 00000000`00000000 00000000`00000000 ffffd401`107792d0 : nt!KiExceptionDispatch+0x13c
+07 fffff803`c01a2d44     : 00000000`00002004 00000000`ffffffff ffffd401`0ea9a540 00000000`0000060c : nt!KiGeneralProtectionFault+0x343
+08 00000000`00002004     : 00000000`ffffffff ffffd401`0ea9a540 00000000`0000060c 00000001`00000001 : appexhyper+0x2d44
+09 00000000`ffffffff     : ffffd401`0ea9a540 00000000`0000060c 00000001`00000001 00000000`00000001 : 0x2004
+0a ffffd401`0ea9a540     : 00000000`0000060c 00000001`00000001 00000000`00000001 00000000`00b50ef8 : 0xffffffff
+0b 00000000`0000060c     : 00000001`00000001 00000000`00000001 00000000`00b50ef8 bfebfbff`7ffafbbf : 0xffffd401`0ea9a540
+0c 00000001`00000001     : 00000000`00000001 00000000`00b50ef8 bfebfbff`7ffafbbf ffffd401`0d534000 : 0x60c
+0d 00000000`00000001     : 00000000`00b50ef8 bfebfbff`7ffafbbf ffffd401`0d534000 ffffd401`0b9f9000 : 0x00000001`00000001
+0e 00000000`00b50ef8     : bfebfbff`7ffafbbf ffffd401`0d534000 ffffd401`0b9f9000 00000003`8befd000 : 0x1
+0f bfebfbff`7ffafbbf     : ffffd401`0d534000 ffffd401`0b9f9000 00000003`8befd000 00000000`00000000 : 0xb50ef8
+10 ffffd401`0d534000     : ffffd401`0b9f9000 00000003`8befd000 00000000`00000000 00000000`00000000 : 0xbfebfbff`7ffafbbf
+11 ffffd401`0b9f9000     : 00000003`8befd000 00000000`00000000 00000000`00000000 ffffd401`0d6fd000 : 0xffffd401`0d534000
+12 00000003`8befd000     : 00000000`00000000 00000000`00000000 ffffd401`0d6fd000 ffffd401`0a244000 : 0xffffd401`0b9f9000
+13 00000000`00000000     : 00000000`00000000 ffffd401`0d6fd000 ffffd401`0a244000 e601a32f`9fb00057 : 0x00000003`8befd000
+Browse full module list
+start             end                 module name
+fffff803`c01a0000 fffff803`c01ac000   appexhyper T (no symbols)           
+    Loaded symbol image file: appexhyper.sys
+    Image path: appexhyper.sys
+    Image name: appexhyper.sys
+    Browse all global symbols  functions  data  Symbol Reload
+    Timestamp:        Fri Jul 10 02:59:22 2026 (6A508A3A)
+    CheckSum:         000162B4
+    ImageSize:        0000C000
+    Translations:     0000.04b0 0000.04e4 0409.04b0 0409.04e4
+    Information from resource tables:
+quit:
+NatVis script unloaded from 'C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\Visualizers\atlmfc.natvis'
+NatVis script unloaded from 'C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\Visualizers\concurrency.natvis'
+NatVis script unloaded from 'C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\Visualizers\cpp_rest.natvis'
+NatVis script unloaded from 'C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\Visualizers\Kernel.natvis'
+NatVis script unloaded from 'C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\Visualizers\ObjectiveC.natvis'
+NatVis script unloaded from 'C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\Visualizers\stl.natvis'
+NatVis script unloaded from 'C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\Visualizers\Usb4Kd.natvis'
+NatVis script unloaded from 'C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\Visualizers\Windows.Data.Json.natvis'
+NatVis script unloaded from 'C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\Visualizers\Windows.Devices.Geolocation.natvis'
+NatVis script unloaded from 'C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\Visualizers\Windows.Devices.Sensors.natvis'
+NatVis script unloaded from 'C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\Visualizers\Windows.Media.natvis'
+NatVis script unloaded from 'C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\Visualizers\windows.natvis'
+NatVis script unloaded from 'C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\Visualizers\winrt.natvis'

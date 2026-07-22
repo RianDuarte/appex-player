@@ -27,16 +27,16 @@ SystemProbeResult HypervisorManager::Probe() {
     result.nativePossible = (result.cpuVtxSupported || result.cpuAmdVSupported)
                             && !result.hyperVEnabled;
 
-    // Recommendation
-    if (result.nativeProbe.available && result.nativePossible) {
-        result.recommended = HypervisorBackendType::NATIVE_VTX;
-        result.recommendationReason = "Native backend (best performance, no Hyper-V dependency)";
-    } else if (result.whpxProbe.available) {
+    // Recommendation: WHPX first (functional today), Native later (VMX stubs)
+    if (result.whpxProbe.available) {
         result.recommended = HypervisorBackendType::WHPX;
-        result.recommendationReason = "WHPX backend (Hyper-V based, compatible)";
+        result.recommendationReason = "WHPX backend (functional - boots Android today)";
+    } else if (result.nativeProbe.available && result.nativePossible) {
+        result.recommended = HypervisorBackendType::NATIVE_VTX;
+        result.recommendationReason = "Native backend (VMX operations still stubs - requires implementation)";
     } else if (result.cpuVtxSupported || result.cpuAmdVSupported) {
         result.recommended = HypervisorBackendType::NATIVE_VTX;
-        result.recommendationReason = "CPU supports virtualization but native backend not yet implemented. WHPX unavailable.";
+        result.recommendationReason = "CPU supports virtualization but no backend available. Enable Hyper-V + WHPX.";
     } else {
         result.recommended = HypervisorBackendType::NONE;
         result.recommendationReason = "CPU does not support hardware virtualization (VT-x/AMD-V required)";
@@ -46,15 +46,17 @@ SystemProbeResult HypervisorManager::Probe() {
 }
 
 std::unique_ptr<IHypervisorBackend> HypervisorManager::CreateBest(const SystemProbeResult& probe) {
-    if (probe.nativeProbe.available && probe.nativePossible) {
-        auto backend = std::make_unique<NativeBackend>();
-        LOG_INFO("Selected backend: Native VT-x/AMD-V");
+    // WHPX first - fully functional, boots Android today
+    if (probe.whpxProbe.available) {
+        auto backend = std::make_unique<WhpxBackend>();
+        LOG_INFO("Selected backend: WHPX (functional)");
         return backend;
     }
 
-    if (probe.whpxProbe.available) {
-        auto backend = std::make_unique<WhpxBackend>();
-        LOG_INFO("Selected backend: WHPX");
+    // NativeBackend as fallback (VMX operations still stubs - TO BE IMPLEMENTED)
+    if (probe.nativeProbe.available && probe.nativePossible) {
+        auto backend = std::make_unique<NativeBackend>();
+        LOG_INFO("Selected backend: Native VT-x/AMD-V (stub - VMX not yet active)");
         return backend;
     }
 

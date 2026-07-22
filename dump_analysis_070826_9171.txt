@@ -1,0 +1,272 @@
+Opened log file 'C:\Users\Rian\Desktop\appex player\dump_analysis_070826_9171.txt'
+
+************* Preparing the environment for Debugger Extensions Gallery repositories **************
+   ExtensionRepository : Implicit
+   UseExperimentalFeatureForNugetShare : true
+   AllowNugetExeUpdate : true
+   NonInteractiveNuget : true
+   AllowNugetMSCredentialProviderInstall : true
+   AllowParallelInitializationOfLocalRepositories : true
+   EnableRedirectToChakraJsProvider : false
+
+   -- Configuring repositories
+      ----> Repository : LocalInstalled, Enabled: true
+      ----> Repository : UserExtensions, Enabled: true
+
+>>>>>>>>>>>>> Preparing the environment for Debugger Extensions Gallery repositories completed, duration 0.000 seconds
+
+************* Waiting for Debugger Extensions Gallery to Initialize **************
+
+>>>>>>>>>>>>> Waiting for Debugger Extensions Gallery to Initialize completed, duration 0.016 seconds
+   ----> Repository : UserExtensions, Enabled: true, Packages count: 0
+   ----> Repository : LocalInstalled, Enabled: true, Packages count: 30
+
+Microsoft (R) Windows Debugger Version 10.0.28000.1839 AMD64
+Copyright (c) Microsoft Corporation. All rights reserved.
+
+
+Loading Dump File [C:\Windows\Minidump\070826-9171-01.dmp]
+Mini Kernel Dump File: Only registers and stack trace are available
+
+Symbol search path is: srv*
+Executable search path is: 
+NatVis script successfully loaded from 'C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\Visualizers\atlmfc.natvis'
+NatVis script successfully loaded from 'C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\Visualizers\concurrency.natvis'
+NatVis script successfully loaded from 'C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\Visualizers\cpp_rest.natvis'
+NatVis script successfully loaded from 'C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\Visualizers\Kernel.natvis'
+NatVis script successfully loaded from 'C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\Visualizers\ObjectiveC.natvis'
+NatVis script successfully loaded from 'C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\Visualizers\stl.natvis'
+NatVis script successfully loaded from 'C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\Visualizers\Usb4Kd.natvis'
+NatVis script successfully loaded from 'C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\Visualizers\Windows.Data.Json.natvis'
+NatVis script successfully loaded from 'C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\Visualizers\Windows.Devices.Geolocation.natvis'
+NatVis script successfully loaded from 'C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\Visualizers\Windows.Devices.Sensors.natvis'
+NatVis script successfully loaded from 'C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\Visualizers\Windows.Media.natvis'
+NatVis script successfully loaded from 'C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\Visualizers\windows.natvis'
+NatVis script successfully loaded from 'C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\Visualizers\winrt.natvis'
+Windows 10 Kernel Version 22621 MP (20 procs) Free x64
+Product: WinNt, suite: TerminalServer SingleUserTS
+Kernel base = 0xfffff807`7fc00000 PsLoadedModuleList = 0xfffff807`808134a0
+Debug session time: Wed Jul  8 07:07:09.180 2026 (UTC - 3:00)
+System Uptime: 0 days 3:30:37.783
+Loading Kernel Symbols
+...............................................................
+................................................................
+................................................................
+...........................
+Loading User Symbols
+PEB is paged out (Peb.Ldr = 000000c0`3df98018).  Type ".hh dbgerr001" for details
+Loading unloaded module list
+.........
+For analysis of this file, run !analyze -v
+10: kd> !analyze -v; q
+Loading Kernel Symbols
+...............................................................
+................................................................
+................................................................
+...........................
+Loading User Symbols
+PEB is paged out (Peb.Ldr = 000000c0`3df98018).  Type ".hh dbgerr001" for details
+Loading unloaded module list
+.........
+*******************************************************************************
+*                                                                             *
+*                        Bugcheck Analysis                                    *
+*                                                                             *
+*******************************************************************************
+
+PAGE_FAULT_IN_NONPAGED_AREA (50)
+Invalid system memory was referenced.  This cannot be protected by try-except.
+Typically the address is just plain bad or it is pointing at freed memory.
+Arguments:
+Arg1: ffff810b11bf3000, memory referenced.
+Arg2: 0000000000000000, X64: bit 0 set if the fault was due to a not-present PTE.
+	bit 1 is set if the fault was due to a write, clear if a read.
+	bit 3 is set if the processor decided the fault was due to a corrupted PTE.
+	bit 4 is set if the fault was due to attempted execute of a no-execute PTE.
+	- ARM64: bit 1 is set if the fault was due to a write, clear if a read.
+	bit 3 is set if the fault was due to attempted execute of a no-execute PTE.
+Arg3: fffff807800219b6, If non-zero, the instruction address which referenced the bad memory
+	address.
+Arg4: 0000000000000002, (reserved)
+
+Debugging Details:
+------------------
+
+*** WARNING: Unable to verify timestamp for appexhyper.sys
+*** WARNING: Check Image - Checksum mismatch - Dump: 0x20b519, File: 0x20b59d - C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\sym\BTHport.sys\CA3C6A82202000\BTHport.sys
+
+KEY_VALUES_STRING: 1
+
+    Key  : AV.Type
+    Value: Read
+
+    Key  : Analysis.CPU.mSec
+    Value: 250
+
+    Key  : Analysis.Elapsed.mSec
+    Value: 2647
+
+    Key  : Analysis.IO.Other.Mb
+    Value: 0
+
+    Key  : Analysis.IO.Read.Mb
+    Value: 1
+
+    Key  : Analysis.IO.Write.Mb
+    Value: 0
+
+    Key  : Analysis.Init.CPU.mSec
+    Value: 62
+
+    Key  : Analysis.Init.Elapsed.mSec
+    Value: 1849
+
+    Key  : Analysis.Memory.CommitPeak.Mb
+    Value: 79
+
+    Key  : Analysis.Version.DbgEng
+    Value: 10.0.28000.1839
+
+    Key  : Analysis.Version.Description
+    Value: 10.2506.23.01 amd64fre
+
+    Key  : Analysis.Version.Ext
+    Value: 1.2506.23.1
+
+    Key  : Bugcheck.Code.LegacyAPI
+    Value: 0x50
+
+    Key  : Bugcheck.Code.TargetModel
+    Value: 0x50
+
+    Key  : Dump.Attributes.AsUlong
+    Value: 0x1008
+
+    Key  : Dump.Attributes.DiagDataWrittenToHeader
+    Value: 1
+
+    Key  : Dump.Attributes.ErrorCode
+    Value: 0x0
+
+    Key  : Dump.Attributes.KernelGeneratedTriageDump
+    Value: 1
+
+    Key  : Dump.Attributes.LastLine
+    Value: Dump completed successfully.
+
+    Key  : Dump.Attributes.ProgressPercentage
+    Value: 0
+
+    Key  : Failure.Bucket
+    Value: AV_R_(null)_appexhyper!unknown_function
+
+    Key  : Failure.Exception.IP.Address
+    Value: 0xfffff807800219b6
+
+    Key  : Failure.Exception.IP.Module
+    Value: nt
+
+    Key  : Failure.Exception.IP.Offset
+    Value: 0x4219b6
+
+    Key  : Failure.Hash
+    Value: {0b29aaab-3f1b-1a48-1dc7-881837113214}
+
+    Key  : WER.System.BIOSRevision
+    Value: 1.33.0.0
+
+
+BUGCHECK_CODE:  50
+
+BUGCHECK_P1: ffff810b11bf3000
+
+BUGCHECK_P2: 0
+
+BUGCHECK_P3: fffff807800219b6
+
+BUGCHECK_P4: 2
+
+FILE_IN_CAB:  070826-9171-01.dmp
+
+DUMP_FILE_ATTRIBUTES: 0x1008
+  Kernel Generated Triage Dump
+
+FAULTING_THREAD:  ffffbf8eb5b8e080
+
+READ_ADDRESS: fffff8078091d470: Unable to get MiVisibleState
+Unable to get NonPagedPoolStart
+Unable to get NonPagedPoolEnd
+Unable to get PagedPoolStart
+Unable to get PagedPoolEnd
+unable to get nt!MmSpecialPagesInUse
+ ffff810b11bf3000 
+
+MM_INTERNAL_CODE:  2
+
+BLACKBOXBSD: 1 (!blackboxbsd)
+
+
+BLACKBOXNTFS: 1 (!blackboxntfs)
+
+
+BLACKBOXPNP: 1 (!blackboxpnp)
+
+
+BLACKBOXWINLOGON: 1 (!blackboxwinlogon)
+
+
+CUSTOMER_CRASH_COUNT:  1
+
+PROCESS_NAME:  test_core_mini
+
+STACK_TEXT:  
+ffff810b`11bfa208 fffff807`8008c83a     : 00000000`00000050 ffff810b`11bf3000 00000000`00000000 ffff810b`11bfa430 : nt!KeBugCheckEx
+ffff810b`11bfa210 fffff807`7fe6211c     : ffffbf8e`ba49b978 00000000`00000000 00000000`00000000 ffff810b`11bf3000 : nt!MiSystemFault+0x1fd42a
+ffff810b`11bfa310 fffff807`80027929     : 00000000`00000130 ffffbf8e`b8102000 00000000`00000000 1a000002`d386f867 : nt!MmAccessFault+0x29c
+ffff810b`11bfa430 fffff807`800219b6     : fffff808`03fb5e60 00000000`00000000 fffff808`03fb5f3b ffffbf8e`ba49b8e0 : nt!KiPageFault+0x369
+ffff810b`11bfa5c0 fffff808`03fb5f3b     : ffffbf8e`ba49b8e0 00000000`00000001 00000000`00000058 00000000`00000002 : nt!_chkstk+0x36
+ffff810b`11bfa5d8 ffffbf8e`ba49b8e0     : 00000000`00000001 00000000`00000058 00000000`00000002 ffffbf8e`b35761c0 : appexhyper+0x5f3b
+ffff810b`11bfa5e0 00000000`00000001     : 00000000`00000058 00000000`00000002 ffffbf8e`b35761c0 ffff810b`11bfa701 : 0xffffbf8e`ba49b8e0
+ffff810b`11bfa5e8 00000000`00000058     : 00000000`00000002 ffffbf8e`b35761c0 ffff810b`11bfa701 fffff808`03fb5ee0 : 0x1
+ffff810b`11bfa5f0 00000000`00000002     : ffffbf8e`b35761c0 ffff810b`11bfa701 fffff808`03fb5ee0 00000000`00000000 : 0x58
+ffff810b`11bfa5f8 ffffbf8e`b35761c0     : ffff810b`11bfa701 fffff808`03fb5ee0 00000000`00000000 00000000`00000001 : 0x2
+ffff810b`11bfa600 ffff810b`11bfa701     : fffff808`03fb5ee0 00000000`00000000 00000000`00000001 00000000`00000000 : 0xffffbf8e`b35761c0
+ffff810b`11bfa608 fffff808`03fb5ee0     : 00000000`00000000 00000000`00000001 00000000`00000000 00000000`0000060c : 0xffff810b`11bfa701
+ffff810b`11bfa610 00000000`00000000     : 00000000`00000001 00000000`00000000 00000000`0000060c 00000000`00000000 : appexhyper+0x5ee0
+
+
+SYMBOL_NAME:  appexhyper+5f3b
+
+MODULE_NAME: appexhyper
+
+IMAGE_NAME:  appexhyper.sys
+
+STACK_COMMAND: .process /r /p 0xffffbf8eb66790c0; .thread 0xffffbf8eb5b8e080 ; kb
+
+BUCKET_ID_FUNC_OFFSET:  5f3b
+
+FAILURE_BUCKET_ID:  AV_R_(null)_appexhyper!unknown_function
+
+OSPLATFORM_TYPE:  x64
+
+OSNAME:  Windows 10
+
+FAILURE_ID_HASH:  {0b29aaab-3f1b-1a48-1dc7-881837113214}
+
+Followup:     MachineOwner
+---------
+
+quit:
+NatVis script unloaded from 'C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\Visualizers\atlmfc.natvis'
+NatVis script unloaded from 'C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\Visualizers\concurrency.natvis'
+NatVis script unloaded from 'C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\Visualizers\cpp_rest.natvis'
+NatVis script unloaded from 'C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\Visualizers\Kernel.natvis'
+NatVis script unloaded from 'C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\Visualizers\ObjectiveC.natvis'
+NatVis script unloaded from 'C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\Visualizers\stl.natvis'
+NatVis script unloaded from 'C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\Visualizers\Usb4Kd.natvis'
+NatVis script unloaded from 'C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\Visualizers\Windows.Data.Json.natvis'
+NatVis script unloaded from 'C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\Visualizers\Windows.Devices.Geolocation.natvis'
+NatVis script unloaded from 'C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\Visualizers\Windows.Devices.Sensors.natvis'
+NatVis script unloaded from 'C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\Visualizers\Windows.Media.natvis'
+NatVis script unloaded from 'C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\Visualizers\windows.natvis'
+NatVis script unloaded from 'C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\Visualizers\winrt.natvis'
