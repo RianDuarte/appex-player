@@ -79,6 +79,12 @@ private:
 
     // Setup ACPI / DTB
     bool SetupAcpi(VirtualMemory* memory);
+
+    // Setup framebuffer info in boot params (for simplefb)
+    bool SetupFramebuffer(VirtualMemory* memory);
+
+    // Setup E820 memory map in boot params
+    bool SetupE820(VirtualMemory* memory, uint64_t ramMB);
 };
 
 } // namespace appex

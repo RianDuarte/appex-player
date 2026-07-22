@@ -22,6 +22,8 @@ public:
     bool LoadModules();
     void UnloadModules();
     bool ReloadModule(const std::string& moduleName);
+    bool RegisterModule(const std::string& name, void* instance);
+    void UnregisterModule(const std::string& name);
 
     template<typename T>
     T* GetModule(const std::string& name) const;

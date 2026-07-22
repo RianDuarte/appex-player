@@ -12,10 +12,14 @@ VirtioMmioDevice::VirtioMmioDevice(VirtioDeviceType type, const std::string& nam
     , m_mmioGpa(mmioGpa)
     , m_irq(irq)
 {
-    m_deviceId = static_cast<uint32_t>(type);
-    m_queues.resize(2); // Default 2 queues (enough for block, serial, net)
+    m_magic = 0x74726976;       // 'virt' - virtio magic
+    m_version = 0x2;            // Legacy MMIO version
+    m_vendorId = 0x1AF4;       // Red Hat (virtio vendor)
+    m_deviceId = static_cast<uint32_t>(type); // 2=block, 1=net, 3=console
+    m_queues.resize(2);
     for (size_t i = 0; i < m_queues.size(); i++) {
         m_queues[i].index = static_cast<uint32_t>(i);
+        m_queues[i].numMax = 256; // Maximum queue size
     }
 }
 
@@ -28,6 +32,12 @@ uint64_t VirtioMmioDevice::GetMmioSize() const { return m_mmioSize; }
 uint32_t VirtioMmioDevice::GetIrq() const { return m_irq; }
 
 uint32_t VirtioMmioDevice::MmioRead(uint32_t offset) {
+    static bool firstMagic = true;
+    if (firstMagic && offset == static_cast<uint32_t>(VirtioMmioReg::MagicValue)) {
+        firstMagic = false;
+        LOG_INFO("[DIAG] ===== FIRST VirtIO MMIO READ: {} magic=0x{:08X} @ GPA 0x{:X} =====",
+                 m_name, m_magic, m_mmioGpa);
+    }
     switch (static_cast<VirtioMmioReg>(offset)) {
         case VirtioMmioReg::MagicValue:
             return m_magic;
@@ -230,14 +240,12 @@ bool VirtioMmioDevice::SetupQueue(uint32_t index) {
     return true;
 }
 
-VirtqDesc* VirtioMmioDevice::ReadDescriptor(uint32_t index) {
-    if (m_queues.empty()) return nullptr;
-    auto& q = m_queues[0]; // Use first queue
-
+VirtqDesc VirtioMmioDevice::ReadDescriptor(uint32_t index) {
+    VirtqDesc desc = {};
+    if (m_queues.empty()) return desc;
+    auto& q = m_queues[0];
     uint64_t descGpa = q.descGpa + index * sizeof(VirtqDesc);
-    // Read descriptor from guest memory
-    auto* desc = new VirtqDesc();
-    ReadGuestMemory(desc, descGpa, sizeof(VirtqDesc));
+    ReadGuestMemory(&desc, descGpa, sizeof(VirtqDesc));
     return desc;
 }
 
@@ -268,6 +276,9 @@ void VirtioMmioDevice::AddUsedBuffer(uint32_t queueIndex, uint32_t descIndex, ui
 
 void VirtioMmioDevice::SignalInterrupt() {
     m_interruptStatus |= VIRTIO_INTERRUPT_USED_RING;
+    if (m_irqCallback) {
+        m_irqCallback(); // Inject IRQ via WhpxBackend
+    }
 }
 
 uint8_t VirtioMmioDevice::ReadGuestByte(uint64_t gpa) {

@@ -9,18 +9,88 @@ namespace appex {
 VmExitHandler::VmExitHandler(VirtualMemory* memory)
     : m_memory(memory)
 {
-    // Default I/O handlers: return -1 for reads, ignore writes
-    m_defaultIoRead = [](uint16_t, uint32_t) -> uint32_t { return 0xFFFFFFFF; };
-    m_defaultIoWrite = [](uint16_t, uint32_t, uint32_t) {};
+    // Default I/O handlers
+    m_defaultIoRead = [](uint16_t port, uint32_t size) -> uint32_t {
+        LOG_DEBUG("[IO] Unhandled read @ port 0x{:X} size={}", port, size);
+        return 0xFFFFFFFF;
+    };
+    m_defaultIoWrite = [](uint16_t port, uint32_t value, uint32_t size) {
+        LOG_DEBUG("[IO] Unhandled write @ port 0x{:X} value=0x{:X} size={}", port, value, size);
+    };
 
-    // Default MMIO handlers
-    m_defaultMmioRead = [](uint64_t, uint32_t) -> uint64_t { return 0; };
-    m_defaultMmioWrite = [](uint64_t, uint64_t, uint32_t) {};
+    // Default MMIO handlers (log unknown accesses)
+    m_defaultMmioRead = [](uint64_t gpa, uint32_t size) -> uint64_t {
+        LOG_DEBUG("[MMIO] Unhandled read @ GPA 0x{:X} size={}", gpa, size);
+        return 0;
+    };
+    m_defaultMmioWrite = [](uint64_t gpa, uint64_t value, uint32_t size) {
+        LOG_DEBUG("[MMIO] Unhandled write @ GPA 0x{:X} value=0x{:X} size={}", gpa, value, size);
+    };
 
-    LOG_INFO("[AUDIT] VmExitHandler created (serial output via putchar)");
+    // Register COM1 UART 16550A (0x3F8-0x3FF)
+    // Based on crosvm devices/src/serial.rs and Cloud Hypervisor devices/src/legacy/serial.rs
+    // Implements minimal subset needed for Linux serial8250 probe + serial output
+    // COM1 UART 16550A (0x3F8-0x3FF)
+    RegisterIoRange(0x3F8, 0x3FF,
+        [this](uint16_t port, uint32_t) -> uint32_t {
+            return m_uart.Read(static_cast<uint8_t>(port - 0x3F8));
+        },
+        [this](uint16_t port, uint32_t value, uint32_t) {
+            uint8_t offset = static_cast<uint8_t>(port - 0x3F8);
+            uint8_t val8 = static_cast<uint8_t>(value & 0xFF);
+            if (offset == 0 && !(m_uart.lcr & 0x80)) {
+                static bool firstSerial = true;
+                if (firstSerial && val8 != '\r' && val8 != '\n') {
+                    firstSerial = false;
+                    LOG_INFO("[DIAG] ===== FIRST SERIAL OUTPUT DETECTED =====");
+                }
+                putchar(static_cast<char>(val8));
+                if (val8 == '\n') fflush(stdout);
+            }
+            m_uart.Write(offset, val8);
+        }
+    );
+
+    // PIT (8254) ports (0x40-0x43) - accept writes for kernel compatibility
+    // Based on Firecracker devices/src/legacy/pit.rs
+    // Counter 0 generates IRQ0 (system timer)
+    auto pitRead = [this](uint16_t port, uint32_t) -> uint32_t {
+        static bool first = true;
+        if (first) { first = false; LOG_INFO("[DIAG] ===== FIRST PIT READ port=0x{:X} =====", port); }
+        return m_pit.Read(static_cast<uint8_t>(port - 0x40));
+    };
+    auto pitWrite = [this](uint16_t port, uint32_t value, uint32_t) {
+        static bool first = true;
+        if (first) { first = false; LOG_INFO("[DIAG] ===== FIRST PIT WRITE port=0x{:X} value=0x{:X} =====", port, value); }
+        m_pit.Write(static_cast<uint8_t>(port - 0x40), static_cast<uint8_t>(value & 0xFF));
+    };
+    RegisterIoPort(0x40, pitRead, pitWrite); // Counter 0 data
+    RegisterIoPort(0x41, pitRead, pitWrite); // Counter 1 data
+    RegisterIoPort(0x42, pitRead, pitWrite); // Counter 2 data
+    RegisterIoPort(0x43, pitRead, pitWrite); // Mode/Command
+
+    // CMOS/RTC (0x70-0x71)
+    // Based on Firecracker devices/src/legacy/cmos.rs
+    RegisterIoPort(0x70,
+        [this](uint16_t, uint32_t) -> uint32_t { return m_cmos.index; },
+        [this](uint16_t, uint32_t value, uint32_t) { m_cmos.WriteIndex(static_cast<uint8_t>(value & 0xFF)); });
+    RegisterIoPort(0x71,
+        [this](uint16_t, uint32_t) -> uint32_t { return m_cmos.ReadData(); },
+        [this](uint16_t, uint32_t value, uint32_t) { m_cmos.WriteData(static_cast<uint8_t>(value & 0xFF)); });
+
+    LOG_INFO("[AUDIT] VmExitHandler: COM1 UART + PIT + CMOS registered");
 }
 
 bool VmExitHandler::HandleExit(VirtualCpu* cpu, const WHpRunVpExitContext& ctx) {
+    static uint64_t lastSummaryCount = 0;
+
+    // Log summary every 1000 exits
+    if (m_haltCount + m_cpuidCount + m_msrCount + m_ioCount >= lastSummaryCount + 1000) {
+        lastSummaryCount = m_haltCount + m_cpuidCount + m_msrCount + m_ioCount;
+        LOG_INFO("[DIAG] Exit summary: HLT={} CPUID={} MSR={} IO={}",
+                 m_haltCount, m_cpuidCount, m_msrCount, m_ioCount);
+    }
+
     switch (ctx.ExitReason) {
         case WHpRunVpExitReasonX64Hlt:
             return HandleHlt(cpu, ctx);
@@ -120,6 +190,12 @@ bool VmExitHandler::HandleCpuid(VirtualCpu* cpu, const WHpRunVpExitContext& ctx)
     uint32_t leaf = static_cast<uint32_t>(ctx.VpContext.rax);
     uint32_t subleaf = static_cast<uint32_t>(ctx.VpContext.rcx);
 
+    // [DIAG] Log first 20 CPUID calls
+    if (m_cpuidCount <= 20) {
+        LOG_INFO("[DIAG] CPUID #{:04}: leaf=0x{:08X} subleaf=0x{:08X} RIP=0x{:X}",
+                 m_cpuidCount, leaf, subleaf, ctx.VpContext.rip);
+    }
+
     uint32_t eax = 0, ebx = 0, ecx = 0, edx = 0;
 
     switch (leaf) {
@@ -133,7 +209,7 @@ bool VmExitHandler::HandleCpuid(VirtualCpu* cpu, const WHpRunVpExitContext& ctx)
         case 0x01: // CPU features
             eax = 0x000A06F2; // Family 6, Model 10, Stepping 2
             ebx = 0x00100800; // Brand index, CLFLUSH, logical CPUs
-            ecx = 0x7FFAFBBF; // Feature flags ECX (SSE3, etc.)
+            ecx = 0x7FDAFBBF; // Feature flags ECX (bit21=0: no x2APIC, WHPX handles xAPIC MMIO)
             edx = 0xBFEBFBFF; // Feature flags EDX (SSE2, etc.)
             break;
 
@@ -179,7 +255,7 @@ bool VmExitHandler::HandleCpuid(VirtualCpu* cpu, const WHpRunVpExitContext& ctx)
             edx = 0x00000000;
             break;
 
-        case 0x08: // Address sizes
+        case 0x08: // DCA (Direct Cache Access) - not supported
             eax = 0x00000000;
             ebx = 0x00000000;
             ecx = 0x00000000;
@@ -348,6 +424,15 @@ bool VmExitHandler::HandleCpuid(VirtualCpu* cpu, const WHpRunVpExitContext& ctx)
             edx = 0x00000000;
             break;
 
+        case 0x8000001D: // Cache properties (topology)
+            // Linux iterates subleaves 0-31; return zeros = unknown cache
+            eax = 0; ebx = 0; ecx = 0; edx = 0;
+            break;
+
+        case 0x8000001E: // Extended topology
+            eax = 0; ebx = 0; ecx = 0; edx = 0;
+            break;
+
         case 0x8000001F: // SEV
             eax = 0x00000000;
             ebx = 0x00000000;
@@ -356,9 +441,17 @@ bool VmExitHandler::HandleCpuid(VirtualCpu* cpu, const WHpRunVpExitContext& ctx)
             break;
 
         default:
-            LOG_DEBUG("Unhandled CPUID leaf 0x{:X}, subleaf 0x{:X}", leaf, subleaf);
+            if (m_cpuidCount <= 20) {
+                LOG_INFO("[DIAG] CPUID unhandled leaf 0x{:X}", leaf);
+            }
             eax = 0; ebx = 0; ecx = 0; edx = 0;
             break;
+    }
+
+    // [DIAG] Log CPUID results for first 20
+    if (m_cpuidCount <= 20) {
+        LOG_INFO("[DIAG] CPUID #{:04}: leaf=0x{:08X} subleaf=0x{:X} -> EAX=0x{:08X} EBX=0x{:08X} ECX=0x{:08X} EDX=0x{:08X}",
+                 m_cpuidCount, leaf, subleaf, eax, ebx, ecx, edx);
     }
 
     cpu->SetRegister(WHpRegisterRa, eax);
@@ -374,53 +467,44 @@ bool VmExitHandler::HandleMsrRead(VirtualCpu* cpu, const WHpRunVpExitContext& ct
     uint32_t msr = static_cast<uint32_t>(ctx.VpContext.rcx);
 
     uint64_t value = 0;
-    switch (msr) {
-        case 0x00000010: // IA32_TSC
-            value = 0;
-            break;
-        case 0x0000003A: // IA32_FEATURE_CONTROL
-            value = 0x00000005; // Locked, VMX outside SMX
-            break;
-        case 0x0000008B: // IA32_BIOS_SIGN_ID
-            value = 0;
-            break;
-        case 0x000000FE: // IA32_MTRRCAP
-            value = 0x00000500;
-            break;
-        case 0x00000174: // IA32_SYSENTER_CS
-        case 0x00000175: // IA32_SYSENTER_ESP
-        case 0x00000176: // IA32_SYSENTER_EIP
-            value = 0;
-            break;
-        case 0x0000017E: // IA32_MCG_CAP
-            value = 0x00000004;
-            break;
-        case 0x0000017F: // IA32_MCG_STATUS
-            value = 0;
-            break;
-        case 0xC0000080: // IA32_EFER
-            value = 0x00000500; // LME | LMA (long mode)
-            break;
-        case 0xC0000081: // IA32_STAR
-        case 0xC0000082: // IA32_LSTAR
-        case 0xC0000083: // IA32_CSTAR
-        case 0xC0000084: // IA32_FMASK
-            value = 0;
-            break;
-        case 0xC0000100: // IA32_FS_BASE
-        case 0xC0000101: // IA32_GS_BASE
-        case 0xC0000102: // IA32_KERNEL_GS_BASE
-            value = 0;
-            break;
-        case 0xC0000103: // IA32_TSC_AUX
-            value = 0;
-            break;
-        case 0x00000277: // IA32_PAT
-            value = 0x0007040600070406ULL;
-            break;
-        default:
-            LOG_DEBUG("Unhandled RDMSR 0x{:X}", msr);
-            break;
+
+    // Check MSR store first (written values take priority)
+    auto it = m_msrStore.find(msr);
+    if (it != m_msrStore.end()) {
+        value = it->second;
+    } else {
+        // Fall back to hardcoded defaults
+        switch (msr) {
+            case 0x00000010: { // IA32_TSC - return QPC-based time
+                LARGE_INTEGER qpc, freq;
+                QueryPerformanceCounter(&qpc);
+                QueryPerformanceFrequency(&freq);
+                // Return approximate TSC value: QPC * 2MHz equiv
+                value = (uint64_t)(qpc.QuadPart * 2000000ULL / freq.QuadPart);
+                break;
+            }
+            case 0x0000001B: value = 0xFEE00000 | (1 << 11); break; // IA32_APIC_BASE
+            case 0x0000003A: value = 0x00000005; break; // IA32_FEATURE_CONTROL
+            case 0x0000008B: value = 0; break; // IA32_BIOS_SIGN_ID
+            case 0x000000FE: value = 0x00000500; break; // IA32_MTRRCAP
+            case 0x00000174: case 0x00000175: case 0x00000176: value = 0; break;
+            case 0x0000017E: value = 0x00000004; break; // IA32_MCG_CAP
+            case 0x0000017F: value = 0; break; // IA32_MCG_STATUS
+            case 0x0000010A: value = 0; break; // IA32_ARCH_CAPABILITIES (no mitigations)
+            case 0x0000010B: value = 0; break; // IA32_FLUSH_CMD
+            case 0x000001B0: value = 6; break; // IA32_ENERGY_PERF_BIAS (normal)
+            case 0x000001D9: value = 0; break; // IA32_DEBUGCTL
+            case 0x000001A0: value = 0x00400840; break; // IA32_MISC_ENABLE (SSE3+FASTSTR+ENF)
+            case 0x00000277: value = 0x0007040600070406ULL; break; // IA32_PAT
+            case 0x000002FF: value = 0x0000000C; break; // IA32_MTRR_DEF_TYPE (WB, enabled)
+            case 0xC0000080: value = 0x00000500; break; // IA32_EFER (LME|LMA)
+            default: break;
+        }
+    }
+
+    if (m_msrCount <= 10) {
+        LOG_DEBUG("[AUDIT] RDMSR 0x{:04X} = 0x{:016X} (stored={})", msr, value,
+                 it != m_msrStore.end() ? 1 : 0);
     }
 
     cpu->SetRegister(WHpRegisterRa, value & 0xFFFFFFFF);
@@ -433,7 +517,12 @@ bool VmExitHandler::HandleMsrWrite(VirtualCpu* cpu, const WHpRunVpExitContext& c
     uint32_t msr = static_cast<uint32_t>(ctx.VpContext.rcx);
     uint64_t value = ctx.VpContext.rax | (ctx.VpContext.rdx << 32);
 
-    LOG_DEBUG("WRMSR 0x{:X} = 0x{:016X}", msr, value);
+    // Store written value for read-after-write coherence
+    m_msrStore[msr] = value;
+
+    if (m_msrCount <= 10) {
+        LOG_DEBUG("[AUDIT] WRMSR 0x{:04X} = 0x{:016X}", msr, value);
+    }
     return true;
 }
 
@@ -477,12 +566,7 @@ bool VmExitHandler::HandleIoWrite(VirtualCpu* cpu, const WHpRunVpExitContext& ct
         m_defaultIoWrite(port, value, size);
     }
 
-    if (port == 0x3F8 || port == 0x2F8) {
-        // Serial port output - print char + log
-        char c = static_cast<char>(value & 0xFF);
-        putchar(c);
-        if (c == '\n') fflush(stdout);
-    } else if (port >= 0x20 && port <= 0x40) {
+    if (port >= 0x20 && port <= 0x40) {
         // Skip logging common PIC ports
     } else {
         LOG_DEBUG("I/O WRITE port 0x{:X} size {} = 0x{:X}", port, size, value);
@@ -526,18 +610,30 @@ bool VmExitHandler::HandleMemoryAccess(VirtualCpu* cpu, const WHpRunVpExitContex
 bool VmExitHandler::HandleException(VirtualCpu* cpu, const WHpRunVpExitContext& ctx) {
     uint32_t vector = ctx.Exception.ExceptionVector;
 
-    LOG_WARN("Exception #{} ({}V=0x{:X}) at RIP 0x{:X} on VCPU {}",
-             vector,
-             ctx.Exception.DeliverException ? "" : "error code not set: ",
-             ctx.Exception.ErrorCode,
-             ctx.VpContext.rip,
-             cpu->GetIndex());
+    // Note: X64MemoryExceptionExit was removed (Commit 4, Fix 2).
+    // Exceptions now go directly to the guest IDT.
+    // This handler will only be called for explicitly-set exception bitmaps.
 
-    // For now, advance RIP and continue.
-    // The kernel handles exceptions through its own IDT.
-    // If WHPX intercepted an exception, it means the exit bitmap was set.
-    // We skip the faulting instruction (like a NOP) which is wrong but
-    // prevents crashes until we properly remove exception interception.
+    if (vector == 14) {
+        // Page fault - full diagnostic dump
+        LOG_ERROR("[DIAG] ===== PAGE FAULT =====");
+        LOG_ERROR("[DIAG] Vector=#PF(14) ErrorCode=0x{:X} RIP=0x{:X}",
+                  ctx.Exception.ErrorCode, ctx.VpContext.rip);
+        LOG_ERROR("[DIAG] CR2=0x{:X}", ctx.VpContext.cr2);
+        LOG_ERROR("[DIAG] Error code: P={} W={} U={} R={} I={} PK={} SS={}",
+                  (ctx.Exception.ErrorCode >> 0) & 1,
+                  (ctx.Exception.ErrorCode >> 1) & 1,
+                  (ctx.Exception.ErrorCode >> 2) & 1,
+                  (ctx.Exception.ErrorCode >> 3) & 1,
+                  (ctx.Exception.ErrorCode >> 4) & 1,
+                  (ctx.Exception.ErrorCode >> 5) & 1,
+                  (ctx.Exception.ErrorCode >> 6) & 1);
+    } else {
+        LOG_WARN("[DIAG] Exception #{} ErrorCode=0x{:X} RIP=0x{:X}",
+                 vector, ctx.Exception.ErrorCode, ctx.VpContext.rip);
+    }
+
+    // Advance RIP (should not happen since exceptions go to guest IDT now)
     uint64_t newRip = ctx.VpContext.rip + ctx.VpContext.instructionCount;
     cpu->SetRegister(WHpRegisterRip, newRip);
 

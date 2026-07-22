@@ -31,9 +31,6 @@ SystemProbeResult HypervisorManager::Probe() {
     if (result.whpxProbe.available) {
         result.recommended = HypervisorBackendType::WHPX;
         result.recommendationReason = "WHPX backend (functional - boots Android today)";
-    } else if (result.nativeProbe.available && result.nativePossible) {
-        result.recommended = HypervisorBackendType::NATIVE_VTX;
-        result.recommendationReason = "Native backend (VMX operations still stubs - requires implementation)";
     } else if (result.cpuVtxSupported || result.cpuAmdVSupported) {
         result.recommended = HypervisorBackendType::NATIVE_VTX;
         result.recommendationReason = "CPU supports virtualization but no backend available. Enable Hyper-V + WHPX.";
@@ -50,13 +47,6 @@ std::unique_ptr<IHypervisorBackend> HypervisorManager::CreateBest(const SystemPr
     if (probe.whpxProbe.available) {
         auto backend = std::make_unique<WhpxBackend>();
         LOG_INFO("Selected backend: WHPX (functional)");
-        return backend;
-    }
-
-    // NativeBackend as fallback (VMX operations still stubs - TO BE IMPLEMENTED)
-    if (probe.nativeProbe.available && probe.nativePossible) {
-        auto backend = std::make_unique<NativeBackend>();
-        LOG_INFO("Selected backend: Native VT-x/AMD-V (stub - VMX not yet active)");
         return backend;
     }
 
@@ -103,22 +93,22 @@ BackendProbeResult HypervisorManager::ProbeNative() {
     result.priority = 10;
 
     if (!CheckCpuVtx() && !CheckCpuAmdV()) {
-        result.available = true;  // Backend exists as code
+        result.available = false;
         result.errorMessage = "CPU virtualization not supported";
         return result;
     }
 
     // Check if we have VT-x available (not taken by Hyper-V)
     if (CheckHyperVEnabled()) {
-        result.available = true;  // Code exists
-        result.errorMessage = "VT-x is controlled by Hyper-V; Native backend unavailable until Hyper-V is disabled";
+        result.available = false;
+        result.errorMessage = "VT-x is controlled by Hyper-V; use WHPX";
         return result;
     }
 
-    // Native backend exists but driver is not implemented
-    result.available = true;  // Will be implemented
+    // Native backend: driver VMX operations are not yet functional
+    result.available = false;
     result.version = "0.0.0 (driver pending)";
-    result.errorMessage = "Native backend requires kernel driver (not yet implemented)";
+    result.errorMessage = "Native backend VMX operations not yet implemented. Use WHPX.";
     return result;
 }
 

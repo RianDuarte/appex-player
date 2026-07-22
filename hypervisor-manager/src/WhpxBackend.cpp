@@ -94,8 +94,10 @@ bool WhpxBackend::SetupPartition() {
     ext.X64WrmsrExit = 1;
     ext.X64IoPortExit = 1;
     ext.X64HaltExit = 1;
-    ext.X64ApicWriteExit = 1;
-    ext.X64MemoryExceptionExit = 1;
+    // Let WHPX handle APIC MMIO internally (EOI, ICR, LVT, timer)
+    // ext.X64ApicWriteExit = 1; // DISABLED: WHPX emulates APIC internally
+    // Do NOT intercept memory exceptions - let the guest handle #PF/#GP via its own IDT
+    // ext.X64MemoryExceptionExit = 1; // REMOVED: was NOPing over page faults
 
     LOG_INFO("[AUDIT] WHPX: Setting extended VM exits: CPUID+MSR+IO+HLT+APIC+MEM");
     hr = WHpSetPartitionProperty(m_partition, WHpPartitionPropertyExtendedVmExits,
@@ -186,9 +188,14 @@ bool WhpxBackend::RunVcpu(uint32_t index) {
     LOG_INFO("[AUDIT] WHPX: RunVcpu {} starting execution loop", index);
 
     uint64_t exitCount = 0;
+    uint64_t sameRipCount = 0;
+    uint64_t lastRip = 0;
+    uint64_t firstRip = 0;
     uint64_t lastExitCount = 0;
-    uint64_t stallCheckTimer = 0;
     uint64_t startTime = 0;
+    bool firstExit = true;
+    bool stallReported = false;
+    QueryPerformanceFrequency(reinterpret_cast<LARGE_INTEGER*>(&m_qpcFreq));
     QueryPerformanceCounter(reinterpret_cast<LARGE_INTEGER*>(&startTime));
 
     while (!state->stopRequested) {
@@ -206,32 +213,80 @@ bool WhpxBackend::RunVcpu(uint32_t index) {
         }
 
         exitCount++;
+        uint64_t currentRip = whpCtx.VpContext.rip;
 
-        // Log every 100th exit or first 5 exits
-        if (exitCount <= 5 || (exitCount % 100) == 0) {
-            LOG_INFO("[AUDIT] WHPX: Exit #{} reason={} RIP=0x{:X}",
+        // [DIAG] First exit: full dump
+        if (firstExit) {
+            firstExit = false;
+            firstRip = currentRip;
+            LOG_INFO("[DIAG] ===== FIRST VMEXIT =====");
+            LOG_INFO("[DIAG] Exit #{}: reason={} ({})", exitCount,
+                     TranslateExitReasonName(whpCtx.ExitReason),
+                     static_cast<uint32_t>(whpCtx.ExitReason));
+            LOG_INFO("[DIAG] Guest RIP=0x{:X}", currentRip);
+            LOG_INFO("[DIAG] Exit qualification=0x{:016X}", whpCtx.VpContext.exitQualification);
+
+            // Instruction bytes at RIP (read from guest memory is tricky here,
+            // but WHPX provides instruction count)
+            LOG_INFO("[DIAG] Instruction length={}", whpCtx.VpContext.instructionCount);
+
+            // CPU state at exit
+            LOG_INFO("[DIAG] RAX=0x{:016X} RBX=0x{:016X}", whpCtx.VpContext.rax, whpCtx.VpContext.rbx);
+            LOG_INFO("[DIAG] RCX=0x{:016X} RDX=0x{:016X}", whpCtx.VpContext.rcx, whpCtx.VpContext.rdx);
+            LOG_INFO("[DIAG] RSI=0x{:016X} RDI=0x{:016X}", whpCtx.VpContext.rsi, whpCtx.VpContext.rdi);
+            LOG_INFO("[DIAG] RBP=0x{:016X} RSP=0x{:016X}", whpCtx.VpContext.rbp, whpCtx.VpContext.rsp);
+            LOG_INFO("[DIAG] CR0=0x{:016X} CR3=0x{:016X} CR4=0x{:016X}",
+                     whpCtx.VpContext.cr0, whpCtx.VpContext.cr3, whpCtx.VpContext.cr4);
+
+            // First 5 exits get full dump
+        } else if (exitCount <= 5) {
+            LOG_INFO("[DIAG] Exit #{}: reason={} RIP=0x{:X} qual=0x{:X} len={}",
                      exitCount,
                      TranslateExitReasonName(whpCtx.ExitReason),
-                     whpCtx.VpContext.rip);
+                     currentRip,
+                     whpCtx.VpContext.exitQualification,
+                     whpCtx.VpContext.instructionCount);
         }
 
-        // Detect stall: check if exits are progressing
-        if (exitCount % 1000 == 0) {
-            if (exitCount == lastExitCount) {
-                LOG_WARN("[AUDIT] WHPX: Possible stall - no new exits in 1000 iterations");
+        // [DIAG] RIP progress tracking
+        if (currentRip == lastRip) {
+            sameRipCount++;
+        } else {
+            if (exitCount <= 10 || sameRipCount >= 10) {
+                LOG_INFO("[DIAG] RIP progress: 0x{:X} -> 0x{:X} (exit #{}, {} same-RIP exits)",
+                         lastRip, currentRip, exitCount, sameRipCount);
             }
-            lastExitCount = exitCount;
-
-            // Check elapsed time
-            uint64_t now = 0;
-            QueryPerformanceCounter(reinterpret_cast<LARGE_INTEGER*>(&now));
-            double elapsedMs = (double)(now - startTime) / 1000.0; // rough
-            if (elapsedMs > 30000.0) { // 30 seconds
-                LOG_WARN("[AUDIT] WHPX: 30 seconds elapsed, {} exits total", exitCount);
-            }
+            sameRipCount = 0;
+            lastRip = currentRip;
         }
 
-        if (m_exitHandler) {
+        // [DIAG] Stall detection
+        if (sameRipCount >= 1000 && !stallReported) {
+            stallReported = true;
+            LOG_ERROR("[DIAG] ===== STALL DETECTED =====");
+            LOG_ERROR("[DIAG] RIP stuck at 0x{:X} for {} consecutive exits", currentRip, sameRipCount);
+            LOG_ERROR("[DIAG] Last exit reason: {} ({})",
+                      TranslateExitReasonName(whpCtx.ExitReason),
+                      static_cast<uint32_t>(whpCtx.ExitReason));
+            LOG_ERROR("[DIAG] Exit qualification: 0x{:016X}", whpCtx.VpContext.exitQualification);
+            LOG_ERROR("[DIAG] Total exits: {}", exitCount);
+
+            // Try to dump VMCS-like state for debugging
+            LOG_ERROR("[DIAG] RAX=0x{:016X} RBX=0x{:016X} RCX=0x{:016X} RDX=0x{:016X}",
+                      whpCtx.VpContext.rax, whpCtx.VpContext.rbx,
+                      whpCtx.VpContext.rcx, whpCtx.VpContext.rdx);
+            LOG_ERROR("[DIAG] CR0=0x{:016X} CR3=0x{:016X} CR4=0x{:016X}",
+                      whpCtx.VpContext.cr0, whpCtx.VpContext.cr3, whpCtx.VpContext.cr4);
+        }
+
+        // Direct exit handler (preferred) - passes raw WHP context + VP handle to VmExitHandler
+        if (m_directExitFn) {
+            if (!m_directExitFn(m_directExitCtx, state->handle, whpCtx)) {
+                LOG_INFO("[AUDIT] WHPX: Direct handler requested stop at exit #{}", exitCount);
+                state->stopRequested = true;
+            }
+        } else if (m_exitHandler) {
+            // Fallback: abstract IVmExitHandler path
             VmExitContext ctx = TranslateExitContext(whpCtx);
             if (!m_exitHandler->HandleExit(ctx)) {
                 LOG_INFO("[AUDIT] WHPX: Exit handler requested stop at exit #{}", exitCount);
@@ -242,6 +297,15 @@ bool WhpxBackend::RunVcpu(uint32_t index) {
             break;
         }
     }
+
+    // [DIAG] Execution summary
+    LOG_INFO("[DIAG] ===== WHPX EXECUTION SUMMARY =====");
+    LOG_INFO("[DIAG] Total VMEXITs: {}", exitCount);
+    LOG_INFO("[DIAG] First RIP: 0x{:X}", firstRip);
+    LOG_INFO("[DIAG] Last RIP:  0x{:X}", lastRip);
+    LOG_INFO("[DIAG] RIP advanced: {}", exitCount > 0 && lastRip != firstRip);
+    LOG_INFO("[DIAG] Stall detected: {}", stallReported);
+    LOG_INFO("[DIAG] Same-RIP max count: {}", sameRipCount);
 
     LOG_INFO("[AUDIT] WHPX: VCPU {} completed: {} exits total", index, exitCount);
     return true;
@@ -353,6 +417,22 @@ HypervisorCapabilities WhpxBackend::GetCapabilities() const {
 
 void WhpxBackend::SetExitHandler(IVmExitHandler* handler) {
     m_exitHandler = handler;
+}
+
+void WhpxBackend::SetDirectExitHandler(DirectExitFn fn, void* context) {
+    m_directExitFn = fn;
+    m_directExitCtx = context;
+}
+
+bool WhpxBackend::InjectInterrupt(uint32_t vcpuIndex, uint8_t vector) {
+    if (vcpuIndex >= m_vcpus.size() || !m_vcpus[vcpuIndex] || !m_vcpus[vcpuIndex]->created) {
+        return false;
+    }
+    WHpInterruptControl ctrl = {};
+    ctrl.InterruptType = 0;   // WHpInterruptTypeFixed
+    ctrl.InterruptVector = vector;
+    HRESULT hr = WHpSetVirtualProcessorInterrupt(m_vcpus[vcpuIndex]->handle, &ctrl);
+    return SUCCEEDED(hr);
 }
 
 WHPX_PARTITION_HANDLE WhpxBackend::GetPartitionHandle() const {

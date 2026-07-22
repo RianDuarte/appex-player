@@ -1,5 +1,7 @@
 #include "vm-manager/VmManager.hpp"
 #include "hypervisor-manager/HypervisorManager.hpp"
+#include "hypervisor-manager/WhpxBackend.hpp"
+#include "vm-manager/VirtualCpu.hpp"
 #include "vm-manager/VirtioMmioDevice.hpp"
 #include "vm-manager/VirtioBlock.hpp"
 #include "vm-manager/VirtioSerial.hpp"
@@ -66,6 +68,22 @@ bool VmManager::Initialize(const VmConfig& config) {
     m_boot = std::make_unique<BootManager>();
     m_health = std::make_unique<HealthMonitor>(this);
     LOG_INFO("[AUDIT] PASS: Components created");
+
+    // Wire up direct exit handler for WHPX backend (bypasses abstract IVmExitHandler)
+    auto* whpx = dynamic_cast<WhpxBackend*>(m_hypervisor.get());
+    if (whpx) {
+        VmExitHandler* rawHandler = m_exitHandler.get();
+        whpx->SetDirectExitHandler(
+            [](void* ctx, WHPX_VP_HANDLE vp, const WHpRunVpExitContext& whpCtx) -> bool {
+                auto* handler = static_cast<VmExitHandler*>(ctx);
+                VirtualCpu vcpu(0);
+                vcpu.Attach(vp);
+                return handler->HandleExit(&vcpu, whpCtx);
+            },
+            rawHandler
+        );
+        LOG_INFO("[AUDIT] Direct WHPX exit handler wired (with VP handle)");
+    }
 
     TransitionTo(VmState::CREATED);
     LOG_INFO("[AUDIT] PASS: VmManager initialized");
@@ -138,6 +156,15 @@ bool VmManager::CreateVm() {
     }
     LOG_INFO("[AUDIT] PASS: Memory allocated and mapped");
 
+    // Calculate framebuffer host VA (framebuffer GPA = framebuffer_offset within guest RAM)
+    void* memBase = m_memory->GetHostAddress(0);
+    if (memBase) {
+        m_fbInfo.hostVa = static_cast<uint8_t*>(memBase) + FramebufferInfo::GPA;
+        LOG_INFO("[AUDIT] Framebuffer host VA: 0x{:p} (GPA 0x{:X}, {}x{}x{})",
+                 m_fbInfo.hostVa, FramebufferInfo::GPA,
+                 FramebufferInfo::WIDTH, FramebufferInfo::HEIGHT, FramebufferInfo::BPP);
+    }
+
     // [AUDIT] STEP 3: Create VCPUs
     LOG_INFO("[AUDIT] Step 3: Creating {} VCPUs", m_config.cpuCount);
     for (uint32_t i = 0; i < m_config.cpuCount; i++) {
@@ -150,14 +177,9 @@ bool VmManager::CreateVm() {
     }
     LOG_INFO("[AUDIT] PASS: VCPUs created");
 
-    // [AUDIT] STEP 4: Register APIC MMIO range
-    LOG_INFO("[AUDIT] Step 4: Register APIC MMIO @ GPA 0x{:X}", APIC_BASE);
-    m_exitHandler->RegisterMmioRange(APIC_BASE, APIC_SIZE,
-        [](uint64_t gpa, uint32_t) -> uint64_t { return 0; },
-        [](uint64_t gpa, uint64_t value, uint32_t) {
-        });
+    // [AUDIT] STEP 4: Setup Virtio devices (APIC handled internally by WHPX)
+    LOG_INFO("[AUDIT] Step 4: APIC handled by WHPX internally");
 
-    // [AUDIT] STEP 5: Setup Virtio devices
     LOG_INFO("[AUDIT] Step 5: SetupDevices()");
     SetupDevices();
 
@@ -206,7 +228,7 @@ bool VmManager::Boot() {
     // [AUDIT] STEP 3: Load system image into VirtioBlock
     if (!m_config.systemImagePath.empty()) {
         LOG_INFO("[AUDIT] Step 3: Loading system image into VirtioBlock");
-        auto* block = GetVirtioDeviceAs<VirtioBlock>("block");
+        auto* block = GetVirtioDeviceAs<VirtioBlock>("system");
         if (block) {
             if (block->LoadImage(m_config.systemImagePath)) {
                 LOG_INFO("[AUDIT] PASS: System image loaded, {} sectors, {} MB",
@@ -229,19 +251,21 @@ bool VmManager::Boot() {
         "androidboot.hardware=appex "
         "androidboot.selinux=permissive ";
     if (!m_config.systemImagePath.empty()) {
-        cmdline += "root=/dev/vda ro ";
+        cmdline += "root=/dev/vda rootwait ro ";
     } else {
-        cmdline += "root=/dev/ram0 ";
+        cmdline += "root=/dev/ram0 rootwait ";
     }
     cmdline +=
-        "virtio_mmio.device=4K@0xFEB00000:5 "
-        "virtio_mmio.device=4K@0xFEB00200:6 "
-        "virtio_mmio.device=4K@0xFEB00400:7 "
+        "virtio_mmio.device=4K@0xFEB00000:5 "   // system block → vda
+        "virtio_mmio.device=4K@0xFEB00200:6 "   // data block → vdb
+        "virtio_mmio.device=4K@0xFEB00400:7 "   // vendor block → vdc
+        "virtio_mmio.device=4K@0xFEB00600:8 "   // net → enp0s1
+        "virtio_mmio.device=4K@0xFEB00800:9 "   // serial → hvc0
         "quiet ";
     LOG_INFO("[AUDIT] Cmdline: {}", cmdline);
     m_boot->SetCmdline(cmdline);
 
-    // [AUDIT] STEP 5: Prepare boot (page tables + ACPI)
+    // [AUDIT] STEP 5: Prepare boot (page tables + ACPI + E820)
     LOG_INFO("[AUDIT] Step 5: PrepareBoot()");
     if (!m_boot->PrepareBoot(m_memory.get())) {
         LOG_ERROR("[AUDIT] FAIL: PrepareBoot");
@@ -251,13 +275,28 @@ bool VmManager::Boot() {
     LOG_INFO("[AUDIT] PASS: Boot prepared (page tables at GPA 0x{:X})",
              m_boot->GetBootInfo().pagetableGpa);
 
-    // [AUDIT] STEP 6: Write GDT
+    // [AUDIT] STEP 5b: E820 memory map
+    LOG_INFO("[AUDIT] Step 5b: SetupE820(ramMB={})", m_config.ramMB);
+    m_boot->SetupE820(m_memory.get(), m_config.ramMB);
+
+    // [AUDIT] STEP 5c: Framebuffer
+    LOG_INFO("[AUDIT] Step 5c: SetupFramebuffer()");
+    m_boot->SetupFramebuffer(m_memory.get());
+
+    // [AUDIT] STEP 6: Write GDT + minimal IDT
     LOG_INFO("[AUDIT] Step 6: Writing GDT at GPA 0x800");
     constexpr uint64_t GDT_GPA = 0x800;
     m_memory->WriteQword(GDT_GPA, 0);
     m_memory->WriteQword(GDT_GPA + 8, 0x00CF9B000000FFFF);
     m_memory->WriteQword(GDT_GPA + 16, 0x00CF93000000FFFF);
     LOG_INFO("[AUDIT] PASS: GDT written (null, code32, data32)");
+
+    // [AUDIT] Minimal zeroed IDT at GPA 0xD000 (prevent triple fault on early exceptions)
+    constexpr uint64_t IDT_GPA = 0xD000;
+    for (uint64_t i = 0; i < 2048; i += 8) { // 256 entries * 8 bytes = 2048 bytes
+        m_memory->WriteQword(IDT_GPA + i, 0);
+    }
+    LOG_INFO("[AUDIT] PASS: Zeroed IDT at GPA 0x{:X} (256 entries)", IDT_GPA);
 
     // [AUDIT] STEP 7: Set registers
     uint64_t entryPoint = m_boot->GetEntryPoint();
@@ -273,15 +312,18 @@ bool VmManager::Boot() {
         regs.fs = 0x10;
         regs.gs = 0x10;
         regs.ss = 0x10;
+        regs.rsi = 0x10000;  // ESI = boot_params GPA (required by Linux boot protocol)
+        regs.rbp = entryPoint; // EBP = entry point (used by kernel for BSS reloc)
         regs.cr0 = 0x00000001; // PE=1, PG=0 (protected mode, no paging)
         regs.cr4 = 0;
         regs.cr3 = 0;
         regs.efer = 0;         // No long mode yet
         regs.gdtr = GDT_GPA;   // GDT base address
-        regs.rsp = 0xFFE00000; // Stack at top of 2MB-64KB
+        regs.rsp = 0x7FEFF000;   // Stack within identity-mapped 0-2GB range
+        regs.idtr = 0xD000;      // IDT base (zeroed IDT to prevent triple fault early)
 
-        LOG_INFO("[AUDIT]   VCPU {}: RIP=0x{:X} CR0=0x{:X} CR3=0x{:X} RSP=0x{:X} CS={} DS={}",
-                 i, regs.rip, regs.cr0, regs.cr3, regs.rsp, regs.cs, regs.ds);
+        LOG_INFO("[AUDIT]   VCPU {}: RIP=0x{:X} CR0=0x{:X} CR3=0x{:X} RSP=0x{:X} CS={} DS={} ESI=0x{:X} EBP=0x{:X}",
+                 i, regs.rip, regs.cr0, regs.cr3, regs.rsp, regs.cs, regs.ds, regs.rsi, regs.rbp);
 
         if (!m_hypervisor->SetRegisters(i, regs)) {
             LOG_ERROR("[AUDIT] FAIL: SetRegisters VCPU {}", i);
@@ -294,12 +336,62 @@ bool VmManager::Boot() {
     LOG_INFO("[AUDIT] PASS: All registers configured");
     EmitVmEvent(SystemEvent::VM_BOOT_PROGRESS);
 
-    // [AUDIT] STEP 8: Run VCPU
-    LOG_INFO("[AUDIT] Step 8: m_hypervisor->RunVcpu(0)");
+    // [DIAG] Full CPU state dump before first VMLAUNCH
+    LOG_INFO("[DIAG] ===== VCPU STATE BEFORE FIRST VMLAUNCH =====");
+    LOG_INFO("[DIAG] RIP=0x{:X} RSP=0x{:X} RFLAGS=0x{:X}", entryPoint, 0xFFE00000ULL, 0x00000002ULL);
+    LOG_INFO("[DIAG] CR0=0x{:X} CR3=0x{:X} CR4=0x{:X} EFER=0x{:X}",
+             0x00000001ULL, 0ULL, 0ULL, 0ULL);
+    LOG_INFO("[DIAG] CS=0x{:X} DS=0x{:X} SS=0x{:X} GDTR=0x{:X}",
+             0x08ULL, 0x10ULL, 0x10ULL, 0x800ULL);
+    LOG_INFO("[DIAG] GDT[0]=0x{:016X} (null)", 0ULL);
+    LOG_INFO("[DIAG] GDT[1]=0x{:016X} (32-bit code, base=0, limit=4G, DPL=0)",
+             0x00CF9B000000FFFFULL);
+    LOG_INFO("[DIAG] GDT[2]=0x{:016X} (32-bit data, base=0, limit=4G, DPL=0)",
+             0x00CF93000000FFFFULL);
+    LOG_INFO("[DIAG] Entry mode: 32-bit protected mode (PE=1, PG=0)");
+    LOG_INFO("[DIAG] Kernel entry point: bzImage startup_32 @ 0x100000");
+    LOG_INFO("[DIAG] Boot params (zero page): GPA 0x10000");
+    LOG_INFO("[DIAG] Page tables (identity 0-1GB): GPA 0x9000 (PML4), 0xA000 (PDPT), 0xB000 (PD)");
+    LOG_INFO("[DIAG] Cmdline: GPA 0x11000");
+    LOG_INFO("[DIAG] Ramdisk: GPA 0x{:X}, {} bytes", m_boot->GetBootInfo().ramdiskGpa,
+             m_boot->GetBootInfo().ramdiskSize);
+    LOG_INFO("[DIAG] ===== END CPU STATE DUMP =====");
+
+    // [AUDIT] STEP 8: Start PIT timer IRQ injection thread
+    auto* whpxTimer = dynamic_cast<WhpxBackend*>(m_hypervisor.get());
+    if (whpxTimer) {
+        m_timerRunning = true;
+        m_timerThread = std::thread([this, whpxTimer]() {
+            LOG_INFO("[AUDIT] Timer thread started (100Hz IRQ0)");
+            uint64_t irqCount = 0;
+            while (m_timerRunning.load()) {
+                Sleep(10);
+                if (m_timerRunning.load()) {
+                    whpxTimer->InjectInterrupt(0, 0x20); // IRQ0
+                    irqCount++;
+                    if (irqCount == 1) {
+                        LOG_INFO("[DIAG] ===== FIRST IRQ0 INJECTED =====");
+                    }
+                }
+            }
+            LOG_INFO("[AUDIT] Timer thread stopped: {} IRQ0 injected", irqCount);
+        });
+        LOG_INFO("[AUDIT] Timer IRQ0 thread created (100Hz)");
+    }
+
+    // [AUDIT] STEP 9: Run VCPU
+    LOG_INFO("[AUDIT] Step 9: m_hypervisor->RunVcpu(0)");
     LOG_INFO("[AUDIT] ===== ENTERING WHPX EXECUTION LOOP =====");
     TransitionTo(VmState::RUNNING);
     m_hypervisor->RunVcpu(0);
     LOG_INFO("[AUDIT] ===== WHPX EXECUTION LOOP EXITED =====");
+
+    // Stop timer thread
+    if (m_timerRunning.load()) {
+        m_timerRunning = false;
+        if (m_timerThread.joinable()) m_timerThread.join();
+        LOG_INFO("[AUDIT] Timer thread stopped");
+    }
 
     return true;
 }
@@ -415,11 +507,21 @@ bool VmManager::HandleExit(const VmExitContext& ctx) {
 }
 
 void VmManager::SetupDevices() {
+    // Android fstab espera /dev/block/vda (system), vdb (data), vdc (vendor)
+    // Adicionamos net e serial em IRQs mais altos
     uint64_t gpa = VIRTIO_MMIO_BASE;
     uint32_t irq = 5;
 
-    auto block = std::make_unique<VirtioBlock>(gpa, irq);
-    m_virtioDevices["block"] = std::move(block);
+    auto sysBlock = std::make_unique<VirtioBlock>(gpa, irq);
+    m_virtioDevices["system"] = std::move(sysBlock);
+    gpa += VIRTIO_MMIO_STRIDE; irq++;
+
+    auto dataBlock = std::make_unique<VirtioBlock>(gpa, irq);
+    m_virtioDevices["data"] = std::move(dataBlock);
+    gpa += VIRTIO_MMIO_STRIDE; irq++;
+
+    auto vendorBlock = std::make_unique<VirtioBlock>(gpa, irq);
+    m_virtioDevices["vendor"] = std::move(vendorBlock);
     gpa += VIRTIO_MMIO_STRIDE; irq++;
 
     auto net = std::make_unique<VirtioNet>(gpa, irq);
@@ -429,7 +531,20 @@ void VmManager::SetupDevices() {
     auto serial = std::make_unique<VirtioSerial>(gpa, irq);
     m_virtioDevices["serial"] = std::move(serial);
 
-    // Register memory helpers and MMIO ranges for each device
+    // Register IRQ injection callback for each device
+    auto* whpxDev = dynamic_cast<WhpxBackend*>(m_hypervisor.get());
+    for (auto& [name, device] : m_virtioDevices) {
+        if (whpxDev) {
+            uint32_t devIrq = device->GetIrq();
+            // Convert IRQ to vector (IRQ0=0x20, IRQ1=0x21, ..., IRQ15=0x2F)
+            uint8_t vector = static_cast<uint8_t>(0x20 + devIrq);
+            device->SetIrqCallback([whpxDev, vector]() {
+                whpxDev->InjectInterrupt(0, vector);
+            });
+        }
+    }
+
+    // Register memory helpers and MMIO ranges
     auto* self = this;
     for (auto& [name, device] : m_virtioDevices) {
         device->m_readByte = [self](uint64_t gpa) -> uint8_t {
@@ -457,7 +572,10 @@ void VmManager::SetupDevices() {
         );
     }
 
-    LOG_INFO("Virtio devices created: block, net, serial");
+    LOG_INFO("[AUDIT] Virtio devices: system@0x{:X} data@0x{:X} vendor@0x{:X} net serial",
+             (unsigned long)VIRTIO_MMIO_BASE,
+             (unsigned long)(VIRTIO_MMIO_BASE + VIRTIO_MMIO_STRIDE * 1),
+             (unsigned long)(VIRTIO_MMIO_BASE + VIRTIO_MMIO_STRIDE * 2));
 }
 
 bool VmManager::RunVcpu(uint32_t index) {

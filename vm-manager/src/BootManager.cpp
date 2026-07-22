@@ -149,11 +149,8 @@ bool BootManager::PrepareBoot(VirtualMemory* memory) {
              m_bootInfo.pagetableGpa);
 
     // [AUDIT] SetupAcpi
-    LOG_INFO("[AUDIT] Step: SetupAcpi() (STUB - returns true without tables)");
     if (!SetupAcpi(memory)) {
-        LOG_WARN("[AUDIT] SetupAcpi failed (non-fatal)");
-    } else {
-        LOG_INFO("[AUDIT] PASS: SetupAcpi (stub)");
+        LOG_WARN("[AUDIT] SetupAcpi failed");
     }
 
     LOG_INFO("[AUDIT] PASS: Boot preparation complete");
@@ -260,51 +257,288 @@ bool BootManager::LoadBzImage(VirtualMemory* memory, const uint8_t* data, size_t
 }
 
 bool BootManager::SetupPageTables(VirtualMemory* memory) {
-    // Set up identity-mapped page tables for the first 4GB
+    // Set up identity-mapped page tables for up to 2GB
     // PML4 -> PDPT -> PD -> 2MB pages
     // Layout:
     //   GPA 0x9000: PML4 table
     //   GPA 0xA000: PDPT table
-    //   GPA 0xB000: Page directory (512 entries covering 1GB each)
+    //   GPA 0xB000: Page directory 0 (covers 0-1GB, 512 entries)
+    //   GPA 0xC000: Page directory 1 (covers 1GB-2GB, 512 entries)
 
     constexpr uint64_t PML4_GPA = 0x9000;
     constexpr uint64_t PDPT_GPA = 0xA000;
-    constexpr uint64_t PD_GPA = 0xB000;
+    constexpr uint64_t PD0_GPA = 0xB000;
+    constexpr uint64_t PD1_GPA = 0xC000;
 
-    // PML4 entry: points to PDPT
-    uint64_t pml4e = PDPT_GPA | PAGE_PRESENT | PAGE_WRITABLE | PAGE_USER;
-    memory->WriteQword(PML4_GPA, pml4e);
-    // Zero rest of PML4 entries
-    for (uint64_t i = 8; i < 4096; i += 8) {
+    // PML4 entry 0: points to PDPT
+    memory->WriteQword(PML4_GPA, PDPT_GPA | PAGE_PRESENT | PAGE_WRITABLE | PAGE_USER);
+    for (uint64_t i = 8; i < 4096; i += 8)
         memory->WriteQword(PML4_GPA + i, 0);
-    }
 
-    // PDPT entry: points to PD
-    // Map first 512GB (one PDPT entry covers 1GB with 2MB pages)
-    uint64_t pdpte = PD_GPA | PAGE_PRESENT | PAGE_WRITABLE | PAGE_USER;
-    memory->WriteQword(PDPT_GPA, pdpte);
-    // Zero rest of PDPT entries
-    for (uint64_t i = 8; i < 4096; i += 8) {
+    // PDPT entry 0: points to PD0 (0-1GB)
+    memory->WriteQword(PDPT_GPA, PD0_GPA | PAGE_PRESENT | PAGE_WRITABLE | PAGE_USER);
+    // PDPT entry 1: points to PD1 (1GB-2GB)
+    memory->WriteQword(PDPT_GPA + 8, PD1_GPA | PAGE_PRESENT | PAGE_WRITABLE | PAGE_USER);
+    for (uint64_t i = 16; i < 4096; i += 8)
         memory->WriteQword(PDPT_GPA + i, 0);
-    }
 
-    // Page directory: 512 entries, each maps 2MB
-    // Map first 1GB (512 * 2MB)
+    // PD0: 512 entries, 0-1GB
     for (uint64_t i = 0; i < 512; i++) {
         uint64_t addr = i * PATTR_2MB;
-        uint64_t pde = addr | PAGE_PRESENT | PAGE_WRITABLE | PAGE_USER | PAGE_LARGE;
-        memory->WriteQword(PD_GPA + i * 8, pde);
+        memory->WriteQword(PD0_GPA + i * 8,
+            addr | PAGE_PRESENT | PAGE_WRITABLE | PAGE_USER | PAGE_LARGE);
+    }
+
+    // PD1: 512 entries, 1GB-2GB
+    for (uint64_t i = 0; i < 512; i++) {
+        uint64_t addr = (512 + i) * PATTR_2MB;
+        memory->WriteQword(PD1_GPA + i * 8,
+            addr | PAGE_PRESENT | PAGE_WRITABLE | PAGE_USER | PAGE_LARGE);
     }
 
     m_bootInfo.pagetableGpa = PML4_GPA;
 
-    LOG_INFO("Page tables set up at GPA 0x{:X} (identity map 0-1GB)", PML4_GPA);
+    LOG_INFO("[AUDIT] Page tables at GPA 0x{:X} (identity map 0-2GB, 2 PDs)", PML4_GPA);
     return true;
 }
 
+// -------------------------------------------------------------------
+// ACPI table generation (based on crosvm acpi_tables/src/sdt.rs)
+// -------------------------------------------------------------------
+
+// ACPI table header (common to all tables)
+struct [[gnu::packed]] AcpiHeader {
+    char signature[4];
+    uint32_t length;
+    uint8_t  revision;
+    uint8_t  checksum;
+    char     oem_id[6];
+    char     oem_table_id[8];
+    uint32_t oem_revision;
+    uint32_t creator_id;
+    uint32_t creator_revision;
+};
+
+// RSDP (Root System Description Pointer)
+struct [[gnu::packed]] Rsdp {
+    char     signature[8];     // "RSD PTR "
+    uint8_t  checksum;
+    char     oem_id[6];
+    uint8_t  revision;
+    uint32_t rsdt_address;     // 32-bit physical address of RSDT
+    uint32_t length;           // RSDP length (36 for v2)
+    uint64_t xsdt_address;     // 64-bit XSDT address (optional)
+    uint8_t  extended_checksum;
+    uint8_t  reserved[3];
+};
+
+// RSDT (Root System Description Table)
+struct [[gnu::packed]] Rsdt {
+    AcpiHeader header;         // signature = "RSDT"
+    uint32_t   entries[8];     // pointers to other tables
+};
+
+// MADT (Multiple APIC Description Table)
+struct [[gnu::packed]] Madt {
+    AcpiHeader header;         // signature = "APIC"
+    uint32_t   lapic_address;  // LAPIC MMIO base (0xFEE00000)
+    uint32_t   flags;          // PC-AT compatibility (bit 0)
+    // Followed by entry structures
+};
+
+// MADT entry types
+struct [[gnu::packed]] MadtEntryHeader {
+    uint8_t type;
+    uint8_t length;
+};
+
+// MADT Local APIC entry (type 0)
+struct [[gnu::packed]] MadtLocalApic {
+    MadtEntryHeader header;  // type=0, length=8
+    uint8_t  processor_id;   // ACPI processor ID
+    uint8_t  apic_id;        // APIC ID
+    uint32_t flags;          // bit 0 = enabled
+};
+
+// MADT I/O APIC entry (type 1)
+struct [[gnu::packed]] MadtIoApic {
+    MadtEntryHeader header;  // type=1, length=12
+    uint8_t  ioapic_id;
+    uint8_t  reserved;
+    uint32_t ioapic_address; // IOAPIC MMIO base (0xFEC00000)
+    uint32_t gsi_base;       // Global System Interrupt base
+};
+
+// FADT (Fixed ACPI Description Table)
+struct [[gnu::packed]] Fadt {
+    AcpiHeader header;         // signature = "FACP"
+    uint32_t   firmware_ctrl;  // FACS address
+    uint32_t   dsdt;           // DSDT address
+    uint8_t    _reserved1;
+    uint8_t    preferred_pm_profile;
+    uint16_t   sci_int;
+    uint32_t   smi_cmd;
+    uint8_t    acpi_enable;
+    uint8_t    acpi_disable;
+    uint8_t    s4bios_req;
+    uint8_t    pstate_cnt;
+    uint32_t   pm1a_evt_blk;
+    uint32_t   pm1b_evt_blk;
+    uint32_t   pm1a_cnt_blk;
+    uint32_t   pm1b_cnt_blk;
+    uint32_t   pm2_cnt_blk;
+    uint32_t   pm_tmr_blk;
+    uint32_t   gpe0_blk;
+    uint32_t   gpe1_blk;
+    uint8_t    pm1_evt_len;
+    uint8_t    pm1_cnt_len;
+    uint8_t    pm2_cnt_len;
+    uint8_t    pm_tmr_len;
+    uint8_t    gpe0_blk_len;
+    uint8_t    gpe1_blk_len;
+    uint8_t    gpe1_base;
+    uint8_t    _reserved2;
+    uint16_t   plvl2_lat;
+    uint16_t   plvl3_lat;
+    uint16_t   flush_size;
+    uint16_t   flush_stride;
+    uint8_t    duty_offset;
+    uint8_t    duty_width;
+    uint8_t    day_alrm;
+    uint8_t    mon_alrm;
+    uint8_t    century;
+    uint16_t   iapc_boot_arch;
+    uint8_t    _reserved3;
+    uint32_t   flags;
+    uint8_t    reset_reg[12];
+    uint8_t    reset_value;
+    uint16_t   arm_boot_arch;
+    uint8_t    minor_version;
+    uint64_t   x_firmware_ctrl;
+    uint64_t   x_dsdt;
+    uint8_t    x_pm1a_evt_blk[12];
+    uint8_t    x_pm1b_evt_blk[12];
+    uint8_t    x_pm1a_cnt_blk[12];
+    uint8_t    x_pm1b_cnt_blk[12];
+    uint8_t    x_pm2_cnt_blk[12];
+    uint8_t    x_pm_tmr_blk[12];
+    uint8_t    x_gpe0_blk[12];
+    uint8_t    x_gpe1_blk[12];
+};
+
+// Compute ACPI checksum (all bytes must sum to 0)
+static void AcpiSetChecksum(void* table, uint32_t length) {
+    uint8_t* bytes = (uint8_t*)table;
+    // Find checksum byte (offset 9 for ACPI header)
+    bytes[9] = 0;
+    uint8_t sum = 0;
+    for (uint32_t i = 0; i < length; i++) {
+        sum += bytes[i];
+    }
+    bytes[9] = (uint8_t)(0x100 - sum); // sum + checksum = 0 mod 256
+}
+
 bool BootManager::SetupAcpi(VirtualMemory* memory) {
-    // Minimal ACPI RSDP at GPA 0xF0000 (typical BIOS area)
-    // For now, skip ACPI - Linux can boot without it with device tree
+    LOG_INFO("[AUDIT] SetupAcpi: generating ACPI tables");
+
+    // Layout:
+    //   PA 0xF0000: RSDP (36 bytes)
+    //   PA 0xF0100: RSDT (header + 3 entries = 36 + 12 = 48 bytes)
+    //   PA 0xF0200: MADT (header + LAPIC + IOAPIC = 44 + 8 + 12 = 64 bytes)
+    //   PA 0xF0300: FADT (244 bytes, ACPI v2)
+    //   PA 0xF0400: [future: DSDT]
+
+    // ---- RSDP @ 0xF0000 ----
+    Rsdp rsdp = {};
+    memcpy(rsdp.signature, "RSD PTR ", 8);
+    rsdp.revision = 2;        // v2 (supports XSDT, but we use RSDT)
+    rsdp.rsdt_address = 0xF0100;
+    rsdp.length = sizeof(Rsdp);
+    memcpy(rsdp.oem_id, "APPEX ", 6);
+    // Extended checksum covers entire RSDP
+    rsdp.checksum = 0;
+    {
+        uint8_t sum = 0;
+        for (size_t i = 0; i < 20; i++) sum += ((uint8_t*)&rsdp)[i];
+        rsdp.checksum = (uint8_t)(0x100 - sum);
+    }
+    memory->CopyToGuest(0xF0000, &rsdp, sizeof(rsdp));
+    LOG_INFO("[AUDIT]   RSDP @ 0xF0000 (revision=2, RSDT=0xF0100)");
+
+    // ---- RSDT @ 0xF0100 ----
+    Rsdt rsdt = {};
+    memcpy(rsdt.header.signature, "RSDT", 4);
+    rsdt.header.revision = 1;
+    memcpy(rsdt.header.oem_id, "APPEX ", 6);
+    memcpy(rsdt.header.oem_table_id, "APPEXRSDT", 9);
+    rsdt.header.oem_revision = 1;
+    rsdt.header.creator_id = 0x58505041; // "APPX"
+    rsdt.header.creator_revision = 1;
+    // Pointers to MADT and FADT
+    rsdt.entries[0] = 0xF0200; // MADT
+    rsdt.entries[1] = 0xF0300; // FADT
+    rsdt.header.length = sizeof(AcpiHeader) + 2 * sizeof(uint32_t);
+    AcpiSetChecksum(&rsdt, rsdt.header.length);
+    memory->CopyToGuest(0xF0100, &rsdt, rsdt.header.length);
+    LOG_INFO("[AUDIT]   RSDT @ 0xF0100 (MADT=0xF0200, FADT=0xF0300)");
+
+    // ---- MADT @ 0xF0200 ----
+    uint8_t madtBuf[128];
+    memset(madtBuf, 0, sizeof(madtBuf));
+    auto* madt = (Madt*)madtBuf;
+    memcpy(madt->header.signature, "APIC", 4);
+    madt->header.revision = 3;
+    memcpy(madt->header.oem_id, "APPEX ", 6);
+    memcpy(madt->header.oem_table_id, "APPEXMADT", 9);
+    madt->header.oem_revision = 1;
+    madt->header.creator_id = 0x58505041;
+    madt->header.creator_revision = 1;
+    madt->lapic_address = 0xFEE00000;
+    madt->flags = 1; // PC-AT compatible dual-8259
+
+    // LAPIC entry for CPU0
+    uint32_t offset = sizeof(Madt);
+    auto* lapic = (MadtLocalApic*)(madtBuf + offset);
+    lapic->header.type = 0;        // Local APIC
+    lapic->header.length = 8;
+    lapic->processor_id = 0;
+    lapic->apic_id = 0;
+    lapic->flags = 1;              // enabled
+    offset += 8;
+
+    // IOAPIC entry
+    auto* ioapic = (MadtIoApic*)(madtBuf + offset);
+    ioapic->header.type = 1;       // I/O APIC
+    ioapic->header.length = 12;
+    ioapic->ioapic_id = 1;
+    ioapic->ioapic_address = 0xFEC00000;
+    ioapic->gsi_base = 0;
+    offset += 12;
+
+    madt->header.length = offset;
+    AcpiSetChecksum(madtBuf, madt->header.length);
+    memory->CopyToGuest(0xF0200, madtBuf, madt->header.length);
+    LOG_INFO("[AUDIT]   MADT @ 0xF0200 (LAPIC@0xFEE00000, IOAPIC@0xFEC00000)");
+
+    // ---- FADT @ 0xF0300 ----
+    Fadt fadt = {};
+    memcpy(fadt.header.signature, "FACP", 4);
+    fadt.header.revision = 4;      // ACPI v2+
+    memcpy(fadt.header.oem_id, "APPEX ", 6);
+    memcpy(fadt.header.oem_table_id, "APPEXFADT", 9);
+    fadt.header.oem_revision = 1;
+    fadt.header.creator_id = 0x58505041;
+    fadt.header.creator_revision = 1;
+    fadt.dsdt = 0;                  // No DSDT
+    // Minimal hardware-reduced ACPI (no legacy HW)
+    fadt.flags = 0x00048200;        // WBINVD+PROC_C1+SLP_BUTTON+RTC_S4
+    fadt.iapc_boot_arch = 0;        // No legacy devices
+    fadt.header.length = sizeof(Fadt);
+    AcpiSetChecksum(&fadt, fadt.header.length);
+    memory->CopyToGuest(0xF0300, &fadt, fadt.header.length);
+    LOG_INFO("[AUDIT]   FADT @ 0xF0300 (reduced ACPI, no legacy HW)");
+
+    LOG_INFO("[AUDIT] PASS: ACPI tables generated (4 tables, ~380 bytes)");
     return true;
 }
 
@@ -340,6 +574,95 @@ void BootManager::Reset() {
     m_ramdiskData.clear();
     m_cmdline.clear();
     m_bootInfo = {};
+}
+
+bool BootManager::SetupFramebuffer(VirtualMemory* memory) {
+    // Configure simple framebuffer in boot_params.screen_info
+    // Kernel's simplefb driver picks this up and creates /dev/fb0
+    // Layout matches Linux arch/x86/include/uapi/asm/bootparam.h
+    //
+    // Framebuffer at GPA 0x7F800000 (just below 2GB), 1920x1080x32bpp
+    constexpr uint64_t ZERO_PAGE_GPA = 0x10000;
+    constexpr uint32_t FB_BASE = 0x7F800000;
+    constexpr uint16_t FB_WIDTH = 1920;
+    constexpr uint16_t FB_HEIGHT = 1080;
+    constexpr uint16_t FB_DEPTH = 32;
+
+    // screen_info is at offset 0x00 of boot_params (zero page)
+    // Only set the relevant fields, leave rest zeroed
+
+    // orig_video_isVGA at screen_info+0x0F = 0x1000F: VID=1 (VGA present)
+    memory->WriteByte(static_cast<uint32_t>(ZERO_PAGE_GPA + 0x0F), 0x01);
+
+    // lfb_width at screen_info+0x12 = 0x10012
+    memory->WriteWord(static_cast<uint32_t>(ZERO_PAGE_GPA + 0x12), FB_WIDTH);
+    // lfb_height at screen_info+0x14 = 0x10014
+    memory->WriteWord(static_cast<uint32_t>(ZERO_PAGE_GPA + 0x14), FB_HEIGHT);
+    // lfb_depth at screen_info+0x16 = 0x10016
+    memory->WriteWord(static_cast<uint32_t>(ZERO_PAGE_GPA + 0x16), FB_DEPTH);
+    // lfb_base at screen_info+0x18 = 0x10018
+    memory->WriteDword(static_cast<uint32_t>(ZERO_PAGE_GPA + 0x18), FB_BASE);
+    // lfb_size at screen_info+0x1C = 0x1001C
+    memory->WriteDword(static_cast<uint32_t>(ZERO_PAGE_GPA + 0x1C),
+                       static_cast<uint32_t>(FB_WIDTH * FB_HEIGHT * (FB_DEPTH / 8)));
+    // lfb_linelength at screen_info+0x22 = 0x10022
+    memory->WriteWord(static_cast<uint32_t>(ZERO_PAGE_GPA + 0x22),
+                      static_cast<uint16_t>(FB_WIDTH * (FB_DEPTH / 8)));
+    // red_size/pos at screen_info+0x23 = 0x10023 (8,16)
+    memory->WriteWord(static_cast<uint32_t>(ZERO_PAGE_GPA + 0x23), (16 << 8) | 8);
+    // green_size/pos at screen_info+0x25 = 0x10025 (8,8)
+    memory->WriteWord(static_cast<uint32_t>(ZERO_PAGE_GPA + 0x25), (8 << 8) | 8);
+    // blue_size/pos at screen_info+0x27 = 0x10027 (8,0)
+    memory->WriteWord(static_cast<uint32_t>(ZERO_PAGE_GPA + 0x27), (0 << 8) | 8);
+    // rsvd_size/pos at screen_info+0x29 = 0x10029 (8,24)
+    memory->WriteWord(static_cast<uint32_t>(ZERO_PAGE_GPA + 0x29), (24 << 8) | 8);
+    // pages at screen_info+0x2F = 0x1002F
+    memory->WriteWord(static_cast<uint32_t>(ZERO_PAGE_GPA + 0x2F), 1);
+
+    LOG_INFO("[AUDIT] Framebuffer configured: {}x{}x{} @ GPA 0x{:X}",
+             FB_WIDTH, FB_HEIGHT, FB_DEPTH, FB_BASE);
+    return true;
+}
+
+// clang-format off
+bool BootManager::SetupE820(VirtualMemory* memory, uint64_t ramMB) {
+    // E820 entry: base(8) + length(8) + type(4) = 20 bytes
+    // Table at zero_page + 0x2D0
+    constexpr uint64_t ZERO_PAGE_GPA = 0x10000;
+    constexpr uint64_t E820_TABLE_OFFSET = 0x2D0;
+    constexpr uint64_t E820_ENTRY_SIZE = 20;
+    constexpr uint64_t E820_COUNT_OFFSET = 0x1E8;
+
+    uint64_t ramBytes = ramMB * 1024ULL * 1024ULL;
+    uint32_t entryIndex = 0;
+    uint64_t tableBase = ZERO_PAGE_GPA + E820_TABLE_OFFSET;
+
+    auto writeE820 = [&](uint64_t base, uint64_t length, uint32_t type) {
+        uint64_t offset = tableBase + entryIndex * E820_ENTRY_SIZE;
+        memory->WriteQword(offset, base);
+        memory->WriteQword(offset + 8, length);
+        memory->WriteDword(static_cast<uint32_t>(offset + 16), type);
+        entryIndex++;
+    };
+
+    // Entry 0: 0-4KB (real mode IVT/BDA) - reserved
+    writeE820(0x00000000, 0x00001000, 2); // E820_RESERVED
+    // Entry 1: 4KB-640KB - usable
+    writeE820(0x00001000, 0x0009F000, 1); // E820_USABLE
+    // Entry 2: 640KB-1MB (EBDA + BIOS) - reserved
+    writeE820(0x0009F000, 0x00061000, 2); // E820_RESERVED
+    // Entry 3: 1MB to RAM end - usable
+    writeE820(0x00100000, ramBytes - 0x100000, 1); // E820_USABLE
+    // Entry 4: Framebuffer - reserved
+    writeE820(0x7F800000, 0x00800000, 2); // E820_RESERVED
+    // Entry 5: LAPIC MMIO - reserved
+    writeE820(0xFEE00000, 0x00100000, 2); // E820_RESERVED
+
+    memory->WriteByte(static_cast<uint32_t>(ZERO_PAGE_GPA + E820_COUNT_OFFSET),
+                      static_cast<uint8_t>(entryIndex));
+
+    LOG_INFO("[AUDIT] E820 map: {} entries written for {} MB RAM", entryIndex, ramMB);
+    return true;
 }
 
 bool BootManager::ParseBzImageHeader(const uint8_t* data, size_t size,

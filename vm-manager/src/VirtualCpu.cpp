@@ -28,6 +28,14 @@ VirtualCpu::~VirtualCpu() {
     Destroy();
 }
 
+void VirtualCpu::Attach(WHPX_VP_HANDLE vp) {
+    // Adopt an existing VP handle without taking ownership.
+    // The caller (WhpxBackend) retains ownership and must destroy it.
+    // Never call Destroy() on an attached VP.
+    m_vp = vp;
+    m_attached = true; // Prevent Destroy() from freeing the VP
+}
+
 bool VirtualCpu::Create(WHPX_PARTITION_HANDLE partition) {
     if (m_vp) {
         LOG_WARN("VCPU {} already created", m_index);
@@ -46,12 +54,12 @@ bool VirtualCpu::Create(WHPX_PARTITION_HANDLE partition) {
 }
 
 void VirtualCpu::Destroy() {
-    if (m_vp) {
+    if (m_vp && !m_attached) {
         WHpDeleteVirtualProcessor(m_vp);
-        m_vp = nullptr;
-        m_running = false;
-        LOG_INFO("VCPU {} destroyed", m_index);
     }
+    m_vp = nullptr;
+    m_attached = false;
+}
 }
 
 uint32_t VirtualCpu::GetIndex() const {

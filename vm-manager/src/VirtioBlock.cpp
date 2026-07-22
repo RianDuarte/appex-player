@@ -131,40 +131,30 @@ void VirtioBlock::ProcessRequest(uint32_t descIndex) {
     VirtioBlockReqHeader header;
     ReadGuestMemory(&header, desc.addr, sizeof(VirtioBlockReqHeader));
 
-    // Follow chain for data and status
+    // Follow chain for data and status (skip header, find data + status)
     uint32_t currentIdx = descIndex;
     uint64_t dataGpa = 0;
     uint32_t dataLen = 0;
-    uint8_t* statusPtr = nullptr;
 
-    // Walk descriptor chain
     while (desc.flags & VIRTQ_DESC_F_NEXT) {
         currentIdx = desc.next;
         descGpa = m_queues[0].descGpa + currentIdx * sizeof(VirtqDesc);
         ReadGuestMemory(&desc, descGpa, sizeof(VirtqDesc));
 
         if (desc.flags & VIRTQ_DESC_F_WRITE) {
-            // Status descriptor (usually last, 1 byte)
             if (desc.len == 1) {
-                // This is the status byte - store its GPA
-                // We'll write the status directly
-                statusPtr = reinterpret_cast<uint8_t*>(desc.addr);
+                // Status descriptor (last, 1 byte) - handled later via second walk
             } else {
-                // Data buffer (write) - for read requests
                 dataGpa = desc.addr;
                 dataLen = desc.len;
             }
         } else {
-            // Data buffer (read) - for write requests
-            dataGpa = desc.addr;
-            dataLen = desc.len;
+            // Skip non-write descriptors (they are headers, not data in this context)
+            // Only write descriptors contain the actual data buffer
         }
     }
 
     uint8_t status = VIRTIO_BLK_S_OK;
-
-    // If we found a write-only 1-byte descriptor, it's the status
-    // Otherwise, the last descriptor in chain is the status
 
     switch (static_cast<BlockReqType>(header.type)) {
         case BlockReqType::Read: {

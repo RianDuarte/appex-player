@@ -133,7 +133,7 @@ public:
 protected:
     // Queue management
     bool SetupQueue(uint32_t index);
-    VirtqDesc* ReadDescriptor(uint32_t index);
+    VirtqDesc ReadDescriptor(uint32_t index);
     void AddUsedBuffer(uint32_t queueIndex, uint32_t descIndex, uint32_t len);
     void SignalInterrupt();
 
@@ -178,11 +178,17 @@ protected:
     };
     std::vector<VirtQueue> m_queues;
 
+    // IRQ injection callback (set by VmManager, calls WhpxBackend::InjectInterrupt)
+    std::function<void()> m_irqCallback;
+
     // Function to access guest memory (set by VmManager)
     std::function<uint8_t(uint64_t)> m_readByte;
     std::function<void(uint64_t, uint8_t)> m_writeByte;
     std::function<void(void*, uint64_t, size_t)> m_readMem;
     std::function<void(uint64_t, const void*, size_t)> m_writeMem;
+
+public:
+    void SetIrqCallback(std::function<void()> cb) { m_irqCallback = std::move(cb); }
 };
 
 } // namespace appex

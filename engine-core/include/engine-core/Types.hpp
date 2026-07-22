@@ -2,6 +2,7 @@
 #include <cstdint>
 #include <string>
 #include <chrono>
+#include <functional>
 
 namespace appex {
 
@@ -89,6 +90,23 @@ struct InputConfig {
     bool captureMouse = true;
     bool captureKeyboard = true;
 };
+
+enum class InputEventType {
+    MOUSE_MOVE,
+    MOUSE_BUTTON,
+    KEY_DOWN,
+    KEY_UP
+};
+
+struct InputEvent {
+    InputEventType type;
+    union {
+        struct { int dx, dy; uint32_t buttons; } mouse;
+        struct { uint16_t scancode; uint16_t vkey; uint16_t modifiers; } key;
+    };
+};
+
+using InputCallback = std::function<void(const InputEvent&)>;
 
 struct TelemetrySnapshot {
     double fps = 0.0;

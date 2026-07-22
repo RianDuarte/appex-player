@@ -30,6 +30,7 @@ public:
     ~VirtualCpu();
 
     bool Create(WHPX_PARTITION_HANDLE partition);
+    void Attach(WHPX_VP_HANDLE vp);
     void Destroy();
 
     uint32_t GetIndex() const;
@@ -54,6 +55,7 @@ public:
 private:
     uint32_t m_index;
     WHPX_VP_HANDLE m_vp = nullptr;
+    bool m_attached = false; // true if VP handle is owned externally
     std::atomic<bool> m_running{ false };
     std::atomic<bool> m_stopRequested{ false };
     uint64_t m_exitCount = 0;

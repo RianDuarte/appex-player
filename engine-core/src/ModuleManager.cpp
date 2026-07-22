@@ -15,9 +15,6 @@ ModuleManager::~ModuleManager() { UnloadModules(); }
 
 bool ModuleManager::LoadModules() {
     if (m_impl->loaded) return true;
-
-    // Modules are linked statically in this phase
-    // Future: dynamic loading via DLL
     m_impl->loaded = true;
     return true;
 }
@@ -28,8 +25,17 @@ void ModuleManager::UnloadModules() {
 }
 
 bool ModuleManager::ReloadModule(const std::string& moduleName) {
-    // TODO: Dynamic reload via DLL
+    // Dynamic loading not yet implemented - modules are linked statically
     return false;
+}
+
+bool ModuleManager::RegisterModule(const std::string& name, void* instance) {
+    m_impl->modules[name] = instance;
+    return true;
+}
+
+void ModuleManager::UnregisterModule(const std::string& name) {
+    m_impl->modules.erase(name);
 }
 
 IVmManager* ModuleManager::GetVmManager() const {

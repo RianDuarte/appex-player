@@ -43,6 +43,12 @@ public:
 
     void SetExitHandler(IVmExitHandler* handler) override;
 
+    // Exit handler callback (bypasses abstract IVmExitHandler for direct WHP context dispatch)
+    // Parameters: user context, VP handle, WHP exit context
+    using DirectExitFn = bool (*)(void* context, WHPX_VP_HANDLE vp, const WHpRunVpExitContext& ctx);
+    void SetDirectExitHandler(DirectExitFn fn, void* context);
+    bool InjectInterrupt(uint32_t vcpuIndex, uint8_t vector);
+
     // WHPX-specific helpers (not part of interface)
     WHPX_PARTITION_HANDLE GetPartitionHandle() const;
     static bool IsAvailable();
@@ -61,6 +67,9 @@ private:
     uint64_t m_ramMB = 0;
     std::vector<std::unique_ptr<VcpuState>> m_vcpus;
     IVmExitHandler* m_exitHandler = nullptr;
+    DirectExitFn m_directExitFn = nullptr;
+    void* m_directExitCtx = nullptr;
+    uint64_t m_qpcFreq = 0;
 
     // Map WHPX register IDs to abstract register IDs
     static WHpRegisterName MapRegId(uint32_t regId);
