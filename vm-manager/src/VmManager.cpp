@@ -24,32 +24,51 @@ VmManager::~VmManager() { Shutdown(); }
 
 bool VmManager::Initialize(const VmConfig& config) {
     m_config = config;
-    LOG_INFO("VmManager initializing: {} CPUs, {} MB RAM", config.cpuCount, config.ramMB);
+    LOG_INFO("[AUDIT] VmManager::Initialize cpu={} ram={}MB", config.cpuCount, config.ramMB);
 
-    // Detect and create the best hypervisor backend
+    // [AUDIT] STEP 1: Probe hypervisor backends
+    LOG_INFO("[AUDIT] Step 1: HypervisorManager::Probe()");
     auto probe = HypervisorManager::Probe();
-    LOG_INFO("Hypervisor probe: {}", probe.recommendationReason);
+    LOG_INFO("[AUDIT] Probe result: recommended={} reason={} whpx={} native={}",
+             static_cast<int>(probe.recommended),
+             probe.recommendationReason,
+             probe.whpxProbe.available,
+             probe.nativeProbe.available);
 
+    // [AUDIT] STEP 2: Create backend
+    LOG_INFO("[AUDIT] Step 2: HypervisorManager::CreateBest()");
     m_hypervisor = HypervisorManager::CreateBest(probe);
     if (!m_hypervisor) {
-        LOG_ERROR("No hypervisor backend available: {}",
+        LOG_ERROR("[AUDIT] FAIL: No backend created: {}",
                   HypervisorManager::GetErrorMessage(probe));
         TransitionTo(VmState::ERROR);
         return false;
     }
-    LOG_INFO("Using backend: {}", probe.recommendationReason);
+    LOG_INFO("[AUDIT] PASS: Backend created: type={}", static_cast<int>(m_hypervisor->GetType()));
+
+    // [AUDIT] STEP 3: Initialize backend
+    LOG_INFO("[AUDIT] Step 3: m_hypervisor->Initialize()");
+    if (!m_hypervisor->Initialize()) {
+        LOG_ERROR("[AUDIT] FAIL: Backend initialization");
+        TransitionTo(VmState::ERROR);
+        return false;
+    }
+    LOG_INFO("[AUDIT] PASS: Backend initialized");
 
     // Set this VmManager as the exit handler for the backend
+    LOG_INFO("[AUDIT] Step 4: SetExitHandler()");
     m_hypervisor->SetExitHandler(this);
 
     // Create core components
+    LOG_INFO("[AUDIT] Step 5: Creating core components");
     m_memory = std::make_unique<VirtualMemory>();
     m_exitHandler = std::make_unique<VmExitHandler>(m_memory.get());
     m_boot = std::make_unique<BootManager>();
     m_health = std::make_unique<HealthMonitor>(this);
+    LOG_INFO("[AUDIT] PASS: Components created");
 
     TransitionTo(VmState::CREATED);
-    LOG_INFO("VmManager initialized");
+    LOG_INFO("[AUDIT] PASS: VmManager initialized");
     return true;
 }
 
@@ -87,141 +106,201 @@ void VmManager::Shutdown() {
 
 bool VmManager::CreateVm() {
     if (m_state.load() != VmState::CREATED) {
-        LOG_ERROR("Cannot create VM: invalid state {}", static_cast<int>(m_state.load()));
+        LOG_ERROR("[AUDIT] FAIL: Cannot create VM - invalid state {}", static_cast<int>(m_state.load()));
         return false;
     }
-
-    LOG_INFO("Creating VM with backend: {}",
-             (m_hypervisor ? "available" : "none"));
 
     if (!m_hypervisor) {
-        LOG_ERROR("No hypervisor backend");
+        LOG_ERROR("[AUDIT] FAIL: No hypervisor backend");
         TransitionTo(VmState::ERROR);
         return false;
     }
 
-    // Initialize hypervisor
-    if (!m_hypervisor->Initialize()) {
-        LOG_ERROR("Failed to initialize hypervisor backend");
-        TransitionTo(VmState::ERROR);
-        return false;
-    }
+    LOG_INFO("[AUDIT] VmManager::CreateVm cpu={} ram={}MB",
+             m_config.cpuCount, m_config.ramMB);
 
-    // Create partition
+    // [AUDIT] STEP 1: Create partition
+    LOG_INFO("[AUDIT] Step 1: m_hypervisor->CreatePartition({}, {} MB)",
+             m_config.cpuCount, m_config.ramMB);
     if (!m_hypervisor->CreatePartition(m_config.cpuCount, m_config.ramMB)) {
-        LOG_ERROR("Failed to create partition");
+        LOG_ERROR("[AUDIT] FAIL: CreatePartition");
         TransitionTo(VmState::ERROR);
         return false;
     }
+    LOG_INFO("[AUDIT] PASS: Partition created");
 
-    // Allocate and map memory
+    // [AUDIT] STEP 2: Allocate and map memory
+    LOG_INFO("[AUDIT] Step 2: m_memory->Allocate({} MB)", m_config.ramMB);
     if (!m_memory->Allocate(m_hypervisor.get(), m_config.ramMB)) {
-        LOG_ERROR("Failed to allocate memory");
+        LOG_ERROR("[AUDIT] FAIL: Memory allocation");
         TransitionTo(VmState::ERROR);
         return false;
     }
+    LOG_INFO("[AUDIT] PASS: Memory allocated and mapped");
 
-    // Create VCPUs via hypervisor backend
+    // [AUDIT] STEP 3: Create VCPUs
+    LOG_INFO("[AUDIT] Step 3: Creating {} VCPUs", m_config.cpuCount);
     for (uint32_t i = 0; i < m_config.cpuCount; i++) {
+        LOG_INFO("[AUDIT]   Creating VCPU {}", i);
         if (!m_hypervisor->CreateVcpu(i)) {
-            LOG_ERROR("Failed to create VCPU {}", i);
+            LOG_ERROR("[AUDIT] FAIL: CreateVcpu {}", i);
             TransitionTo(VmState::ERROR);
             return false;
         }
     }
+    LOG_INFO("[AUDIT] PASS: VCPUs created");
 
-    // Register APIC MMIO range
+    // [AUDIT] STEP 4: Register APIC MMIO range
+    LOG_INFO("[AUDIT] Step 4: Register APIC MMIO @ GPA 0x{:X}", APIC_BASE);
     m_exitHandler->RegisterMmioRange(APIC_BASE, APIC_SIZE,
         [](uint64_t gpa, uint32_t) -> uint64_t { return 0; },
         [](uint64_t gpa, uint64_t value, uint32_t) {
-            // Accept APIC writes silently
         });
 
-    // Create virtio devices
+    // [AUDIT] STEP 5: Setup Virtio devices
+    LOG_INFO("[AUDIT] Step 5: SetupDevices()");
     SetupDevices();
 
-    LOG_INFO("VM created: {} VCPUs, {} MB RAM", m_config.cpuCount, m_config.ramMB);
+    LOG_INFO("[AUDIT] PASS: VmManager::CreateVm complete");
     return true;
 }
 
 bool VmManager::Boot() {
     if (m_state.load() != VmState::CREATED) {
-        LOG_ERROR("Cannot boot: VM not created");
+        LOG_ERROR("[AUDIT] FAIL: Cannot boot - state={}", static_cast<int>(m_state.load()));
         return false;
     }
 
     TransitionTo(VmState::BOOTING);
-    EmitVmEvent(SystemEvent::VM_STATE_CHANGED);
-    LOG_INFO("Starting VM boot...");
+    LOG_INFO("[AUDIT] VmManager::Boot started");
 
-    // Load kernel
+    // [AUDIT] STEP 1: Load kernel
+    LOG_INFO("[AUDIT] Step 1: Loading kernel from '{}'", m_config.kernelPath);
     if (!m_config.kernelPath.empty()) {
         if (!m_boot->LoadKernel(m_memory.get(), m_config.kernelPath)) {
-            LOG_ERROR("Failed to load kernel");
+            LOG_ERROR("[AUDIT] FAIL: LoadKernel");
             TransitionTo(VmState::ERROR);
             return false;
         }
-    }
-
-    // Load ramdisk
-    if (!m_config.ramdiskPath.empty()) {
-        if (!m_boot->LoadRamdisk(m_memory.get(), m_config.ramdiskPath)) {
-            LOG_ERROR("Failed to load ramdisk");
-            TransitionTo(VmState::ERROR);
-            return false;
-        }
-    }
-
-    // Android kernel cmdline
-    m_boot->SetCmdline(
-        "console=ttyS0 "
-        "androidboot.hardware=appex "
-        "androidboot.selinux=permissive "
-        "root=/dev/vda "
-        "virtio_mmio.device=4K@0xFEB00000:5 "
-        "virtio_mmio.device=4K@0xFEB00200:6 "
-        "virtio_mmio.device=4K@0xFEB00400:7 "
-        "quiet "
-    );
-
-    if (!m_boot->PrepareBoot(m_memory.get())) {
-        LOG_ERROR("Failed to prepare boot");
+        LOG_INFO("[AUDIT] PASS: Kernel loaded, entry=0x{:X}", m_boot->GetEntryPoint());
+    } else {
+        LOG_ERROR("[AUDIT] FAIL: No kernel path configured");
         TransitionTo(VmState::ERROR);
         return false;
     }
 
-    // Set up minimal GDT for 32-bit protected mode entry
+    // [AUDIT] STEP 2: Load ramdisk
+    if (!m_config.ramdiskPath.empty()) {
+        LOG_INFO("[AUDIT] Step 2: Loading ramdisk from '{}'", m_config.ramdiskPath);
+        if (!m_boot->LoadRamdisk(m_memory.get(), m_config.ramdiskPath)) {
+            LOG_ERROR("[AUDIT] FAIL: LoadRamdisk");
+            TransitionTo(VmState::ERROR);
+            return false;
+        }
+        LOG_INFO("[AUDIT] PASS: Ramdisk loaded at GPA 0x{:X}, size={}",
+                 m_boot->GetBootInfo().ramdiskGpa, m_boot->GetBootInfo().ramdiskSize);
+    } else {
+        LOG_INFO("[AUDIT] Step 2: Skipped (no ramdisk)");
+    }
+
+    // [AUDIT] STEP 3: Load system image into VirtioBlock
+    if (!m_config.systemImagePath.empty()) {
+        LOG_INFO("[AUDIT] Step 3: Loading system image into VirtioBlock");
+        auto* block = GetVirtioDeviceAs<VirtioBlock>("block");
+        if (block) {
+            if (block->LoadImage(m_config.systemImagePath)) {
+                LOG_INFO("[AUDIT] PASS: System image loaded, {} sectors, {} MB",
+                         block->GetSectorCount(), block->GetCapacity() / (1024*1024));
+            } else {
+                LOG_ERROR("[AUDIT] FAIL: System image load failed");
+            }
+        } else {
+            LOG_ERROR("[AUDIT] FAIL: VirtioBlock device not found");
+        }
+    } else {
+        LOG_INFO("[AUDIT] Step 3: Skipped (no system image)");
+    }
+
+    // [AUDIT] STEP 4: Set cmdline
+    LOG_INFO("[AUDIT] Step 4: Building kernel cmdline");
+    std::string cmdline =
+        "console=ttyS0,115200 "
+        "console=tty0 "
+        "androidboot.hardware=appex "
+        "androidboot.selinux=permissive ";
+    if (!m_config.systemImagePath.empty()) {
+        cmdline += "root=/dev/vda ro ";
+    } else {
+        cmdline += "root=/dev/ram0 ";
+    }
+    cmdline +=
+        "virtio_mmio.device=4K@0xFEB00000:5 "
+        "virtio_mmio.device=4K@0xFEB00200:6 "
+        "virtio_mmio.device=4K@0xFEB00400:7 "
+        "quiet ";
+    LOG_INFO("[AUDIT] Cmdline: {}", cmdline);
+    m_boot->SetCmdline(cmdline);
+
+    // [AUDIT] STEP 5: Prepare boot (page tables + ACPI)
+    LOG_INFO("[AUDIT] Step 5: PrepareBoot()");
+    if (!m_boot->PrepareBoot(m_memory.get())) {
+        LOG_ERROR("[AUDIT] FAIL: PrepareBoot");
+        TransitionTo(VmState::ERROR);
+        return false;
+    }
+    LOG_INFO("[AUDIT] PASS: Boot prepared (page tables at GPA 0x{:X})",
+             m_boot->GetBootInfo().pagetableGpa);
+
+    // [AUDIT] STEP 6: Write GDT
+    LOG_INFO("[AUDIT] Step 6: Writing GDT at GPA 0x800");
     constexpr uint64_t GDT_GPA = 0x800;
     m_memory->WriteQword(GDT_GPA, 0);
     m_memory->WriteQword(GDT_GPA + 8, 0x00CF9B000000FFFF);
     m_memory->WriteQword(GDT_GPA + 16, 0x00CF93000000FFFF);
+    LOG_INFO("[AUDIT] PASS: GDT written (null, code32, data32)");
 
-    // Set initial register state for 32-bit protected mode
+    // [AUDIT] STEP 7: Set registers
     uint64_t entryPoint = m_boot->GetEntryPoint();
-    LOG_INFO("Setting VCPU state for 32-bit entry at 0x{:X}", entryPoint);
+    LOG_INFO("[AUDIT] Step 7: Setting VCPU registers (entry=0x{:X})", entryPoint);
 
     for (uint32_t i = 0; i < m_config.cpuCount; i++) {
         CpuRegisters regs{};
         regs.rip = entryPoint;
         regs.rflags = 0x00000002;
-        regs.cs = 0x08;
-        regs.ds = 0x10;
+        regs.cs = 0x08;      // GDT index 1: 32-bit code segment
+        regs.ds = 0x10;      // GDT index 2: 32-bit data segment
         regs.es = 0x10;
         regs.fs = 0x10;
         regs.gs = 0x10;
         regs.ss = 0x10;
-        regs.cr0 = 0x00000001; // PE only
+        regs.cr0 = 0x00000001; // PE=1, PG=0 (protected mode, no paging)
         regs.cr4 = 0;
         regs.cr3 = 0;
-        regs.efer = 0;
-        regs.gdtr = GDT_GPA;
-        regs.rsp = 0xFFE00000;
+        regs.efer = 0;         // No long mode yet
+        regs.gdtr = GDT_GPA;   // GDT base address
+        regs.rsp = 0xFFE00000; // Stack at top of 2MB-64KB
 
-        m_hypervisor->SetRegisters(i, regs);
+        LOG_INFO("[AUDIT]   VCPU {}: RIP=0x{:X} CR0=0x{:X} CR3=0x{:X} RSP=0x{:X} CS={} DS={}",
+                 i, regs.rip, regs.cr0, regs.cr3, regs.rsp, regs.cs, regs.ds);
+
+        if (!m_hypervisor->SetRegisters(i, regs)) {
+            LOG_ERROR("[AUDIT] FAIL: SetRegisters VCPU {}", i);
+            TransitionTo(VmState::ERROR);
+            return false;
+        }
+        LOG_INFO("[AUDIT] PASS: VCPU {} registers set", i);
     }
 
+    LOG_INFO("[AUDIT] PASS: All registers configured");
     EmitVmEvent(SystemEvent::VM_BOOT_PROGRESS);
-    LOG_INFO("Boot state ready: entry=0x{:X}", entryPoint);
+
+    // [AUDIT] STEP 8: Run VCPU
+    LOG_INFO("[AUDIT] Step 8: m_hypervisor->RunVcpu(0)");
+    LOG_INFO("[AUDIT] ===== ENTERING WHPX EXECUTION LOOP =====");
+    TransitionTo(VmState::RUNNING);
+    m_hypervisor->RunVcpu(0);
+    LOG_INFO("[AUDIT] ===== WHPX EXECUTION LOOP EXITED =====");
+
     return true;
 }
 

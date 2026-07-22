@@ -16,6 +16,8 @@ VmExitHandler::VmExitHandler(VirtualMemory* memory)
     // Default MMIO handlers
     m_defaultMmioRead = [](uint64_t, uint32_t) -> uint64_t { return 0; };
     m_defaultMmioWrite = [](uint64_t, uint64_t, uint32_t) {};
+
+    LOG_INFO("[AUDIT] VmExitHandler created (serial output via putchar)");
 }
 
 bool VmExitHandler::HandleExit(VirtualCpu* cpu, const WHpRunVpExitContext& ctx) {
@@ -476,8 +478,10 @@ bool VmExitHandler::HandleIoWrite(VirtualCpu* cpu, const WHpRunVpExitContext& ct
     }
 
     if (port == 0x3F8 || port == 0x2F8) {
-        // Serial port output
-        LOG_INFO("[SERIAL] {}", static_cast<char>(value & 0xFF));
+        // Serial port output - print char + log
+        char c = static_cast<char>(value & 0xFF);
+        putchar(c);
+        if (c == '\n') fflush(stdout);
     } else if (port >= 0x20 && port <= 0x40) {
         // Skip logging common PIC ports
     } else {

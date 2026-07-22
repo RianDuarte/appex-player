@@ -16,6 +16,9 @@ public:
             {"vm", {
                 {"cpu_count", 4},
                 {"ram_mb", 4096},
+                {"kernel_path", ""},
+                {"ramdisk_path", ""},
+                {"system_image_path", ""},
                 {"enable_network", true},
                 {"enable_audio", true},
                 {"enable_gpu", true},
@@ -89,6 +92,9 @@ VmConfig ConfigManager::GetVmConfig() const {
     auto& j = m_impl->config["vm"];
     vm.cpuCount = j.value("cpu_count", 4);
     vm.ramMB = j.value("ram_mb", 4096);
+    vm.kernelPath = j.value("kernel_path", "");
+    vm.ramdiskPath = j.value("ramdisk_path", "");
+    vm.systemImagePath = j.value("system_image_path", "");
     vm.enableNetwork = j.value("enable_network", true);
     vm.enableAudio = j.value("enable_audio", true);
     vm.enableGpu = j.value("enable_gpu", true);
@@ -140,6 +146,9 @@ void ConfigManager::SetVmConfig(const VmConfig& config) {
     auto& j = m_impl->config["vm"];
     j["cpu_count"] = config.cpuCount;
     j["ram_mb"] = config.ramMB;
+    j["kernel_path"] = config.kernelPath;
+    j["ramdisk_path"] = config.ramdiskPath;
+    j["system_image_path"] = config.systemImagePath;
     j["enable_network"] = config.enableNetwork;
     j["enable_audio"] = config.enableAudio;
     j["enable_gpu"] = config.enableGpu;

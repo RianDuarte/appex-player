@@ -69,6 +69,7 @@ private:
     // Translate WHPX exit to abstract exit
     VmExitReason TranslateExitReason(WHpRunVpExitReason whpReason);
     VmExitContext TranslateExitContext(const WHpRunVpExitContext& ctx);
+    static const char* TranslateExitReasonName(WHpRunVpExitReason whpReason);
 
     // Partition setup
     bool SetupPartition();

@@ -137,35 +137,47 @@ bool BootManager::LoadRamdiskFromMemory(VirtualMemory* memory, const void* data,
 }
 
 bool BootManager::PrepareBoot(VirtualMemory* memory) {
-    // Set up 64-bit page tables
+    LOG_INFO("[AUDIT] BootManager::PrepareBoot");
+
+    // [AUDIT] SetupPageTables
+    LOG_INFO("[AUDIT] Step: SetupPageTables()");
     if (!SetupPageTables(memory)) {
-        LOG_ERROR("Failed to set up page tables");
+        LOG_ERROR("[AUDIT] FAIL: SetupPageTables");
         return false;
     }
+    LOG_INFO("[AUDIT] PASS: Page tables at GPA 0x{:X} (identity map 0-1GB, 2MB pages)",
+             m_bootInfo.pagetableGpa);
 
-    // Set up minimal ACPI tables
+    // [AUDIT] SetupAcpi
+    LOG_INFO("[AUDIT] Step: SetupAcpi() (STUB - returns true without tables)");
     if (!SetupAcpi(memory)) {
-        LOG_WARN("ACPI setup failed (non-fatal)");
+        LOG_WARN("[AUDIT] SetupAcpi failed (non-fatal)");
+    } else {
+        LOG_INFO("[AUDIT] PASS: SetupAcpi (stub)");
     }
 
-    LOG_INFO("Boot preparation complete");
+    LOG_INFO("[AUDIT] PASS: Boot preparation complete");
     return true;
 }
 
 bool BootManager::LoadBzImage(VirtualMemory* memory, const uint8_t* data, size_t size) {
+    LOG_INFO("[AUDIT] BootManager::LoadBzImage: {} bytes", size);
+
     // Validate bzImage signature
     if (size < 0x200 || data[0x1FE] != 0x55 || data[0x1FF] != 0xAA) {
-        LOG_ERROR("Invalid bzImage signature (no 0xAA55 at offset 0x1FE)");
+        LOG_ERROR("[AUDIT] FAIL: Invalid bzImage signature (no 0xAA55 at offset 0x1FE)");
         return false;
     }
+    LOG_INFO("[AUDIT] PASS: bzImage boot flag 0xAA55");
 
     // Parse header
     const BzImageHeader* hdr = reinterpret_cast<const BzImageHeader*>(data + 0x1F1);
 
     if (hdr->header != 0x53726448) { // "HdrS"
-        LOG_ERROR("Invalid bzImage header signature");
+        LOG_ERROR("[AUDIT] FAIL: Invalid bzImage header signature");
         return false;
     }
+    LOG_INFO("[AUDIT] PASS: bzImage 'HdrS' signature");
 
     uint32_t setupSectors = hdr->setupSects;
     if (setupSectors == 0) setupSectors = 4;
@@ -184,26 +196,41 @@ bool BootManager::LoadBzImage(VirtualMemory* memory, const uint8_t* data, size_t
         loadGpa = hdr->prefAddress;
     }
 
+    uint16_t version = hdr->version;
+    uint32_t code32Start = hdr->code32Start;
+
+    LOG_INFO("[AUDIT] setup_sectors={} setup_bytes={} payload_offset={} payload_size={}",
+             setupSectors, setupSize, payloadOffset, payloadSize);
+    LOG_INFO("[AUDIT] protocol=v{}.{} relocatable={} load_flags=0x{:02X}",
+             version >> 8, version & 0xFF, relocatable, hdr->loadFlags);
+    LOG_INFO("[AUDIT] code32_start=0x{:08X} pref_addr=0x{:016llX} load_gpa=0x{:X}",
+             code32Start, (unsigned long long)hdr->prefAddress, loadGpa);
+
     // Load setup sectors at 0x10000 (zero page + setup code)
     constexpr uint64_t ZERO_PAGE_GPA = 0x10000;
+    LOG_INFO("[AUDIT] Loading setup sectors at GPA 0x{:X}", ZERO_PAGE_GPA);
     memory->CopyToGuest(ZERO_PAGE_GPA, data, setupSize);
 
     // Load kernel body at loadGpa
+    LOG_INFO("[AUDIT] Loading kernel body at GPA 0x{:X} ({} bytes)", loadGpa, payloadSize);
     memory->CopyToGuest(loadGpa, data + payloadOffset, payloadSize);
 
     // Fill in boot parameters in zero page
     // Command line
     if (!m_cmdline.empty()) {
-        uint64_t cmdlineGpa = ZERO_PAGE_GPA + 0x1000; // Right after zero page
+        uint64_t cmdlineGpa = ZERO_PAGE_GPA + 0x1000;
+        LOG_INFO("[AUDIT] Writing cmdline at GPA 0x{:X}: {}", cmdlineGpa, m_cmdline);
         memory->CopyToGuest(cmdlineGpa, m_cmdline.c_str(), m_cmdline.size() + 1);
-
-        // Set cmd_line_ptr at offset 0x228 from zero page base
         memory->WriteDword(static_cast<uint32_t>(ZERO_PAGE_GPA + 0x228),
                            static_cast<uint32_t>(cmdlineGpa));
+        LOG_INFO("[AUDIT] cmd_line_ptr at zero_page+0x228 = 0x{:X}",
+                 static_cast<uint32_t>(cmdlineGpa));
     }
 
     // Set ramdisk info in zero page
     if (m_bootInfo.ramdiskSize > 0) {
+        LOG_INFO("[AUDIT] ramdisk_gpa=0x{:X} ramdisk_size={} at zero_page+0x218/0x21C",
+                 m_bootInfo.ramdiskGpa, m_bootInfo.ramdiskSize);
         memory->WriteDword(static_cast<uint32_t>(ZERO_PAGE_GPA + 0x218),
                            static_cast<uint32_t>(m_bootInfo.ramdiskGpa));
         memory->WriteDword(static_cast<uint32_t>(ZERO_PAGE_GPA + 0x21C),
@@ -211,13 +238,13 @@ bool BootManager::LoadBzImage(VirtualMemory* memory, const uint8_t* data, size_t
     }
 
     // Set video mode
-    memory->WriteWord(static_cast<uint32_t>(ZERO_PAGE_GPA + 0x1F8), 0xFFFF); // Ask BIOS
+    memory->WriteWord(static_cast<uint32_t>(ZERO_PAGE_GPA + 0x1F8), 0xFFFF);
 
     // Set type of loader
-    memory->WriteByte(static_cast<uint32_t>(ZERO_PAGE_GPA + 0x210), 0xFF); // Loader unknown
+    memory->WriteByte(static_cast<uint32_t>(ZERO_PAGE_GPA + 0x210), 0xFF);
 
     // Set loadflags
-    memory->WriteByte(static_cast<uint32_t>(ZERO_PAGE_GPA + 0x211), 0x01); // Loaded high
+    memory->WriteByte(static_cast<uint32_t>(ZERO_PAGE_GPA + 0x211), 0x01);
 
     // Store boot info
     m_bootInfo.kernelLoadGpa = loadGpa;
@@ -226,8 +253,8 @@ bool BootManager::LoadBzImage(VirtualMemory* memory, const uint8_t* data, size_t
     m_bootInfo.zeroPageGpa = ZERO_PAGE_GPA;
     m_bootInfo.bootFlags = hdr->loadFlags;
 
-    LOG_INFO("bzImage loaded: setup={} sectors, kernel={} bytes at GPA 0x{:X}",
-             setupSectors, payloadSize, loadGpa);
+    LOG_INFO("[AUDIT] PASS: bzImage loaded at GPA 0x{:X} ({} bytes), zero_page at 0x{:X}",
+             loadGpa, payloadSize, ZERO_PAGE_GPA);
 
     return true;
 }

@@ -26,4 +26,4 @@ add_subdirectory(telemetry)
 add_executable(appex
     src/main.cpp
 )
-target_link_libraries(appex PRIVATE engine-core)
+target_link_libraries(appex PRIVATE engine-core vm-manager hypervisor-manager)

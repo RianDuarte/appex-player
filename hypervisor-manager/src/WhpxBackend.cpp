@@ -78,13 +78,15 @@ bool WhpxBackend::CreatePartition(uint32_t cpuCount, uint64_t ramMB) {
 }
 
 bool WhpxBackend::SetupPartition() {
+    LOG_INFO("[AUDIT] WHPX: Setting processor count to {}", m_cpuCount);
     HRESULT hr = WHpSetPartitionProperty(
         m_partition, WHpPartitionPropertyProcessorCount,
         sizeof(m_cpuCount), &m_cpuCount);
     if (FAILED(hr)) {
-        LOG_ERROR("Failed to set processor count: 0x{:08X}", static_cast<uint32_t>(hr));
+        LOG_ERROR("[AUDIT] FAIL: Set processor count: 0x{:08X}", static_cast<uint32_t>(hr));
         return false;
     }
+    LOG_INFO("[AUDIT] PASS: Processor count set");
 
     WHpExtendedVmExits ext = {};
     ext.X64CpuidExit = 1;
@@ -95,20 +97,23 @@ bool WhpxBackend::SetupPartition() {
     ext.X64ApicWriteExit = 1;
     ext.X64MemoryExceptionExit = 1;
 
+    LOG_INFO("[AUDIT] WHPX: Setting extended VM exits: CPUID+MSR+IO+HLT+APIC+MEM");
     hr = WHpSetPartitionProperty(m_partition, WHpPartitionPropertyExtendedVmExits,
                                   sizeof(ext), &ext);
     if (FAILED(hr)) {
-        LOG_ERROR("Failed to set extended VM exits: 0x{:08X}", static_cast<uint32_t>(hr));
+        LOG_ERROR("[AUDIT] FAIL: Set extended VM exits: 0x{:08X}", static_cast<uint32_t>(hr));
         return false;
     }
+    LOG_INFO("[AUDIT] PASS: Extended VM exits configured");
 
+    LOG_INFO("[AUDIT] WHPX: Calling WHpSetupPartition()...");
     hr = WHpSetupPartition(m_partition);
     if (FAILED(hr)) {
-        LOG_ERROR("WHpSetupPartition failed: 0x{:08X}", static_cast<uint32_t>(hr));
+        LOG_ERROR("[AUDIT] FAIL: WHpSetupPartition: 0x{:08X}", static_cast<uint32_t>(hr));
         return false;
     }
+    LOG_INFO("[AUDIT] PASS: WHPX partition setup complete");
 
-    LOG_INFO("WhpxBackend partition created: {} CPUs, {} MB", m_cpuCount, m_ramMB);
     return true;
 }
 
@@ -171,11 +176,20 @@ bool WhpxBackend::DestroyVcpu(uint32_t index) {
 
 bool WhpxBackend::RunVcpu(uint32_t index) {
     if (index >= m_vcpus.size() || !m_vcpus[index] || !m_vcpus[index]->created) {
+        LOG_ERROR("[AUDIT] WHPX: RunVcpu {} - VCPU not created", index);
         return false;
     }
 
     auto& state = m_vcpus[index];
     state->stopRequested = false;
+
+    LOG_INFO("[AUDIT] WHPX: RunVcpu {} starting execution loop", index);
+
+    uint64_t exitCount = 0;
+    uint64_t lastExitCount = 0;
+    uint64_t stallCheckTimer = 0;
+    uint64_t startTime = 0;
+    QueryPerformanceCounter(reinterpret_cast<LARGE_INTEGER*>(&startTime));
 
     while (!state->stopRequested) {
         WHpRunVpExitContext whpCtx = {};
@@ -183,22 +197,53 @@ bool WhpxBackend::RunVcpu(uint32_t index) {
 
         HRESULT hr = WHpRunVirtualProcessor(state->handle, &whpCtx);
         if (FAILED(hr)) {
-            if (hr == WHP_E_VP_RUN_PENDING_INTERRUPTION) continue;
-            LOG_ERROR("WHPxRunVp[{}] failed: 0x{:08X}", index, static_cast<uint32_t>(hr));
+            if (hr == WHP_E_VP_RUN_PENDING_INTERRUPTION) {
+                continue;
+            }
+            LOG_ERROR("[AUDIT] WHPX: WHpRunVirtualProcessor failed: 0x{:08X}",
+                      static_cast<uint32_t>(hr));
             return false;
+        }
+
+        exitCount++;
+
+        // Log every 100th exit or first 5 exits
+        if (exitCount <= 5 || (exitCount % 100) == 0) {
+            LOG_INFO("[AUDIT] WHPX: Exit #{} reason={} RIP=0x{:X}",
+                     exitCount,
+                     TranslateExitReasonName(whpCtx.ExitReason),
+                     whpCtx.VpContext.rip);
+        }
+
+        // Detect stall: check if exits are progressing
+        if (exitCount % 1000 == 0) {
+            if (exitCount == lastExitCount) {
+                LOG_WARN("[AUDIT] WHPX: Possible stall - no new exits in 1000 iterations");
+            }
+            lastExitCount = exitCount;
+
+            // Check elapsed time
+            uint64_t now = 0;
+            QueryPerformanceCounter(reinterpret_cast<LARGE_INTEGER*>(&now));
+            double elapsedMs = (double)(now - startTime) / 1000.0; // rough
+            if (elapsedMs > 30000.0) { // 30 seconds
+                LOG_WARN("[AUDIT] WHPX: 30 seconds elapsed, {} exits total", exitCount);
+            }
         }
 
         if (m_exitHandler) {
             VmExitContext ctx = TranslateExitContext(whpCtx);
             if (!m_exitHandler->HandleExit(ctx)) {
+                LOG_INFO("[AUDIT] WHPX: Exit handler requested stop at exit #{}", exitCount);
                 state->stopRequested = true;
             }
         } else {
-            LOG_WARN("VCPU {}: no exit handler", index);
+            LOG_WARN("[AUDIT] WHPX: No exit handler - stopping VCPU");
             break;
         }
     }
 
+    LOG_INFO("[AUDIT] WHPX: VCPU {} completed: {} exits total", index, exitCount);
     return true;
 }
 
@@ -328,12 +373,29 @@ VmExitReason WhpxBackend::TranslateExitReason(WHpRunVpExitReason whpReason) {
         case WHpRunVpExitReasonX64Rdmsr:  return VmExitReason::RDMSR;
         case WHpRunVpExitReasonX64Wrmsr:  return VmExitReason::WRMSR;
         case WHpRunVpExitReasonX64IoPort: {
-            // Direction is checked during translation
-            return VmExitReason::IO_READ; // Will be overridden
+            return VmExitReason::IO_READ;
         }
         case WHpRunVpExitReasonMemoryAccess: return VmExitReason::MMIO_READ;
         case WHpRunVpExitReasonException:    return VmExitReason::EXCEPTION;
         default: return VmExitReason::UNKNOWN;
+    }
+}
+
+const char* WhpxBackend::TranslateExitReasonName(WHpRunVpExitReason whpReason) {
+    switch (whpReason) {
+        case WHpRunVpExitReasonX64Hlt:    return "HLT";
+        case WHpRunVpExitReasonX64Cpuid:  return "CPUID";
+        case WHpRunVpExitReasonX64Rdmsr:  return "RDMSR";
+        case WHpRunVpExitReasonX64Wrmsr:  return "WRMSR";
+        case WHpRunVpExitReasonX64IoPort: return "IO_PORT";
+        case WHpRunVpExitReasonMemoryAccess: return "MEMORY_ACCESS";
+        case WHpRunVpExitReasonException:    return "EXCEPTION";
+        case WHpRunVpExitReasonX64ApicWrite: return "APIC_WRITE";
+        case WHpRunVpExitReasonX64InterruptWindow: return "INTERRUPT_WINDOW";
+        case WHpRunVpExitReasonX64MsrApicEoi: return "APIC_EOI";
+        case WHpRunVpExitReasonX64TaskPriority: return "TASK_PRIORITY";
+        case WHpRunVpExitReasonUnsupported: return "UNSUPPORTED";
+        default: return "UNKNOWN";
     }
 }
 
